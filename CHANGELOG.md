@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — Tuti TUI: the CSV export lost fields and split rows; the export reads by `_id` ranges (tuti-tui 0.3.511, mcp-server 1.0.699 — version only, for the release tag)
+
+- **CSV fields missing.** The header was taken from the first 100 documents, so a field that first appeared later
+  was missing from the header and from every row. The rows now go to a JSON-lines spool file next to the target
+  while the names of every field are gathered. Then the header and the rows are written. Only the field names are
+  held in memory, and the documents are read once.
+- **CSV rows split.** Only strings were quoted: an array or object value (`[1,2]`, `{"a":1}`) put its commas into
+  the row. Every field is now quoted when it holds a comma, a quote or a line break, with quotes doubled
+  (RFC 4180). Arrays and objects are JSON in one field.
+- **Paging by `_id` ranges.** Without a sort, the export no longer steps over a growing `skip` (each page re-read
+  everything before it). It reads `_id > last` ranges sorted by `_id`, one pass per `_id` type: number, then
+  string, the only `_id` types. A pass per type is needed because a comparison matches only values of one type, as
+  in MongoDB. A short page ends its pass without one more empty request.
+- **Sorted export.** With the list's sort, the pages still use `skip`, now with `_id` breaking ties, so a page
+  boundary inside equal values neither repeats nor skips a document.
+- The export code moved out of `app.rs` into `export.rs`.
+- Tests:
+  - A field first appearing at document 1201 is in the header and its row.
+  - Arrays, objects and quotes are quoted.
+  - 2500 number `_id`s and 2 string `_id`s are all exported, with no `skip`.
+  - A sorted export of 1200 documents has every document once, and `_id` is in its sort.
+  - All four fail on the old code (checked). The test server learned `$and`, `$type`, `$gt` and multi-key sorts.
+
 ### Fixed — Tuti TUI: saving an edited document no longer keeps a stale vector, overwrites others' changes or loses edits (tuti-tui 0.3.510, mcp-server 1.0.698)
 
 - **Stale vector after an edit.** The editor saved the whole document with `$set`, its old auto-embedded vector

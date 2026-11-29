@@ -357,11 +357,20 @@ impl FakeServer {
                     return Err("find failed".to_string());
                 }
                 let mut docs = self.matching(args);
-                if let Some((field, dir)) = args["sort"].as_object().and_then(|s| s.iter().next()) {
-                    docs.sort_by_key(|doc| doc[field].as_i64().unwrap_or(0));
-                    if dir.as_i64() == Some(-1) {
-                        docs.reverse();
-                    }
+                if let Some(sort) = args["sort"].as_object() {
+                    docs.sort_by(|a, b| {
+                        sort.iter()
+                            .fold(std::cmp::Ordering::Equal, |order, (field, dir)| {
+                                order.then_with(|| {
+                                    let o = compare_for_sort(a.get(field), b.get(field));
+                                    if dir.as_i64() == Some(-1) {
+                                        o.reverse()
+                                    } else {
+                                        o
+                                    }
+                                })
+                            })
+                    });
                 }
                 let total = docs.len();
                 let skip = args["skip"].as_u64().unwrap_or(0) as usize;
@@ -485,10 +494,53 @@ fn parse<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, String> {
 }
 
 /// `doc` matches a filter of top-level equalities (no filter: everything)
+/// Whether `doc` matches `filter`: top-level equalities, `$and`, and the
+/// field operators `$type` ("number" / "string") and `$gt` (one type only,
+/// as the engine compares)
 fn matches(doc: &Value, filter: &Value) -> bool {
-    filter
-        .as_object()
-        .is_none_or(|f| f.iter().all(|(k, v)| doc.get(k) == Some(v)))
+    filter.as_object().is_none_or(|f| {
+        f.iter().all(|(k, v)| match (k.as_str(), v) {
+            ("$and", Value::Array(all)) => all.iter().all(|f| matches(doc, f)),
+            (_, Value::Object(ops)) if ops.keys().all(|op| op.starts_with('$')) => {
+                let value = doc.get(k);
+                ops.iter().all(|(op, arg)| match op.as_str() {
+                    "$type" => match arg.as_str() {
+                        Some("number") => value.is_some_and(Value::is_number),
+                        Some("string") => value.is_some_and(Value::is_string),
+                        _ => false,
+                    },
+                    "$gt" => value.is_some_and(|value| {
+                        compare_same_type(value, arg) == Some(std::cmp::Ordering::Greater)
+                    }),
+                    _ => false,
+                })
+            }
+            _ => doc.get(k) == Some(v),
+        })
+    })
+}
+
+/// Numbers with numbers, strings with strings; other pairs do not compare
+fn compare_same_type(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64()?.partial_cmp(&b.as_f64()?),
+        (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
+        _ => None,
+    }
+}
+
+/// The engine's sort order of one field: missing, numbers, strings
+fn compare_for_sort(a: Option<&Value>, b: Option<&Value>) -> std::cmp::Ordering {
+    let rank = |v: Option<&Value>| match v {
+        None | Some(Value::Null) => 0,
+        Some(Value::Number(_)) => 1,
+        Some(Value::String(_)) => 2,
+        Some(_) => 3,
+    };
+    rank(a).cmp(&rank(b)).then_with(|| match (a, b) {
+        (Some(a), Some(b)) => compare_same_type(a, b).unwrap_or(std::cmp::Ordering::Equal),
+        _ => std::cmp::Ordering::Equal,
+    })
 }
 
 /// The `index_create` answer for `args`, named the way the server names indexes
