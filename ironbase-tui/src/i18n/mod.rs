@@ -615,6 +615,16 @@ pub trait Messages: Sync + sealed::Sealed {
     fn tasks_cancelled(&self) -> &'static str;
     /// A background load runs (status bar)
     fn loading_in_background(&self) -> &'static str;
+    /// The edited `_id` differs from the document's
+    fn id_cannot_change(&self) -> &'static str;
+    /// Esc on the editor with unsaved changes
+    fn unsaved_changes(&self) -> &'static str;
+    /// Another client changed `fields` since the editor opened
+    fn edit_conflict(&self, fields: &str) -> String;
+    /// The edited document was deleted meanwhile
+    fn document_deleted_meanwhile(&self) -> &'static str;
+    /// The server-managed fields the editor does not show
+    fn hidden_fields(&self, fields: &str) -> String;
     /// The open modal's request was stopped (Esc)
     fn request_stopped(&self) -> &'static str;
     /// An index creation was stopped: the server may still have built it

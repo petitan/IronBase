@@ -74,7 +74,7 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
 
         // Edit (Detail pane, Documents pane) - only if no error message
         Action::EditDocument => {
-            app.open_edit();
+            app.open_edit_async().await;
         }
 
         // Delete document (Detail pane, Documents pane)

@@ -1554,6 +1554,21 @@ impl Messages for En {
     fn loading_in_background(&self) -> &'static str {
         "Loading… (Esc: stop)"
     }
+    fn id_cannot_change(&self) -> &'static str {
+        "The _id cannot be changed"
+    }
+    fn unsaved_changes(&self) -> &'static str {
+        "Unsaved changes – Esc again: discard, Ctrl+S: save"
+    }
+    fn edit_conflict(&self, fields: &str) -> String {
+        format!("Changed meanwhile by another client: {fields} – Ctrl+S again: overwrite")
+    }
+    fn document_deleted_meanwhile(&self) -> &'static str {
+        "The document was deleted meanwhile; your edit is kept here"
+    }
+    fn hidden_fields(&self, fields: &str) -> String {
+        format!("Hidden, managed by the server: {fields}")
+    }
     fn request_stopped(&self) -> &'static str {
         "Stopped"
     }

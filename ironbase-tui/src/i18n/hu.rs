@@ -1507,6 +1507,21 @@ impl Messages for Hu {
     fn loading_in_background(&self) -> &'static str {
         "Betöltés… (Esc: megszakítás)"
     }
+    fn id_cannot_change(&self) -> &'static str {
+        "Az _id nem módosítható"
+    }
+    fn unsaved_changes(&self) -> &'static str {
+        "Mentetlen módosítások – Esc újra: elvetés, Ctrl+S: mentés"
+    }
+    fn edit_conflict(&self, fields: &str) -> String {
+        format!("Közben más is módosította: {fields} – Ctrl+S újra: felülírás")
+    }
+    fn document_deleted_meanwhile(&self) -> &'static str {
+        "A dokumentumot közben törölték; a szerkesztés itt maradt"
+    }
+    fn hidden_fields(&self, fields: &str) -> String {
+        format!("Rejtett, a szerver kezeli: {fields}")
+    }
     fn request_stopped(&self) -> &'static str {
         "Megszakítva"
     }

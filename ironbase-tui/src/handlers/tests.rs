@@ -1435,30 +1435,49 @@ async fn test_edit_reports_updated_unchanged_and_not_found() {
         .set_text(r#"{"_id": 0, "n": 100, "even": true}"#);
     press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
     assert_eq!(app.status_message.as_deref(), Some("Dokumentum frissítve"));
+    // Only the changed field is sent
     assert_eq!(
         server.calls_to("update_one"),
         vec![json!({"collection": "users", "filter": {"_id": 0},
-                    "update": {"$set": {"_id": 0, "n": 100, "even": true}}, "upsert": false})]
+                    "update": {"$set": {"n": 100}}, "upsert": false})]
     );
 
-    // Saved without a change: matched, not modified (golden "matched, not modified")
-    server.respond(
-        "update_one",
-        wire(r#"{"matched_count":1,"modified_count":0}"#),
-    );
+    // Saved without a change: nothing to send
+    server.clear_calls();
     open_edit_of_first_user(&mut app).await;
     press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
     assert_eq!(
         app.status_message.as_deref(),
         Some("Dokumentum változatlan (nincs módosítás)")
     );
+    assert!(server.calls_to("update_one").is_empty());
 
-    // Deleted meanwhile (golden "no match")
+    // Matched, not modified (golden "matched, not modified")
+    server.respond(
+        "update_one",
+        wire(r#"{"matched_count":1,"modified_count":0}"#),
+    );
+    open_edit_of_first_user(&mut app).await;
+    app.insert_state_mut()
+        .unwrap()
+        .editor
+        .set_text(r#"{"_id": 0, "n": 7, "even": true}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Dokumentum változatlan (nincs módosítás)")
+    );
+
+    // Deleted between the check and the update (golden "no match")
     server.respond(
         "update_one",
         wire(r#"{"matched_count":0,"modified_count":0}"#),
     );
     open_edit_of_first_user(&mut app).await;
+    app.insert_state_mut()
+        .unwrap()
+        .editor
+        .set_text(r#"{"_id": 0, "n": 8, "even": true}"#);
     press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
     assert_eq!(
         app.status_message.as_deref(),
@@ -1481,7 +1500,7 @@ async fn test_edit_unsets_removed_fields() {
     assert_eq!(
         server.calls_to("update_one"),
         vec![json!({"collection": "users", "filter": {"_id": 0},
-                    "update": {"$set": {"_id": 0, "n": 0}, "$unset": {"even": ""}},
+                    "update": {"$unset": {"even": ""}},
                     "upsert": false})]
     );
 }
@@ -1496,6 +1515,10 @@ async fn test_edit_reports_a_failed_re_embed() {
     );
     let mut app = app_with_server(&server).await;
     open_edit_of_first_user(&mut app).await;
+    app.insert_state_mut()
+        .unwrap()
+        .editor
+        .set_text(r#"{"_id": 0, "n": 5, "even": true}"#);
     press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
     let err = app.error_message.clone().unwrap_or_default();
     assert!(
@@ -3413,4 +3436,154 @@ async fn test_delete_confirm_grows_for_its_preview() {
     let screen = render_to_string(&app, 80, 24);
     assert!(screen.contains("1861"), "{screen}");
     assert!(screen.contains("tragédiája"), "{screen}");
+}
+
+// === Editing: changed fields only, server-managed fields, conflicts ===
+
+/// "kb" with one document that has an auto-embedded vector, and the
+/// server's auto-embedding configuration (golden shape) scripted
+fn embedded_kb() -> Arc<FakeServer> {
+    let server = FakeServer::new(vec![(
+        "kb",
+        vec![json!({"_id": 1, "content": "régi szöveg", "title": "A",
+                    "embedding": [0.1, 0.2, 0.3], "embedding_source_hash": "abcd"})],
+    )]);
+    server.respond(
+        "auto_embed_status",
+        wire(
+            r#"{"collection":"kb","enabled":true,"config":{"source_field":"content","target_field":"embedding","provider":"ollama","model":"m","dimension":3,"skip_if_exists":false,"chunking":null},"reembed_pending":false,"reembed_field":null}"#,
+        ),
+    );
+    server
+}
+
+/// Editing the text of an auto-embedded document does not send the old
+/// vector back: the server re-embeds only when the update leaves the vector
+/// to it (a written vector is taken as the caller's), so the whole-document
+/// `$set` kept a stale vector. The editor does not show the vector either.
+#[tokio::test]
+async fn test_edit_does_not_send_the_old_vector() {
+    let server = embedded_kb();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char('e')).await;
+    let state = app.insert_state().unwrap();
+    assert!(
+        !state.editor.text().contains("embedding"),
+        "{}",
+        state.editor.text()
+    );
+    assert_eq!(state.hidden_fields, ["embedding", "embedding_source_hash"]);
+    assert!(render_to_string(&app, 120, 36).contains("Rejtett, a szerver kezeli: embedding"));
+
+    let text = app
+        .insert_state()
+        .unwrap()
+        .editor
+        .text()
+        .replace("régi szöveg", "új szöveg");
+    app.insert_state_mut().unwrap().editor.set_text(&text);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("update_one"),
+        vec![json!({"collection": "kb", "filter": {"_id": 1},
+                    "update": {"$set": {"content": "új szöveg"}}, "upsert": false})]
+    );
+}
+
+/// The editor opens on the document as the server has it now, not on the
+/// list's older copy
+#[tokio::test]
+async fn test_edit_opens_the_current_document() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Tab).await;
+    server.with_docs_mut("users", |docs| docs[0]["n"] = json!(42));
+    press(&mut app, KeyCode::Char('e')).await;
+    let text = app.insert_state().unwrap().editor.text();
+    assert!(text.contains("\"n\": 42"), "{text}");
+}
+
+/// Another client changed the field being edited: the save warns and sends
+/// nothing; a second save overwrites. A change to another field is kept
+/// without a warning (only the edited fields are sent).
+#[tokio::test]
+async fn test_edit_conflicts_with_another_clients_change() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+
+    open_edit_of_first_user(&mut app).await;
+    server.with_docs_mut("users", |docs| docs[0]["n"] = json!(5));
+    app.insert_state_mut()
+        .unwrap()
+        .editor
+        .set_text(r#"{"_id": 0, "n": 100, "even": true}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.modal(), Some(Modal::Insert));
+    let notice = app
+        .insert_state()
+        .unwrap()
+        .notice
+        .clone()
+        .unwrap_or_default();
+    assert!(notice.contains("n"), "{notice}");
+    assert!(server.calls_to("update_one").is_empty());
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(server.calls_to("update_one").len(), 1);
+    assert_eq!(app.modal(), None);
+
+    // Another field changed meanwhile: no conflict, and it stays
+    server.clear_calls();
+    open_edit_of_first_user(&mut app).await;
+    server.with_docs_mut("users", |docs| docs[0]["even"] = json!("másik kliens"));
+    app.insert_state_mut()
+        .unwrap()
+        .editor
+        .set_text(r#"{"_id": 0, "n": 200, "even": true}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.modal(), None);
+    assert_eq!(
+        server.calls_to("update_one")[0]["update"],
+        json!({"$set": {"n": 200}})
+    );
+}
+
+/// The `_id` cannot be changed by editing it
+#[tokio::test]
+async fn test_edit_rejects_a_changed_id() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_edit_of_first_user(&mut app).await;
+    app.insert_state_mut()
+        .unwrap()
+        .editor
+        .set_text(r#"{"_id": 99, "n": 0, "even": true}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.insert_state().unwrap().error.as_deref(),
+        Some(t().id_cannot_change())
+    );
+    assert!(server.calls_to("update_one").is_empty());
+}
+
+/// Esc with unsaved changes warns first; the second Esc discards. Without
+/// changes one Esc closes.
+#[tokio::test]
+async fn test_esc_with_unsaved_changes_asks_first() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_edit_of_first_user(&mut app).await;
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), None);
+
+    open_edit_of_first_user(&mut app).await;
+    press(&mut app, KeyCode::Char('x')).await;
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), Some(Modal::Insert));
+    assert_eq!(
+        app.insert_state().unwrap().notice.as_deref(),
+        Some(t().unsaved_changes())
+    );
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), None);
 }

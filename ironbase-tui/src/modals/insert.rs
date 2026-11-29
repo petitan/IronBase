@@ -64,6 +64,11 @@ fn render_status(frame: &mut Frame, area: Rect, state: &InsertState, theme: &The
             ),
             Span::styled(err.clone(), Style::default().fg(theme.error)),
         ])
+    } else if let Some(ref notice) = state.notice {
+        Line::from(Span::styled(
+            notice.clone(),
+            Style::default().fg(theme.warning),
+        ))
     } else {
         let (line, col) = state.editor.cursor();
         let (line, col) = (line + 1, col + 1);
@@ -72,7 +77,15 @@ fn render_status(frame: &mut Frame, area: Rect, state: &InsertState, theme: &The
             Style::default().fg(theme.muted),
         )])
     };
+    // Second line: the fields the editor leaves out
+    let mut lines = vec![status_text];
+    if !state.hidden_fields.is_empty() {
+        lines.push(Line::from(Span::styled(
+            t().hidden_fields(&state.hidden_fields.join(", ")),
+            Style::default().fg(theme.muted),
+        )));
+    }
 
-    let status = Paragraph::new(status_text);
+    let status = Paragraph::new(lines);
     frame.render_widget(status, area);
 }
