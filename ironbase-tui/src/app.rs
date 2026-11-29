@@ -2040,6 +2040,9 @@ impl App {
         if !conflicts.is_empty() && !state.overwrite_armed {
             state.overwrite_armed = true;
             state.notice = Some(t().edit_conflict(&conflicts.join(", ")));
+            // The warning on screen is the conflict: an Esc now warns again
+            // about the unsaved edit before discarding it
+            state.discard_armed = false;
             return;
         }
 

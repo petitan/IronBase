@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `__next` shadow pair of a re-embed. They are named under the editor ("Rejtett, a szerver kezeli: …") and never
   sent, so they are neither overwritten nor removed. Their names are now defined once, in
   `ironbase_mcp_types::fields`, and used by the server and the TUI.
+- A managed field inside an object (a dotted target such as `meta.emb`) is hidden too. An edit of that object sends
+  its changed fields by path (`$set meta.tag`), because a `$set` of the whole object would write the old vector back
+  or remove it.
 - **The editor opens the document as the server has it now**, not the list's possibly older copy (`find` by
   `_id`, together with `auto_embed_status`).
 - **Conflicts:** before saving, the document is read again. If another client changed a field being saved, the
@@ -26,11 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the editor with an error.
 - The `_id` cannot be changed by editing it.
 - A save without a change sends nothing.
-- **Unsaved changes:** Esc warns first; the second Esc discards them. This applies to new documents too.
+- **Unsaved changes:** Esc warns first; the second Esc discards them. This applies to new documents too. A
+  conflict warning resets this, so the next Esc warns again instead of silently discarding the edit.
 - Tests:
   - The old vector is not sent, and the managed fields are hidden.
   - The editor opens the current document.
-  - A conflict warns, then overwrites; another field changed meanwhile is kept.
+  - A conflict warns, then overwrites; another field changed meanwhile is kept; Esc after a conflict warns again.
+  - A nested managed field is hidden and its object is diffed by path.
   - A changed `_id` is rejected.
   - Esc with unsaved changes.
   - Mutation-checked: the old whole-document save, opening from the list, and closing on the first Esc each make a

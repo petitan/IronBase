@@ -3518,6 +3518,8 @@ async fn test_edit_conflicts_with_another_clients_change() {
         .unwrap()
         .editor
         .set_text(r#"{"_id": 0, "n": 100, "even": true}"#);
+    // An Esc arms the discard, then the save finds the conflict
+    press(&mut app, KeyCode::Esc).await;
     press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
     assert_eq!(app.modal(), Some(Modal::Insert));
     let notice = app
@@ -3528,6 +3530,22 @@ async fn test_edit_conflicts_with_another_clients_change() {
         .unwrap_or_default();
     assert!(notice.contains("n"), "{notice}");
     assert!(server.calls_to("update_one").is_empty());
+
+    // The conflict replaced the discard warning: Esc warns again, it does
+    // not silently discard the edit
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(
+        app.modal(),
+        Some(Modal::Insert),
+        "one Esc discarded the edit"
+    );
+    assert_eq!(
+        app.insert_state().unwrap().notice.as_deref(),
+        Some(t().unsaved_changes())
+    );
+
+    // An arrow key changes nothing: the second save overwrites
+    press(&mut app, KeyCode::Left).await;
     press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
     assert_eq!(server.calls_to("update_one").len(), 1);
     assert_eq!(app.modal(), None);

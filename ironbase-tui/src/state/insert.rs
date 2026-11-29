@@ -107,11 +107,9 @@ impl InsertState {
     pub fn edit(collection: String, doc: &Value, managed: &[String]) -> Self {
         let mut shown = doc.clone();
         let mut hidden_fields = Vec::new();
-        if let Some(obj) = shown.as_object_mut() {
-            for field in managed {
-                if obj.remove(field).is_some() {
-                    hidden_fields.push(field.clone());
-                }
+        for field in managed {
+            if remove_path(&mut shown, field).is_some() {
+                hidden_fields.push(field.clone());
             }
         }
         let json_str = serde_json::to_string_pretty(&shown).unwrap_or_else(|_| "{}".to_string());
@@ -149,17 +147,7 @@ impl InsertState {
             return Err(crate::i18n::t().id_cannot_change().to_string());
         }
         let mut diff = EditDiff::default();
-        for (field, value) in edited {
-            if original.get(field) != Some(value) {
-                diff.set.insert(field.clone(), value.clone());
-            }
-        }
-        for field in original.keys() {
-            if !edited.contains_key(field) {
-                diff.unset
-                    .insert(field.clone(), Value::String(String::new()));
-            }
-        }
+        diff_objects("", original, edited, &self.hidden_fields, &mut diff);
         Ok(diff)
     }
 
@@ -168,9 +156,7 @@ impl InsertState {
     pub fn conflicts(&self, diff: &EditDiff, current: &Value) -> Vec<String> {
         let original = self.original.as_ref();
         diff.fields()
-            .filter(|field| {
-                original.and_then(|o| o.get(field.as_str())) != current.get(field.as_str())
-            })
+            .filter(|field| original.and_then(|o| get_path(o, field)) != get_path(current, field))
             .cloned()
             .collect()
     }
@@ -232,5 +218,105 @@ pub fn managed_fields(
             ironbase_mcp_types::fields::managed_fields(&config.target_field).to_vec()
         }
         AutoEmbedStatusResponse::NotConfigured { .. } => Vec::new(),
+    }
+}
+
+/// The value at the dotted `path` of `doc` (a literal key with dots first,
+/// as the server may store one)
+fn get_path<'a>(doc: &'a Value, path: &str) -> Option<&'a Value> {
+    if let Some(value) = doc.get(path) {
+        return Some(value);
+    }
+    path.split('.').try_fold(doc, |value, key| value.get(key))
+}
+
+/// Remove the value at the dotted `path` of `doc` (a literal key with dots
+/// first, then the nested field)
+fn remove_path(doc: &mut Value, path: &str) -> Option<Value> {
+    let obj = doc.as_object_mut()?;
+    if let Some(value) = obj.remove(path) {
+        return Some(value);
+    }
+    let (parent, last) = path.rsplit_once('.')?;
+    let parent = parent
+        .split('.')
+        .try_fold(doc, |value, key| value.get_mut(key))?;
+    parent.as_object_mut()?.remove(last)
+}
+
+/// Add to `diff` what changes from `original` to `edited` (objects at
+/// `prefix`): a changed or new field is `$set`, a removed one `$unset`. An
+/// object that holds a hidden field is compared field by field (dotted
+/// paths): `$set` of the whole object would write the hidden field too, or
+/// remove it, since the editor does not show it.
+fn diff_objects(
+    prefix: &str,
+    original: &serde_json::Map<String, Value>,
+    edited: &serde_json::Map<String, Value>,
+    hidden: &[String],
+    diff: &mut EditDiff,
+) {
+    for (key, value) in edited {
+        let path = format!("{prefix}{key}");
+        let holds_hidden = hidden.iter().any(|h| h.starts_with(&format!("{path}.")));
+        match (original.get(key), value) {
+            (Some(Value::Object(before)), Value::Object(after)) if holds_hidden => {
+                diff_objects(&format!("{path}."), before, after, hidden, diff);
+            }
+            (before, _) if before != Some(value) => {
+                diff.set.insert(path, value.clone());
+            }
+            _ => {}
+        }
+    }
+    for key in original.keys() {
+        if !edited.contains_key(key) {
+            diff.unset
+                .insert(format!("{prefix}{key}"), Value::String(String::new()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A vector inside an object (`meta.emb`) is hidden, and an edit of
+    /// that object sends its changed fields by path: `$set` of the whole
+    /// object would write the old vector back (the server then keeps it) or
+    /// remove it
+    #[test]
+    fn test_a_nested_managed_field_is_hidden_and_not_sent() {
+        let doc = json!({"_id": 1, "content": "x",
+                         "meta": {"emb": [0.1], "emb_source_hash": "h", "tag": "a"}});
+        let managed: Vec<String> = ironbase_mcp_types::fields::managed_fields("meta.emb").to_vec();
+        let state = InsertState::edit("kb".into(), &doc, &managed);
+        assert_eq!(state.hidden_fields, ["meta.emb", "meta.emb_source_hash"]);
+        assert!(
+            !state.editor.text().contains("emb"),
+            "{}",
+            state.editor.text()
+        );
+
+        let edited = json!({"_id": 1, "content": "y", "meta": {"tag": "b"}});
+        let diff = state.edit_diff(&edited).unwrap();
+        assert_eq!(
+            diff.to_update(),
+            json!({"$set": {"content": "y", "meta.tag": "b"}})
+        );
+        // Removing the object's own field is a path too
+        let edited = json!({"_id": 1, "content": "x", "meta": {}});
+        assert_eq!(
+            state.edit_diff(&edited).unwrap().to_update(),
+            json!({"$unset": {"meta.tag": ""}})
+        );
+        // A conflict on a path is found
+        let current = json!({"_id": 1, "content": "x",
+                             "meta": {"emb": [0.2], "emb_source_hash": "i", "tag": "z"}});
+        let diff = state
+            .edit_diff(&json!({"_id": 1, "content": "x", "meta": {"tag": "b"}}))
+            .unwrap();
+        assert_eq!(state.conflicts(&diff, &current), ["meta.tag"]);
     }
 }
