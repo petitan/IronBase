@@ -514,14 +514,11 @@ fn cancel_backfill_jobs(job_manager: &Option<Arc<JobManager>>, collection: &str)
     }
 }
 
-/// Suffix of the field next to an auto-embed target that records which
-/// source text its vector was made from: `<target_field>_source_hash` (D4)
-pub(crate) const SOURCE_HASH_SUFFIX: &str = "_source_hash";
-
-/// The source-hash field of `target_field`
-pub(crate) fn source_hash_field(target_field: &str) -> String {
-    format!("{target_field}{SOURCE_HASH_SUFFIX}")
-}
+// The names of the server-managed fields: one definition, shared with the
+// clients (`ironbase_mcp_types::fields`)
+pub(crate) use ironbase_mcp_types::fields::{
+    shadow_field, source_hash_field, SHADOW_SUFFIX, SOURCE_HASH_SUFFIX,
+};
 
 /// Hash of the text an embedding was made from: the first 64 bits of its
 /// SHA-256, as hex. Stable across versions and machines, so an unchanged
@@ -532,15 +529,6 @@ pub(crate) fn source_hash(text: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-/// Suffix of the shadow field a forced re-embed fills next to its target:
-/// `<target_field>__next` (D3)
-pub(crate) const SHADOW_SUFFIX: &str = "__next";
-
-/// The shadow field of `target_field`
-pub(crate) fn shadow_field(target_field: &str) -> String {
-    format!("{target_field}{SHADOW_SUFFIX}")
 }
 
 /// The fields a new vector is written to: the target, and while a shadow

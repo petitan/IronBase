@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — Tuti TUI: saving an edited document no longer keeps a stale vector, overwrites others' changes or loses edits (tuti-tui 0.3.510, mcp-server 1.0.698)
+
+- **Stale vector after an edit.** The editor saved the whole document with `$set`, its old auto-embedded vector
+  included. The server takes a vector written by an update as the caller's own and does not re-embed
+  (`reembed_config_for_update`), so changing the text kept the vector of the old text. A save now sends only the
+  top-level fields that differ from the document as opened (`$set`) and the removed ones (`$unset`)
+  (`InsertState::edit_diff`). The text changes, the vector is not sent, and the server re-embeds.
+- **Server-managed fields are not in the editor:** the auto-embedding's vector, its `_source_hash`, and the
+  `__next` shadow pair of a re-embed. They are named under the editor ("Rejtett, a szerver kezeli: …") and never
+  sent, so they are neither overwritten nor removed. Their names are now defined once, in
+  `ironbase_mcp_types::fields`, and used by the server and the TUI.
+- A managed field inside an object (a dotted target such as `meta.emb`) is hidden too. An edit of that object sends
+  its changed fields by path (`$set meta.tag`), because a `$set` of the whole object would write the old vector back
+  or remove it.
+- **The editor opens the document as the server has it now**, not the list's possibly older copy (`find` by
+  `_id`, together with `auto_embed_status`).
+- **Conflicts:** before saving, the document is read again. If another client changed a field being saved, the
+  save warns with the field names and sends nothing; a second Ctrl+S overwrites. A change to another field is
+  kept without a warning, because only the edited fields are sent. A document deleted meanwhile keeps the edit in
+  the editor with an error.
+- The `_id` cannot be changed by editing it.
+- A save without a change sends nothing.
+- **Unsaved changes:** Esc warns first; the second Esc discards them. This applies to new documents too. A
+  conflict warning resets this, so the next Esc warns again instead of silently discarding the edit.
+- Tests:
+  - The old vector is not sent, and the managed fields are hidden.
+  - The editor opens the current document.
+  - A conflict warns, then overwrites; another field changed meanwhile is kept; Esc after a conflict warns again.
+  - A nested managed field is hidden and its object is diffed by path.
+  - A changed `_id` is rejected.
+  - Esc with unsaved changes.
+  - Mutation-checked: the old whole-document save, opening from the list, and closing on the first Esc each make a
+    test fail.
+
 ### Fixed — Tuti TUI: filter values, literal "contains", script tags, narrow terminals (tuti-tui 0.3.509, mcp-server 1.0.697 — version only, for the release tag)
 
 - **Filter: `007` became 7, `nan` / `inf` became `null`.** A filter value was typed by Rust's number parsing, which

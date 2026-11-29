@@ -8,21 +8,22 @@ use crate::i18n::{t, Op};
 use crate::modals::confirm::{ConfirmAction, ConfirmOption, ConfirmState};
 use crate::runtime::{Slot, Tasks, Update};
 use crate::state::index::IndexEntry;
+use crate::state::insert::managed_fields;
 use crate::state::open_state;
 use crate::theme::{Theme, ThemeName};
 use ironbase_mcp_types::params::{
-    AutoEmbedDisableParams, CollectionCreateParams, CollectionDropParams, CountParams,
-    DeleteParams, ExplainParams, FindParams, IndexCreateArgs, IndexCreateParams, IndexDropParams,
-    IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams, ScriptExecParams,
-    ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams, ScriptVersionParams,
-    UpdateOneParams,
+    AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams,
+    CountParams, DeleteParams, ExplainParams, FindParams, IndexCreateArgs, IndexCreateParams,
+    IndexDropParams, IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams,
+    ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams,
+    ScriptVersionParams, UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
-    AutoEmbedDisable, CollectionCreate, CollectionDrop, Count, DbStats, DeleteOne, EmbedCacheClear,
-    EmbedJobCancel, EmbedJobList, Explain, Find, IndexCreate, IndexDrop, IndexStatsRefresh,
-    InsertOne, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList, ScriptRollback,
-    ScriptSave, UpdateOne,
+    AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop, Count, DbStats, DeleteOne,
+    EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, IndexCreate, IndexDrop,
+    IndexStatsRefresh, InsertOne, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList,
+    ScriptRollback, ScriptSave, UpdateOne,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -719,8 +720,10 @@ impl App {
         }
     }
 
-    /// Open edit document modal for selected document
-    pub fn open_edit(&mut self) {
+    /// Open the editor on the selected document: loaded fresh from the
+    /// server (the list's page may be older), without the fields the server
+    /// manages (the auto-embedding's vector and hash)
+    pub async fn open_edit_async(&mut self) {
         let Some(doc) = self.get_selected_document().cloned() else {
             self.set_error(t().no_document_selected());
             return;
@@ -730,8 +733,38 @@ impl App {
             self.set_error(t().no_collection_selected());
             return;
         };
+        let Some(db) = self.db.clone() else {
+            self.set_error(t().no_database());
+            return;
+        };
 
-        self.open_modal = Some(OpenModal::Insert(InsertState::edit(coll_name, &doc)));
+        let id = doc.get("_id").cloned().unwrap_or(Value::Null);
+        let status_args = AutoEmbedStatusParams {
+            collection: coll_name.clone(),
+        };
+        let (fresh, status) = tokio::join!(
+            find_by_id(&db, &coll_name, &id),
+            db.call::<AutoEmbedStatus>(&status_args)
+        );
+        let doc = match fresh {
+            Ok(Some(doc)) => doc,
+            Ok(None) => {
+                self.set_error(t().document_not_found());
+                self.reload_documents();
+                return;
+            }
+            Err(e) => {
+                self.set_error(t().failed(Op::LoadDocuments, &e));
+                return;
+            }
+        };
+        // Without the configuration nothing is known to be managed: every
+        // field is shown (and still sent only when changed)
+        let managed = status.map(|s| managed_fields(&s)).unwrap_or_default();
+
+        self.open_modal = Some(OpenModal::Insert(InsertState::edit(
+            coll_name, &doc, &managed,
+        )));
     }
 
     // === Index Management ===
@@ -1941,42 +1974,13 @@ impl App {
         }
 
         let collection = open_state!(self, Insert).collection.clone();
-        let Some(db) = &self.db else {
+        let Some(db) = self.db.clone() else {
             self.set_error(t().no_database());
             return;
         };
 
         if open_state!(self, Insert).is_edit_mode() {
-            let Some(ref doc_id) = open_state!(self, Insert).original_doc_id else {
-                open_state!(self, Insert).error = Some(t().document_id_missing().to_string());
-                return;
-            };
-
-            let args = UpdateOneParams {
-                collection,
-                filter: serde_json::json!({"_id": doc_id}),
-                update: open_state!(self, Insert).edit_update(&doc),
-                upsert: false,
-            };
-            match db.call::<UpdateOne>(&args).await {
-                Ok(updated) => {
-                    self.close_modal();
-                    if updated.matched_count == 0 {
-                        self.set_status(t().document_not_found());
-                    } else if let Some(err) = updated.auto_embed_error {
-                        // The update is stored; only the vector is stale
-                        self.set_error(t().document_updated_vector_stale(&err));
-                    } else if updated.modified_count == 0 {
-                        self.set_status(t().document_unchanged());
-                    } else {
-                        self.set_status(t().document_updated());
-                    }
-                    self.reload_collections_async().await;
-                }
-                Err(e) => {
-                    open_state!(self, Insert).error = Some(t().failed(Op::Update, &e));
-                }
-            }
+            self.save_edit_async(&db, collection, &doc).await;
         } else {
             let args = InsertOneParams {
                 collection,
@@ -1991,6 +1995,80 @@ impl App {
                 Err(e) => {
                     open_state!(self, Insert).error = Some(t().failed(Op::Insert, &e));
                 }
+            }
+        }
+    }
+
+    /// Save the edited `doc`: only its changed fields, after checking that
+    /// no other client changed them since the editor opened (a second save
+    /// overwrites)
+    async fn save_edit_async(&mut self, db: &DbWrapper, collection: String, doc: &Value) {
+        let state = open_state!(self, Insert);
+        let Some(doc_id) = state.original_doc_id.clone() else {
+            state.error = Some(t().document_id_missing().to_string());
+            return;
+        };
+        let diff = match state.edit_diff(doc) {
+            Ok(diff) => diff,
+            Err(e) => {
+                state.error = Some(e);
+                return;
+            }
+        };
+        if diff.is_empty() {
+            self.close_modal();
+            self.set_status(t().document_unchanged());
+            return;
+        }
+
+        // The document now: deleted, or changed by another client meanwhile?
+        let current = match find_by_id(db, &collection, &doc_id).await {
+            Ok(Some(current)) => current,
+            Ok(None) => {
+                // The edit stays in the editor (it can be copied out)
+                open_state!(self, Insert).error =
+                    Some(t().document_deleted_meanwhile().to_string());
+                return;
+            }
+            Err(e) => {
+                open_state!(self, Insert).error = Some(t().failed(Op::Update, &e));
+                return;
+            }
+        };
+        let state = open_state!(self, Insert);
+        let conflicts = state.conflicts(&diff, &current);
+        if !conflicts.is_empty() && !state.overwrite_armed {
+            state.overwrite_armed = true;
+            state.notice = Some(t().edit_conflict(&conflicts.join(", ")));
+            // The warning on screen is the conflict: an Esc now warns again
+            // about the unsaved edit before discarding it
+            state.discard_armed = false;
+            return;
+        }
+
+        let args = UpdateOneParams {
+            collection,
+            filter: serde_json::json!({"_id": doc_id}),
+            update: diff.to_update(),
+            upsert: false,
+        };
+        match db.call::<UpdateOne>(&args).await {
+            Ok(updated) => {
+                self.close_modal();
+                if updated.matched_count == 0 {
+                    self.set_status(t().document_not_found());
+                } else if let Some(err) = updated.auto_embed_error {
+                    // The update is stored; only the vector is stale
+                    self.set_error(t().document_updated_vector_stale(&err));
+                } else if updated.modified_count == 0 {
+                    self.set_status(t().document_unchanged());
+                } else {
+                    self.set_status(t().document_updated());
+                }
+                self.reload_collections_async().await;
+            }
+            Err(e) => {
+                open_state!(self, Insert).error = Some(t().failed(Op::Update, &e));
             }
         }
     }
@@ -2706,6 +2784,12 @@ async fn fetch_documents(
             details: Some((doc_count, index_names)),
         })
     }
+}
+
+/// The document of `collection` with `id` (`None`: there is none)
+async fn find_by_id(db: &DbWrapper, collection: &str, id: &Value) -> anyhow::Result<Option<Value>> {
+    let docs = find_page(db, collection, &serde_json::json!({"_id": id}), 0, 1, None).await?;
+    Ok(docs.into_iter().next())
 }
 
 async fn find_page(

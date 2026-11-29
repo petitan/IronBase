@@ -124,6 +124,12 @@ impl FakeServer {
             .collect()
     }
 
+    /// Change the documents of `collection` (another client's write)
+    pub(crate) fn with_docs_mut(&self, collection: &str, f: impl FnOnce(&mut Vec<Value>)) {
+        self.with_docs(collection, f)
+            .expect("the collection exists");
+    }
+
     /// Run `f` on the documents of `collection` (an error if it does not exist)
     fn with_docs<T>(
         &self,
