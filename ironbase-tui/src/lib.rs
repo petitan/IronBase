@@ -5,6 +5,7 @@ pub mod app;
 pub mod base64_detect;
 pub mod config;
 pub mod db;
+pub(crate) mod export;
 pub mod handlers;
 pub mod i18n;
 pub mod keymap;

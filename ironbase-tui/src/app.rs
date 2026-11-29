@@ -4,6 +4,7 @@
 
 use crate::config::Config;
 use crate::db::{CollectionInfo, DbWrapper};
+use crate::export::{export_temp_path, ExportJob, TempFile};
 use crate::i18n::{t, Op};
 use crate::modals::confirm::{ConfirmAction, ConfirmOption, ConfirmState};
 use crate::runtime::{Slot, Tasks, Update};
@@ -27,7 +28,7 @@ use ironbase_mcp_types::tools::{
 };
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
 // Import and re-export state types
@@ -2536,202 +2537,6 @@ impl App {
     }
 }
 
-/// The temp file of an export: removed when dropped (a failed or stopped
-/// export) unless persisted as the target
-struct TempFile(PathBuf);
-
-impl TempFile {
-    /// Rename onto the target (the temp file is gone either way after a success)
-    fn persist(self, target: &std::path::Path) -> Result<(), String> {
-        std::fs::rename(&self.0, target).map_err(|e| t().failed(Op::File, &e))
-        // On failure the drop removes the temp file
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        // After a successful rename the file is gone: nothing to remove
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-/// What an export writes: the documents of the list's view
-struct ExportJob<'a> {
-    db: &'a DbWrapper,
-    collection: &'a str,
-    query: &'a Value,
-    sort: Option<&'a Value>,
-    /// Documents written so far (read by the modal while it draws)
-    written: &'a AtomicUsize,
-}
-
-impl ExportJob<'_> {
-    /// Write the export into `path` (the temp file); returns the exported
-    /// document count
-    async fn write(
-        &self,
-        path: &std::path::Path,
-        format: crate::modals::export::ExportFormat,
-    ) -> Result<usize, String> {
-        use crate::modals::export::ExportFormat;
-        use std::fs::File;
-        use std::io::{BufWriter, Write};
-
-        const BATCH_SIZE: usize = 1000;
-        let (db, collection, query, sort, written) = (
-            self.db,
-            self.collection,
-            self.query,
-            self.sort,
-            self.written,
-        );
-
-        let file = File::create(path).map_err(|e| t().failed(Op::File, &e))?;
-        let mut writer = BufWriter::new(file);
-
-        let exported = match format {
-            ExportFormat::Json => {
-                if let Err(e) = writeln!(writer, "[") {
-                    return Err(t().failed(Op::Write, &e));
-                }
-
-                let mut exported = 0;
-                let mut first = true;
-                let mut offset = 0;
-
-                loop {
-                    let docs =
-                        match find_page(db, collection, query, offset, BATCH_SIZE, sort).await {
-                            Ok(d) => d,
-                            Err(e) => {
-                                return Err(t().failed(Op::Query, &e));
-                            }
-                        };
-
-                    if docs.is_empty() {
-                        break;
-                    }
-
-                    for doc in &docs {
-                        let prefix = if first { "  " } else { ",\n  " };
-                        first = false;
-
-                        let json = match serde_json::to_string(doc) {
-                            Ok(j) => j,
-                            Err(e) => {
-                                return Err(t().invalid_json(&e));
-                            }
-                        };
-
-                        if let Err(e) = write!(writer, "{}{}", prefix, json) {
-                            return Err(t().failed(Op::Write, &e));
-                        }
-                    }
-
-                    exported += docs.len();
-                    written.store(exported, Ordering::Relaxed);
-                    offset += docs.len();
-                }
-
-                if let Err(e) = writeln!(writer, "\n]") {
-                    return Err(t().failed(Op::Write, &e));
-                }
-
-                exported
-            }
-            ExportFormat::Csv => {
-                let sample = match find_page(db, collection, query, 0, 100, sort).await {
-                    Ok(d) => d,
-                    Err(e) => {
-                        return Err(t().failed(Op::Query, &e));
-                    }
-                };
-
-                if sample.is_empty() {
-                    return Err(t().nothing_to_export().to_string());
-                }
-
-                let mut fields: Vec<String> = Vec::new();
-                for doc in &sample {
-                    if let Some(obj) = doc.as_object() {
-                        for key in obj.keys() {
-                            if !fields.contains(key) {
-                                fields.push(key.clone());
-                            }
-                        }
-                    }
-                }
-
-                if let Err(e) = writeln!(writer, "{}", fields.join(",")) {
-                    return Err(t().failed(Op::Write, &e));
-                }
-
-                let mut exported = 0;
-                let mut offset = 0;
-
-                loop {
-                    let docs =
-                        match find_page(db, collection, query, offset, BATCH_SIZE, sort).await {
-                            Ok(d) => d,
-                            Err(e) => {
-                                return Err(t().failed(Op::Query, &e));
-                            }
-                        };
-
-                    if docs.is_empty() {
-                        break;
-                    }
-
-                    for doc in &docs {
-                        let row: Vec<String> = fields
-                            .iter()
-                            .map(|f| {
-                                doc.get(f)
-                                    .map(|v| {
-                                        if v.is_string() {
-                                            let s = v.as_str().unwrap_or("");
-                                            format!("\"{}\"", s.replace('"', "\"\""))
-                                        } else if v.is_null() {
-                                            String::new()
-                                        } else {
-                                            v.to_string()
-                                        }
-                                    })
-                                    .unwrap_or_default()
-                            })
-                            .collect();
-
-                        if let Err(e) = writeln!(writer, "{}", row.join(",")) {
-                            return Err(t().failed(Op::Write, &e));
-                        }
-                    }
-
-                    exported += docs.len();
-                    written.store(exported, Ordering::Relaxed);
-                    offset += docs.len();
-                }
-
-                exported
-            }
-        };
-
-        writer.flush().map_err(|e| t().failed(Op::Flush, &e))?;
-
-        Ok(exported)
-    }
-}
-
-/// Temp file next to the export target (same directory, so the final rename
-/// stays on one filesystem)
-fn export_temp_path(target: &std::path::Path) -> Option<PathBuf> {
-    // One per export: a stopped export may still be writing its own when the
-    // next one to the same target starts
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let name = target.file_name()?.to_string_lossy();
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    Some(target.with_file_name(format!(".{}.{}.{}.tmp", name, std::process::id(), n)))
-}
-
 /// One page of `find`: `limit` documents after `skip`, optionally sorted
 /// The document list's page to load: everything the shown rows depend on
 #[derive(Debug, Clone, PartialEq)]
@@ -3279,9 +3084,10 @@ mod tests {
         assert!(state.written.is_none());
         assert_eq!(state.error, None);
         assert!(state.message.as_deref().unwrap().starts_with("10 "));
+        // The list's page, then one page per `_id` type (numbers, strings)
         assert_eq!(
             server.calls_to("find").len(),
-            2 + 1,
+            1 + 2,
             "{:?}",
             server.calls_to("find")
         );
@@ -3316,36 +3122,120 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The temp file of a stopped (dropped) export is removed; a persisted
-    /// one becomes the target
-    #[test]
-    fn test_export_temp_file_is_removed_unless_persisted() {
-        let dir = std::env::temp_dir().join(format!("tuti-tui-export-tmp-{}", std::process::id()));
+    /// Export `docs` of "docs" (with `sort`, as CSV or JSON) into a fresh
+    /// directory; returns the file's text and the `find` calls of the export
+    async fn export_of(
+        name: &str,
+        docs: Vec<Value>,
+        sort: Option<Value>,
+        csv: bool,
+    ) -> (String, Vec<Value>) {
+        let server = FakeServer::new(vec![("docs", docs)]);
+        let mut app = app_with_server(&server).await;
+        app.active_sort = sort;
+        app.open_export_modal();
+        if csv {
+            app.export_state_mut().unwrap().toggle_format();
+        }
+        let dir = std::env::temp_dir().join(format!("tuti-tui-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-
-        let dropped = dir.join(".a.tmp");
-        std::fs::write(&dropped, "half").unwrap();
-        drop(TempFile(dropped.clone()));
-        assert!(!dropped.exists());
-
-        let kept = dir.join(".b.tmp");
-        std::fs::write(&kept, "whole").unwrap();
-        TempFile(kept.clone()).persist(&dir.join("b.json")).unwrap();
-        assert!(!kept.exists());
+        let target = dir.join(if csv { "out.csv" } else { "out.json" });
+        app.export_state_mut()
+            .unwrap()
+            .file_path
+            .set_value(target.to_string_lossy().into_owned());
+        server.clear_calls();
+        app.execute_export();
+        app.settle().await;
+        assert_eq!(app.export_state().unwrap().error, None);
+        let text = std::fs::read_to_string(&target).unwrap();
+        // Only the target is left: no temp or spool file
         assert_eq!(
-            std::fs::read_to_string(dir.join("b.json")).unwrap(),
-            "whole"
+            files_in(&dir),
+            [target.file_name().unwrap().to_string_lossy()]
         );
         let _ = std::fs::remove_dir_all(&dir);
+        (text, server.calls_to("find"))
     }
 
-    #[test]
-    fn test_export_temp_path_is_next_to_target() {
-        let tmp = export_temp_path(std::path::Path::new("/data/v1.2/users.json")).unwrap();
-        assert_eq!(tmp.parent(), Some(std::path::Path::new("/data/v1.2")));
-        assert_ne!(tmp.file_name().unwrap(), "users.json");
-        assert_eq!(export_temp_path(std::path::Path::new("/data/..")), None);
+    /// The CSV header names every field: one that first appears after the
+    /// 100th document was missing (the header came from the first 100), and
+    /// its values with it
+    #[tokio::test]
+    async fn test_csv_header_has_fields_of_every_document() {
+        let mut docs = numbered_docs(1500);
+        docs[1200]["late"] = serde_json::json!("késői");
+        let (csv, _) = export_of("csv-late", docs, None, true).await;
+        let mut lines = csv.lines();
+        let header = lines.next().unwrap();
+        assert!(header.split(',').any(|f| f == "late"), "{header}");
+        assert_eq!(lines.clone().count(), 1500);
+        assert!(
+            lines.any(|l| l.ends_with(",késői")),
+            "the value is exported"
+        );
+    }
+
+    /// Arrays and objects are one CSV field each (their commas split the
+    /// row), quotes are doubled
+    #[tokio::test]
+    async fn test_csv_quotes_arrays_objects_and_quotes() {
+        let docs = vec![serde_json::json!({"_id": 1, "tags": ["a", "b"],
+                                           "meta": {"x": 1, "y": 2}, "say": "\"hi\", he said"})];
+        let (csv, _) = export_of("csv-quote", docs, None, true).await;
+        assert_eq!(
+            csv,
+            "_id,tags,meta,say\n1,\"[\"\"a\"\",\"\"b\"\"]\",\"{\"\"x\"\":1,\"\"y\"\":2}\",\"\"\"hi\"\", he said\"\n"
+        );
+    }
+
+    /// Without a sort the export reads `_id` ranges, one pass per `_id`
+    /// type: every page after the first of a type starts after the last
+    /// `_id` (no `skip`), and both number and string `_id`s are exported
+    #[tokio::test]
+    async fn test_export_reads_id_ranges_of_every_id_type() {
+        let mut docs = numbered_docs(2500);
+        docs.push(serde_json::json!({"_id": "b"}));
+        docs.push(serde_json::json!({"_id": "a"}));
+        let (json, finds) = export_of("by-id", docs, None, false).await;
+        let exported: Vec<Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(exported.len(), 2502);
+        let ids: Vec<&Value> = exported.iter().map(|d| &d["_id"]).collect();
+        assert_eq!(ids[0], &serde_json::json!(0));
+        assert_eq!(ids[2499], &serde_json::json!(2499));
+        assert_eq!(
+            &ids[2500..],
+            [&serde_json::json!("a"), &serde_json::json!("b")]
+        );
+        assert!(finds.iter().all(|f| f["skip"] == 0), "{finds:?}");
+        assert_eq!(
+            finds[1]["query"],
+            serde_json::json!({"$and": [{}, {"_id": {"$type": "number", "$gt": 999}}]})
+        );
+        // numbers: 3 pages (the last one short), strings: 1
+        assert_eq!(finds.len(), 4);
+    }
+
+    /// With the list's sort the pages follow it, `_id` breaking ties (so a
+    /// page boundary inside equal values neither repeats nor skips one)
+    #[tokio::test]
+    async fn test_sorted_export_breaks_ties_by_id() {
+        let docs = numbered_docs(1200);
+        let (json, finds) =
+            export_of("sorted", docs, Some(serde_json::json!({"even": -1})), false).await;
+        let exported: Vec<Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(exported.len(), 1200);
+        let mut ids: Vec<i64> = exported
+            .iter()
+            .map(|d| d["_id"].as_i64().unwrap())
+            .collect();
+        assert!(exported[0]["even"] == true && exported[1199]["even"] == false);
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 1200, "every document once");
+        assert_eq!(finds[0]["sort"], serde_json::json!({"even": -1, "_id": 1}));
+        assert_eq!(finds[1]["skip"], 1000);
     }
 
     #[test]
