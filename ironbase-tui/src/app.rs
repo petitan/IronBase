@@ -2382,17 +2382,37 @@ impl App {
 
     /// Execute the visual filter (async) - max 1000 results
     pub async fn execute_filter_async(&mut self) {
-        // Ha van kitöltött field, automatikusan adjuk hozzá keresés előtt
-        if !self.filter_state.field_input.is_empty() {
-            self.filter_state.add_filter();
-        }
-
-        if self.filter_state.filters.is_empty() {
-            self.filter_state.error = Some(t().filter_needs_a_condition().to_string());
+        // The condition being typed is added first; one whose value does
+        // not fit stops the search (its error is shown, its text kept)
+        if !self.filter_state.field_input.is_empty() && !self.filter_state.add_filter() {
             return;
         }
 
-        let query = self.filter_state.build_query();
+        // No condition: the list shows every document, in the chosen sort
+        if self.filter_state.filters.is_empty() {
+            self.active_filter = None;
+            self.active_sort = self.filter_state.build_sort();
+            self.filter_state.results = None;
+            self.filter_state.result_count = 0;
+            self.close_modal();
+            self.set_status(if self.active_sort.is_some() {
+                t().sort_applied()
+            } else {
+                t().filter_cleared()
+            });
+            self.doc_scroll_offset = 0;
+            self.selected_document = 0;
+            self.reload_documents();
+            return;
+        }
+
+        let query = match self.filter_state.build_query() {
+            Ok(query) => query,
+            Err(e) => {
+                self.filter_state.error = Some(e);
+                return;
+            }
+        };
         let collection = match self.current_collection_name() {
             Some(name) => name.to_string(),
             None => {

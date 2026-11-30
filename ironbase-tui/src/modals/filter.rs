@@ -231,7 +231,15 @@ fn render_value_input(frame: &mut Frame, area: Rect, state: &FilterState, theme:
     };
 
     let block = Block::default()
-        .title(format!(" {} ", t().label_value()))
+        .title(if state.operator.uses_value_type() {
+            format!(
+                " {} ({}) [^T] ",
+                t().label_value(),
+                state.value_type.label()
+            )
+        } else {
+            format!(" {} ", t().label_value())
+        })
         .borders(Borders::ALL)
         .border_style(Style::default().fg(border_color));
 
@@ -248,13 +256,13 @@ fn render_value_input(frame: &mut Frame, area: Rect, state: &FilterState, theme:
 }
 
 fn render_add_hint(frame: &mut Frame, area: Rect, state: &FilterState, theme: &Theme) {
-    use crate::app::{FilterFocus, FilterOperator};
+    use crate::app::FilterFocus;
 
     let hint = match state.focus {
         FilterFocus::Field if state.field_input.is_empty() => (t().hint_type_field(), theme.muted),
         FilterFocus::Field => (t().hint_field_next(), theme.accent),
         FilterFocus::Operator => (t().hint_operator(), theme.accent),
-        FilterFocus::Value if state.operator == FilterOperator::Exists => {
+        FilterFocus::Value if state.operator.value_optional() => {
             (t().hint_add_exists(), theme.accent)
         }
         FilterFocus::Value if state.value_input.is_empty() => (t().hint_type_value(), theme.muted),
@@ -294,23 +302,24 @@ fn render_filters(frame: &mut Frame, area: Rect, state: &FilterState, theme: &Th
         return;
     }
 
-    let items: Vec<ListItem> = state
-        .filters
-        .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            let is_selected = i == state.selected_filter && is_focused;
-            let style = if is_selected {
-                Style::default().fg(theme.bg).bg(theme.accent)
-            } else {
-                Style::default().fg(theme.fg)
-            };
-
-            let prefix = if is_selected { "> " } else { "  " };
-            let text = format!("{}{}", prefix, f.display());
-            ListItem::new(text).style(style)
-        })
-        .collect();
+    // A condition that starts an OR group is preceded by an "OR" line
+    let mut items: Vec<ListItem> = Vec::new();
+    for (i, f) in state.filters.iter().enumerate() {
+        if i > 0 && f.or_before {
+            items.push(
+                ListItem::new(format!("  ── {} ──", t().filter_or()))
+                    .style(Style::default().fg(theme.warning)),
+            );
+        }
+        let is_selected = i == state.selected_filter && is_focused;
+        let style = if is_selected {
+            Style::default().fg(theme.bg).bg(theme.accent)
+        } else {
+            Style::default().fg(theme.fg)
+        };
+        let prefix = if is_selected { "> " } else { "  " };
+        items.push(ListItem::new(format!("{}{}", prefix, f.display())).style(style));
+    }
 
     let list = List::new(items);
     frame.render_widget(list, inner);

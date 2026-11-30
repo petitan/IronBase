@@ -2,7 +2,7 @@
 
 use super::{Messages, Op, ToolCategory};
 use crate::keymap::{Action, Section};
-use crate::state::filter::{FilterOperator, SortDirection};
+use crate::state::filter::{FilterOperator, SortDirection, ValueType};
 use crate::state::query::QueryTemplate;
 use std::fmt::Display;
 
@@ -207,9 +207,6 @@ impl Messages for En {
     }
     fn match_position(&self, current: usize, total: usize) -> String {
         format!("Match {current}/{total}")
-    }
-    fn filter_needs_a_condition(&self) -> &'static str {
-        "Add at least one condition"
     }
     fn filter_no_matches(&self, query: &str) -> String {
         format!("0 matches. Query: {query}")
@@ -655,13 +652,13 @@ impl Messages for En {
         "Enter: add the condition (no value needed)"
     }
     fn hint_type_value(&self) -> &'static str {
-        "Type the value to search for, or ^S: search now"
+        "Type the value | ^T: value type | ^S: search now"
     }
     fn hint_add_condition(&self) -> &'static str {
-        "Enter: add the condition | ^S: search now"
+        "Enter: add the condition | ^T: value type | ^S: search now"
     }
     fn hint_filters(&self) -> &'static str {
-        "Enter: edit | Del: remove | Ctrl+↑↓: move | ^S: search"
+        "Enter: edit | Del: remove | o: OR | n: negate | Ctrl+↑↓: move | ^S"
     }
     fn hint_sort(&self) -> &'static str {
         "←/→: choose the field | Space: direction | ^S: search"
@@ -813,9 +810,40 @@ impl Messages for En {
             FilterOperator::LessOrEq => "<=",
             FilterOperator::Contains => "contains",
             FilterOperator::StartsWith => "starts with",
+            FilterOperator::EndsWith => "ends with",
             FilterOperator::Exists => "exists",
             FilterOperator::In => "in list",
+            FilterOperator::NotIn => "not in list",
+            FilterOperator::Type => "type is",
+            FilterOperator::Size => "length is",
+            FilterOperator::All => "contains all",
+            FilterOperator::ElemMatch => "element matches",
+            FilterOperator::Regex => "regex",
+            FilterOperator::Fuzzy => "similar to",
+            FilterOperator::Text => "text",
         }
+    }
+    fn value_type(&self, value_type: ValueType) -> &'static str {
+        match value_type {
+            ValueType::Auto => "automatic",
+            ValueType::Text => "text",
+            ValueType::Json => "JSON",
+        }
+    }
+    fn filter_list_must_be_array(&self) -> &'static str {
+        "The list must be a JSON array, e.g. [\"a,b\", 5]"
+    }
+    fn filter_size_must_be_count(&self) -> &'static str {
+        "The length is a whole number, 0 or more"
+    }
+    fn filter_elem_match_must_be_object(&self) -> &'static str {
+        "The element condition is a JSON object, e.g. {\"price\": {\"$gt\": 5}}"
+    }
+    fn filter_not(&self) -> &'static str {
+        "NOT"
+    }
+    fn filter_or(&self) -> &'static str {
+        "OR"
     }
     fn sort_direction(&self, direction: SortDirection) -> &'static str {
         match direction {
@@ -1544,6 +1572,9 @@ impl Messages for En {
     }
     fn refreshed(&self) -> &'static str {
         "Refreshed"
+    }
+    fn sort_applied(&self) -> &'static str {
+        "Sort applied (Esc: clear)"
     }
     fn filter_cleared(&self) -> &'static str {
         "Filter cleared"

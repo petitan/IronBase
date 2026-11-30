@@ -11,7 +11,7 @@ mod en;
 mod hu;
 
 use crate::keymap::{Action, Section};
-use crate::state::filter::{FilterOperator, SortDirection};
+use crate::state::filter::{FilterOperator, SortDirection, ValueType};
 use crate::state::query::QueryTemplate;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -169,7 +169,6 @@ pub trait Messages: Sync + sealed::Sealed {
     /// The match count with the keys that step through them
     fn match_count_with_hint(&self, count: usize) -> String;
     fn match_position(&self, current: usize, total: usize) -> String;
-    fn filter_needs_a_condition(&self) -> &'static str;
     fn filter_no_matches(&self, query: &str) -> String;
 
     // Collections and documents
@@ -368,6 +367,18 @@ pub trait Messages: Sync + sealed::Sealed {
     fn no_description(&self) -> &'static str;
     fn protocol_version(&self, version: &str) -> String;
     fn filter_operator(&self, operator: FilterOperator) -> &'static str;
+    /// How a filter value is read (Ctrl+T)
+    fn value_type(&self, value_type: ValueType) -> &'static str;
+    /// A list operator's JSON value is not an array
+    fn filter_list_must_be_array(&self) -> &'static str;
+    /// `$size` needs a whole number
+    fn filter_size_must_be_count(&self) -> &'static str;
+    /// `$elemMatch` needs a JSON object
+    fn filter_elem_match_must_be_object(&self) -> &'static str;
+    /// In front of a negated condition
+    fn filter_not(&self) -> &'static str;
+    /// Between two OR groups of conditions
+    fn filter_or(&self) -> &'static str;
     fn sort_direction(&self, direction: SortDirection) -> &'static str;
     fn query_template(&self, template: QueryTemplate) -> &'static str;
     fn tool_category(&self, category: ToolCategory) -> &'static str;
@@ -610,6 +621,8 @@ pub trait Messages: Sync + sealed::Sealed {
     fn acl_needs_localhost(&self) -> &'static str;
     fn refreshing(&self) -> &'static str;
     fn refreshed(&self) -> &'static str;
+    /// A sort without conditions was applied
+    fn sort_applied(&self) -> &'static str;
     fn filter_cleared(&self) -> &'static str;
     /// Esc stopped the background loads
     fn tasks_cancelled(&self) -> &'static str;
@@ -794,7 +807,7 @@ mod tests {
     #[test]
     fn test_status_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 26] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 25] = [
             |m| m.unexpected_search_response(),
             |m| m.no_database(),
             |m| m.no_collection_selected(),
@@ -805,7 +818,6 @@ mod tests {
             |m| m.field_name_required(),
             |m| m.file_path_required(),
             |m| m.no_matches(),
-            |m| m.filter_needs_a_condition(),
             |m| m.collection_exists(),
             |m| m.document_deleted(),
             |m| m.document_not_found(),
@@ -1006,7 +1018,7 @@ mod tests {
     /// the operator, sort, template and tool category names that have words
     #[test]
     fn test_filter_query_server_info_texts_differ_between_the_languages() {
-        use crate::state::filter::{FilterOperator, SortDirection};
+        use crate::state::filter::{FilterOperator, SortDirection, ValueType};
         use crate::state::query::QueryTemplate;
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
         let fixed: [fn(&dyn Messages) -> &'static str; 50] = [
@@ -1064,14 +1076,26 @@ mod tests {
         for text in fixed {
             assert_ne!(text(hu), text(en));
         }
-        for operator in [
-            FilterOperator::Contains,
-            FilterOperator::StartsWith,
-            FilterOperator::Exists,
-            FilterOperator::In,
-        ] {
-            assert_ne!(hu.filter_operator(operator), en.filter_operator(operator));
+        // Every word operator is translated (the symbols and `regex` read
+        // the same)
+        for &operator in FilterOperator::all() {
+            let same = hu.filter_operator(operator) == en.filter_operator(operator);
+            let symbol = matches!(
+                operator,
+                FilterOperator::Equals
+                    | FilterOperator::NotEquals
+                    | FilterOperator::GreaterThan
+                    | FilterOperator::LessThan
+                    | FilterOperator::GreaterOrEq
+                    | FilterOperator::LessOrEq
+                    | FilterOperator::Regex
+            );
+            assert_eq!(same, symbol, "{operator:?}");
         }
+        assert_ne!(
+            hu.value_type(ValueType::Text),
+            en.value_type(ValueType::Text)
+        );
         // A symbol reads the same in both
         assert_eq!(hu.filter_operator(FilterOperator::GreaterOrEq), ">=");
         assert_eq!(en.filter_operator(FilterOperator::GreaterOrEq), ">=");

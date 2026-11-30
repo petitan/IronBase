@@ -19,7 +19,8 @@ pub(crate) async fn handle_global_key_async(app: &mut App, key: KeyCode, modifie
     let ctx = keymap::Context {
         pane: app.active_pane,
         has_error: app.error_message.is_some(),
-        has_filter: app.active_filter.is_some(),
+        // A sort alone is cleared by Esc too
+        has_filter: app.active_filter.is_some() || app.active_sort.is_some(),
         has_matches: !app.search.doc_matches.is_empty(),
         busy: app.tasks.is_busy(),
     };

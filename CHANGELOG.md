@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: the filter builder covers the server's field operators, OR groups, negation and value types (tuti-tui 0.3.512, mcp-server 1.0.700 — version only, for the release tag)
+
+- **Operators:** besides the 10 the builder had, it now offers every field-level query operator of the server.
+  - "ends with": escaped `$regex …$`
+  - "not in list": `$nin`
+  - "type is": `$type`
+  - "length is": `$size`
+  - "contains all": `$all`
+  - "element matches": `$elemMatch`, a JSON condition
+  - "regex": `$regex` as written
+  - "similar to": `$fuzzy`
+  - "text": `$text`
+
+  Each form was checked to parse and match in the engine. `$and` / `$or` / `$nor` come from the grouping and
+  negation below; `$expr` and `$**` are whole-query forms, written in the query editor.
+- **OR groups and negation:** in the condition list, `o` makes the selected condition start a new OR group. The
+  conditions of a group all hold, and one of the groups holds (`$or` of `$and`s). An "── VAGY ──" line marks the
+  groups. `n` negates the selected condition (`$nor`, shown as "NEM").
+- **Value type (Ctrl+T):** automatic (a JSON literal, otherwise text), text, or JSON. With text, `true` and `5`
+  are matched as text. With JSON, any value can be given, arrays and objects too; for a list operator this means
+  exact items, such as `["a,b", " 5"]`. A value that does not fit its operator (bad JSON, a `$size` that is not a
+  count, an `$elemMatch` that is not an object) is not added: the error shows and the text stays for fixing,
+  also on Ctrl+S.
+- **Editing a condition** keeps it in its place, with its negation and its OR group: it stays in the list while
+  edited and the edit replaces it. Before, it was removed and added back at the end without its flags, so a
+  plain Enter on `a` of `a OR (b AND c)` gave `b AND c AND a`.
+- **Moving a condition** keeps the OR boundaries in place: the condition changes group, and the groups keep their
+  sizes. Before, moving the second condition of `a OR b` up hid its boundary on the first condition (`b AND a`).
+  After a delete, the new first condition carries no boundary.
+- **A sort alone:** Esc clears it, and the status says "Rendezés alkalmazva". `$type` also takes a BSON type number
+  (`2`). The value-type mark shows only for the operators it affects.
+- **Fixed — exact field name:** the field named exactly as typed is now the first suggestion. Before, Enter took
+  the first match, so typing `name` with a `first_name` field gave `first_name`.
+- **Fixed — sort alone:** a sort without conditions applies, showing every document in that order and dropping
+  an active filter. Before, it reported "add a condition".
+- Tests:
+  - The query of every new operator, and their errors.
+  - Value types and lists.
+  - OR groups and negation.
+  - A condition that does not fit is not added.
+  - The exact field is suggested first.
+  - A sort applies without conditions, through the key handler, with the `find` it sends.
+  - The `o` / `n` / Ctrl+T keys and the rendered OR and NOT marks.
+  - Ctrl+S with a condition that does not fit.
+  - The two fixes are mutation-checked: each fails without its fix.
+
 ### Fixed — Tuti TUI: the CSV export lost fields and split rows; the export reads by `_id` ranges (tuti-tui 0.3.511, mcp-server 1.0.699 — version only, for the release tag)
 
 - **CSV fields missing.** The header was taken from the first 100 documents, so a field that first appeared later
