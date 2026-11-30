@@ -1526,6 +1526,9 @@ impl Messages for Hu {
     fn refreshed(&self) -> &'static str {
         "Frissítve"
     }
+    fn sort_applied(&self) -> &'static str {
+        "Rendezés alkalmazva (Esc: törlés)"
+    }
     fn filter_cleared(&self) -> &'static str {
         "Szűrő törölve"
     }

@@ -1573,6 +1573,9 @@ impl Messages for En {
     fn refreshed(&self) -> &'static str {
         "Refreshed"
     }
+    fn sort_applied(&self) -> &'static str {
+        "Sort applied (Esc: clear)"
+    }
     fn filter_cleared(&self) -> &'static str {
         "Filter cleared"
     }

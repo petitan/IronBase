@@ -3670,6 +3670,36 @@ async fn test_filter_keys_build_or_groups_negation_and_value_types() {
     let screen = render_to_string(&app, 120, 40);
     assert!(screen.contains("── VAGY ──"), "{screen}");
     assert!(screen.contains("NEM even"), "{screen}");
+
+    // The search sends the grouped query
+    server.clear_calls();
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("count")[0]["query"],
+        json!({"$or": [{"n": 1}, {"$and": [{"n": 2}, {"$nor": [{"even": true}]}]}]})
+    );
+
+    // Typed into the field input, `o` and `n` are text, not commands (the
+    // test server knows no `$or`: 0 matches, the modal stays open)
+    assert_eq!(app.modal(), Some(Modal::Filter));
+    app.filter_state.focus = crate::app::FilterFocus::Field;
+    type_text(&mut app, "on").await;
+    assert_eq!(app.filter_state.field_input.value(), "on");
+}
+
+/// Esc clears a sort applied without conditions (it was active only with
+/// a filter, so the sort stayed)
+#[tokio::test]
+async fn test_esc_clears_a_sort_alone() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_filter(&mut app).await;
+    app.filter_state.sort_field = Some("n".into());
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.status_message.as_deref(), Some(t().sort_applied()));
+    assert!(app.active_sort.is_some());
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.active_sort, None);
 }
 
 /// Ctrl+S with a condition whose value does not fit keeps the modal open

@@ -2395,7 +2395,11 @@ impl App {
             self.filter_state.results = None;
             self.filter_state.result_count = 0;
             self.close_modal();
-            self.set_status(t().filter_cleared());
+            self.set_status(if self.active_sort.is_some() {
+                t().sort_applied()
+            } else {
+                t().filter_cleared()
+            });
             self.doc_scroll_offset = 0;
             self.selected_document = 0;
             self.reload_documents();

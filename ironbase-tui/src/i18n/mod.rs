@@ -621,6 +621,8 @@ pub trait Messages: Sync + sealed::Sealed {
     fn acl_needs_localhost(&self) -> &'static str;
     fn refreshing(&self) -> &'static str;
     fn refreshed(&self) -> &'static str;
+    /// A sort without conditions was applied
+    fn sort_applied(&self) -> &'static str;
     fn filter_cleared(&self) -> &'static str;
     /// Esc stopped the background loads
     fn tasks_cancelled(&self) -> &'static str;

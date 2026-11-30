@@ -231,11 +231,15 @@ fn render_value_input(frame: &mut Frame, area: Rect, state: &FilterState, theme:
     };
 
     let block = Block::default()
-        .title(format!(
-            " {} ({}) [^T] ",
-            t().label_value(),
-            state.value_type.label()
-        ))
+        .title(if state.operator.uses_value_type() {
+            format!(
+                " {} ({}) [^T] ",
+                t().label_value(),
+                state.value_type.label()
+            )
+        } else {
+            format!(" {} ", t().label_value())
+        })
         .borders(Borders::ALL)
         .border_style(Style::default().fg(border_color));
 

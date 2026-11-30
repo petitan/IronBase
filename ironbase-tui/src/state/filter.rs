@@ -115,6 +115,24 @@ impl FilterOperator {
         crate::i18n::t().filter_operator(*self)
     }
 
+    /// Whether the value type (Ctrl+T) matters: the operators whose value is
+    /// a value (or a list of them); the others read the text their own way
+    pub fn uses_value_type(&self) -> bool {
+        matches!(
+            self,
+            Self::Equals
+                | Self::NotEquals
+                | Self::GreaterThan
+                | Self::LessThan
+                | Self::GreaterOrEq
+                | Self::LessOrEq
+                | Self::In
+                | Self::NotIn
+                | Self::All
+                | Self::Type
+        )
+    }
+
     /// Whether the operator takes no value (`$exists` defaults to true)
     pub fn value_optional(&self) -> bool {
         *self == Self::Exists
@@ -148,7 +166,8 @@ impl FilterOperator {
             Self::In => op("$in", Value::Array(value_type.list(value)?)),
             Self::NotIn => op("$nin", Value::Array(value_type.list(value)?)),
             Self::All => op("$all", Value::Array(value_type.list(value)?)),
-            Self::Type => op("$type", json!(value.trim())),
+            // A type name, or a BSON type number (as the value type reads it)
+            Self::Type => op("$type", value_type.value(value.trim())?),
             Self::Size => {
                 let size: u64 = value
                     .trim()
@@ -237,7 +256,12 @@ impl FilterCondition {
         if self.operator == FilterOperator::Exists {
             return format!("{not}{} {}", self.field, self.operator.label());
         }
-        let value = match self.value_type {
+        let value_type = if self.operator.uses_value_type() {
+            self.value_type
+        } else {
+            ValueType::Auto
+        };
+        let value = match value_type {
             ValueType::Auto => format!("\"{}\"", self.value),
             ValueType::Text => format!("\"{}\" ({})", self.value, self.value_type.label()),
             ValueType::Json => format!("{} ({})", self.value, self.value_type.label()),
@@ -299,6 +323,9 @@ pub struct FilterState {
     pub focus: FilterFocus,
     pub filters: Vec<FilterCondition>,
     pub selected_filter: usize,
+    /// The condition loaded into the inputs for editing: it stays in its
+    /// place (and its group and negation) and the next add replaces it
+    pub editing: Option<usize>,
     /// All available field names from collection schema
     pub all_fields: Vec<String>,
     /// Filtered suggestions based on current input
@@ -326,6 +353,7 @@ impl FilterState {
         self.operator = FilterOperator::default();
         self.operator_idx = 0;
         self.value_type = ValueType::default();
+        self.editing = None;
         self.focus = FilterFocus::Field;
         // Preserve: filters, selected_filter, all_fields, sort_field, sort_direction
         self.filtered_suggestions.clear();
@@ -459,7 +487,18 @@ impl FilterState {
             self.focus = FilterFocus::Value;
             return false;
         }
-        self.filters.push(condition);
+        match self.editing.take().filter(|&i| i < self.filters.len()) {
+            // In its place, with its negation and its group
+            Some(i) => {
+                let old = &self.filters[i];
+                self.filters[i] = FilterCondition {
+                    negated: old.negated,
+                    or_before: old.or_before,
+                    ..condition
+                };
+            }
+            None => self.filters.push(condition),
+        }
         self.error = None;
         self.field_input.clear();
         self.value_input.clear();
@@ -491,7 +530,17 @@ impl FilterState {
 
     pub fn remove_selected_filter(&mut self) {
         if !self.filters.is_empty() {
-            self.filters.remove(self.selected_filter);
+            let removed = self.selected_filter;
+            self.filters.remove(removed);
+            // The first condition starts the first group: no boundary flag
+            if let Some(first) = self.filters.first_mut() {
+                first.or_before = false;
+            }
+            self.editing = match self.editing {
+                Some(e) if e == removed => None,
+                Some(e) if e > removed => Some(e - 1),
+                other => other,
+            };
             if self.selected_filter >= self.filters.len() && !self.filters.is_empty() {
                 self.selected_filter = self.filters.len() - 1;
             }
@@ -501,10 +550,12 @@ impl FilterState {
         }
     }
 
-    /// Load selected filter into input fields for editing
+    /// Load the selected condition into the inputs for editing: it stays in
+    /// the list, in its place, until the edit is added (it was removed and
+    /// added back at the end, without its negation and group, so a plain
+    /// Enter on `a` of `a OR (b AND c)` gave `b AND c AND a`)
     pub fn edit_selected_filter(&mut self) {
         if let Some(filter) = self.filters.get(self.selected_filter).cloned() {
-            // Load filter values into input fields
             self.field_input.set_value(filter.field);
             self.value_input.set_value(filter.value);
             self.value_type = filter.value_type;
@@ -513,12 +564,7 @@ impl FilterState {
                 .iter()
                 .position(|&op| op == filter.operator)
                 .unwrap_or(0);
-
-            // Remove the filter being edited
-            self.filters.remove(self.selected_filter);
-            if self.selected_filter >= self.filters.len() && !self.filters.is_empty() {
-                self.selected_filter = self.filters.len() - 1;
-            }
+            self.editing = Some(self.selected_filter);
 
             // Move focus to field for editing
             self.focus = FilterFocus::Field;
@@ -529,8 +575,7 @@ impl FilterState {
     /// Move selected filter up in the list
     pub fn move_filter_up(&mut self) {
         if self.selected_filter > 0 && !self.filters.is_empty() {
-            self.filters
-                .swap(self.selected_filter, self.selected_filter - 1);
+            self.swap_filters(self.selected_filter, self.selected_filter - 1);
             self.selected_filter -= 1;
         }
     }
@@ -538,10 +583,29 @@ impl FilterState {
     /// Move selected filter down in the list
     pub fn move_filter_down(&mut self) {
         if self.selected_filter + 1 < self.filters.len() {
-            self.filters
-                .swap(self.selected_filter, self.selected_filter + 1);
+            self.swap_filters(self.selected_filter, self.selected_filter + 1);
             self.selected_filter += 1;
         }
+    }
+
+    /// Swap two conditions. The OR group boundaries stay where they are: a
+    /// condition moved past one changes group, and the groups keep their
+    /// sizes (with the flag on the condition, moving the second one first
+    /// hid its boundary, turning `a OR b` into `b AND a`).
+    fn swap_filters(&mut self, i: usize, j: usize) {
+        let (bi, bj) = (self.filters[i].or_before, self.filters[j].or_before);
+        self.filters.swap(i, j);
+        self.filters[i].or_before = bi;
+        self.filters[j].or_before = bj;
+        self.editing = self.editing.map(|e| {
+            if e == i {
+                j
+            } else if e == j {
+                i
+            } else {
+                e
+            }
+        });
     }
 
     /// The query of the conditions: those of one group all hold (`$and`),
@@ -756,8 +820,9 @@ mod tests {
         assert_eq!(q("árvíz"), json!("árvíz"));
     }
 
-    /// Every field-level operator of the server (each form checked against
-    /// the engine: it parses and matches)
+    /// The query of every field-level operator the builder offers (the
+    /// forms were run against the engine once by hand when added: each
+    /// parses and matches)
     #[test]
     fn test_query_of_the_new_operators() {
         use FilterOperator::*;
@@ -1034,8 +1099,9 @@ mod tests {
 
         state.edit_selected_filter();
 
-        assert_eq!(state.filters.len(), 1);
-        assert_eq!(state.selected_filter, 0);
+        // It stays in the list while edited
+        assert_eq!(state.filters.len(), 2);
+        assert_eq!(state.editing, Some(1));
         assert_eq!(state.field_input.value(), "város");
         assert_eq!(state.value_input.value(), "Győ");
         // Cursors are character positions
@@ -1047,9 +1113,77 @@ mod tests {
         assert_eq!(FilterOperator::all()[state.operator_idx], state.operator);
         assert_eq!(state.focus, FilterFocus::Field);
 
-        // Adding it back puts it at the end
+        // Adding the edit replaces it in its place
+        state.value_input.set_value("Pé");
         state.add_filter();
-        assert_eq!(state.filters[1].field, "város");
+        assert_eq!(state.filters.len(), 2);
+        assert_eq!(state.filters[1].value, "Pé");
+        assert_eq!(state.editing, None);
+    }
+
+    /// Editing a condition keeps its place, its negation and its group: a
+    /// plain Enter on `a` of `a OR (b AND c)` gave `b AND c AND a`
+    #[test]
+    fn test_editing_keeps_the_conditions_group_and_negation() {
+        let mut state = FilterState::new();
+        for field in ["a", "b", "c"] {
+            state
+                .filters
+                .push(condition(field, FilterOperator::Equals, "1"));
+        }
+        state.filters[1].or_before = true;
+        state.filters[0].negated = true;
+        let before = state.build_query().unwrap();
+
+        state.selected_filter = 0;
+        state.edit_selected_filter();
+        assert!(state.add_filter());
+        assert_eq!(state.build_query().unwrap(), before);
+
+        // An edit of another condition while the list changes follows it
+        state.selected_filter = 2;
+        state.edit_selected_filter();
+        state.selected_filter = 0;
+        state.remove_selected_filter();
+        assert_eq!(state.editing, Some(1));
+        state.value_input.set_value("9");
+        state.add_filter();
+        assert_eq!(state.filters[1].field, "c");
+        assert_eq!(state.filters[1].value, "9");
+    }
+
+    /// The OR boundaries stay in place when conditions move: moving the
+    /// second of `a OR b` up gives `b OR a` (the flag went with `b` and was
+    /// hidden on the first condition: `b AND a`)
+    #[test]
+    fn test_moving_conditions_keeps_the_or_groups() {
+        let mut state = FilterState::new();
+        for field in ["a", "b"] {
+            state
+                .filters
+                .push(condition(field, FilterOperator::Equals, "1"));
+        }
+        state.filters[1].or_before = true;
+        state.selected_filter = 1;
+        state.move_filter_up();
+        assert_eq!(
+            state.build_query().unwrap(),
+            json!({"$or": [{"b": 1}, {"a": 1}]})
+        );
+        assert!(!state.filters[0].or_before);
+
+        // Removing the first condition leaves no hidden flag on the new first
+        state.selected_filter = 0;
+        state.remove_selected_filter();
+        assert!(!state.filters[0].or_before);
+    }
+
+    /// `$type` takes a name or a BSON type number
+    #[test]
+    fn test_type_takes_a_name_or_a_number() {
+        let q = |v| FilterOperator::Type.to_query("f", v, ValueType::Auto);
+        assert_eq!(q("string"), Ok(json!({"f": {"$type": "string"}})));
+        assert_eq!(q("2"), Ok(json!({"f": {"$type": 2}})));
     }
 
     #[test]

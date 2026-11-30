@@ -30,6 +30,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exact items, such as `["a,b", " 5"]`. A value that does not fit its operator (bad JSON, a `$size` that is not a
   count, an `$elemMatch` that is not an object) is not added: the error shows and the text stays for fixing,
   also on Ctrl+S.
+- **Editing a condition** keeps it in its place, with its negation and its OR group: it stays in the list while
+  edited and the edit replaces it. Before, it was removed and added back at the end without its flags, so a
+  plain Enter on `a` of `a OR (b AND c)` gave `b AND c AND a`.
+- **Moving a condition** keeps the OR boundaries in place: the condition changes group, and the groups keep their
+  sizes. Before, moving the second condition of `a OR b` up hid its boundary on the first condition (`b AND a`).
+  After a delete, the new first condition carries no boundary.
+- **A sort alone:** Esc clears it, and the status says "Rendezés alkalmazva". `$type` also takes a BSON type number
+  (`2`). The value-type mark shows only for the operators it affects.
 - **Fixed — exact field name:** the field named exactly as typed is now the first suggestion. Before, Enter took
   the first match, so typing `name` with a `first_name` field gave `first_name`.
 - **Fixed — sort alone:** a sort without conditions applies, showing every document in that order and dropping
