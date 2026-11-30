@@ -3605,3 +3605,89 @@ async fn test_esc_with_unsaved_changes_asks_first() {
     press(&mut app, KeyCode::Esc).await;
     assert_eq!(app.modal(), None);
 }
+
+// === Filter builder ===
+
+/// Open the filter modal on "users" (field names from its documents)
+async fn open_filter(app: &mut App) {
+    press(app, KeyCode::Char('f')).await;
+    assert_eq!(app.modal(), Some(Modal::Filter));
+}
+
+/// A sort alone applies (it reported "add a condition"): the list shows
+/// every document in that order, and a filter that was active goes
+#[tokio::test]
+async fn test_a_sort_without_conditions_applies() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.active_filter = Some(json!({"even": true}));
+    open_filter(&mut app).await;
+    app.filter_state.filters.clear();
+    app.filter_state.sort_field = Some("n".into());
+    app.filter_state.sort_direction = crate::state::filter::SortDirection::Desc;
+    server.clear_calls();
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.active_filter, None);
+    assert_eq!(app.active_sort, Some(json!({"n": -1})));
+    assert_eq!(app.documents[0]["n"], 29);
+    let finds = server.calls_to("find");
+    assert_eq!(finds[0]["sort"], json!({"n": -1}));
+    assert_eq!(finds[0]["query"], json!({}));
+}
+
+/// In the condition list `o` starts an OR group and `n` negates; Ctrl+T
+/// changes how the value is read. The search sends the grouped query.
+#[tokio::test]
+async fn test_filter_keys_build_or_groups_negation_and_value_types() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_filter(&mut app).await;
+    for (field, value) in [("n", "1"), ("n", "2"), ("even", "true")] {
+        app.filter_state.field_input.set_value(field.to_string());
+        app.filter_state.value_input.set_value(value.to_string());
+        assert!(app.filter_state.add_filter());
+    }
+    // Ctrl+T twice: JSON; a list with a comma inside an item
+    app.filter_state.focus = crate::app::FilterFocus::Value;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.filter_state.value_type,
+        crate::state::filter::ValueType::Json
+    );
+
+    app.filter_state.focus = crate::app::FilterFocus::Filters;
+    app.filter_state.selected_filter = 1;
+    press(&mut app, KeyCode::Char('o')).await;
+    app.filter_state.selected_filter = 2;
+    press(&mut app, KeyCode::Char('n')).await;
+    assert_eq!(
+        app.filter_state.build_query().unwrap(),
+        json!({"$or": [{"n": 1}, {"$and": [{"n": 2}, {"$nor": [{"even": true}]}]}]})
+    );
+    let screen = render_to_string(&app, 120, 40);
+    assert!(screen.contains("── VAGY ──"), "{screen}");
+    assert!(screen.contains("NEM even"), "{screen}");
+}
+
+/// Ctrl+S with a condition whose value does not fit keeps the modal open
+/// with the error (and the typed text), searching nothing
+#[tokio::test]
+async fn test_search_with_an_invalid_condition_shows_the_error() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_filter(&mut app).await;
+    app.filter_state.field_input.set_value("tags".to_string());
+    app.filter_state.operator = crate::app::FilterOperator::Size;
+    app.filter_state.value_input.set_value("sok".to_string());
+    server.clear_calls();
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.modal(), Some(Modal::Filter));
+    assert_eq!(
+        app.filter_state.error.as_deref(),
+        Some(t().filter_size_must_be_count())
+    );
+    assert!(server.calls_to("find").is_empty());
+}

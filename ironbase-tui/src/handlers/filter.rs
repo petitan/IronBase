@@ -54,8 +54,7 @@ pub(crate) async fn handle_filter_key_async(app: &mut App, key: KeyCode, modifie
                 FilterFocus::Value => {
                     // Value-nál Enter = add filter (ha valid) és vissza Field-re
                     // Exists operátorhoz nem kell érték, máshoz igen
-                    let needs_value =
-                        app.filter_state.operator != crate::app::FilterOperator::Exists;
+                    let needs_value = !app.filter_state.operator.value_optional();
                     let has_value = !app.filter_state.value_input.is_empty();
 
                     if !needs_value || has_value {
@@ -88,6 +87,24 @@ pub(crate) async fn handle_filter_key_async(app: &mut App, key: KeyCode, modifie
         }
         (KeyCode::Right, _) if app.filter_state.focus == FilterFocus::SortField => {
             app.filter_state.next_sort_field();
+        }
+
+        // Ctrl+T - how the value is read: automatic, text, JSON
+        (KeyCode::Char('t'), KeyModifiers::CONTROL) => {
+            app.filter_state.next_value_type();
+        }
+
+        // o - the selected condition starts a new OR group (or joins the one
+        // before); n - negate it
+        (KeyCode::Char('o'), KeyModifiers::NONE)
+            if app.filter_state.focus == FilterFocus::Filters =>
+        {
+            app.filter_state.toggle_or_before();
+        }
+        (KeyCode::Char('n'), KeyModifiers::NONE)
+            if app.filter_state.focus == FilterFocus::Filters =>
+        {
+            app.filter_state.toggle_negated();
         }
 
         // Space - toggle sort direction in SortField focus

@@ -2,7 +2,7 @@
 
 use super::{Messages, Op, ToolCategory};
 use crate::keymap::{Action, Section};
-use crate::state::filter::{FilterOperator, SortDirection};
+use crate::state::filter::{FilterOperator, SortDirection, ValueType};
 use crate::state::query::QueryTemplate;
 use std::fmt::Display;
 
@@ -204,9 +204,6 @@ impl Messages for Hu {
     }
     fn match_position(&self, current: usize, total: usize) -> String {
         format!("Találat {current}/{total}")
-    }
-    fn filter_needs_a_condition(&self) -> &'static str {
-        "Adj hozzá legalább egy feltételt"
     }
     fn filter_no_matches(&self, query: &str) -> String {
         format!("0 találat. Lekérdezés: {query}")
@@ -636,13 +633,13 @@ impl Messages for Hu {
         "Enter: feltétel hozzáadása (érték nem kell)"
     }
     fn hint_type_value(&self) -> &'static str {
-        "Írd be a keresett értéket, vagy ^S: azonnali keresés"
+        "Írd be az értéket | ^T: értéktípus | ^S: azonnali keresés"
     }
     fn hint_add_condition(&self) -> &'static str {
-        "Enter: feltétel hozzáadása | ^S: azonnali keresés"
+        "Enter: feltétel hozzáadása | ^T: értéktípus | ^S: azonnali keresés"
     }
     fn hint_filters(&self) -> &'static str {
-        "Enter: szerkesztés | Del: törlés | Ctrl+↑↓: mozgatás | ^S: keresés"
+        "Enter: szerkesztés | Del: törlés | o: VAGY | n: tagadás | Ctrl+↑↓: mozgatás | ^S"
     }
     fn hint_sort(&self) -> &'static str {
         "←/→: mezőválasztás | Space: irány | ^S: keresés"
@@ -791,9 +788,40 @@ impl Messages for Hu {
             FilterOperator::LessOrEq => "<=",
             FilterOperator::Contains => "tartalmazza",
             FilterOperator::StartsWith => "ezzel kezdődik",
+            FilterOperator::EndsWith => "ezzel végződik",
             FilterOperator::Exists => "létezik",
             FilterOperator::In => "listában",
+            FilterOperator::NotIn => "nincs a listában",
+            FilterOperator::Type => "típusa",
+            FilterOperator::Size => "elemszáma",
+            FilterOperator::All => "mindet tartalmazza",
+            FilterOperator::ElemMatch => "eleme illeszkedik",
+            FilterOperator::Regex => "regex",
+            FilterOperator::Fuzzy => "hasonló",
+            FilterOperator::Text => "szöveg",
         }
+    }
+    fn value_type(&self, value_type: ValueType) -> &'static str {
+        match value_type {
+            ValueType::Auto => "automatikus",
+            ValueType::Text => "szöveg",
+            ValueType::Json => "JSON",
+        }
+    }
+    fn filter_list_must_be_array(&self) -> &'static str {
+        "A listának JSON-tömbnek kell lennie, pl. [\"a,b\", 5]"
+    }
+    fn filter_size_must_be_count(&self) -> &'static str {
+        "Az elemszám egy nemnegatív egész szám"
+    }
+    fn filter_elem_match_must_be_object(&self) -> &'static str {
+        "Az elemfeltétel egy JSON-objektum, pl. {\"ár\": {\"$gt\": 5}}"
+    }
+    fn filter_not(&self) -> &'static str {
+        "NEM"
+    }
+    fn filter_or(&self) -> &'static str {
+        "VAGY"
     }
     fn sort_direction(&self, direction: SortDirection) -> &'static str {
         match direction {

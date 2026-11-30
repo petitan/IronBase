@@ -3,7 +3,10 @@
 use crate::widgets::{Input, InputOutcome, TextInput};
 use serde_json::Value;
 
-/// Filter operator for visual search
+/// Filter operator for visual search: every field-level query operator of
+/// the server (`$and` / `$or` / `$nor` come from the conditions' grouping
+/// and negation; `$expr` and `$**` are whole-query forms, written in the
+/// query editor)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FilterOperator {
     #[default]
@@ -13,10 +16,73 @@ pub enum FilterOperator {
     LessThan,    // $lt
     GreaterOrEq, // $gte
     LessOrEq,    // $lte
-    Contains,    // $regex (case insensitive)
-    StartsWith,  // $regex ^
+    Contains,    // $regex, the text escaped
+    StartsWith,  // $regex ^, the text escaped
+    EndsWith,    // $regex $, the text escaped
     Exists,      // $exists
-    In,          // $in (comma separated)
+    In,          // $in (comma separated, or a JSON array)
+    NotIn,       // $nin
+    Type,        // $type (a type name)
+    Size,        // $size (an array's length)
+    All,         // $all (the array holds every value)
+    ElemMatch,   // $elemMatch (a JSON condition on the elements)
+    Regex,       // $regex (the pattern as written)
+    Fuzzy,       // $fuzzy (similar text)
+    Text,        // $text (words, stemmed)
+}
+
+/// How a condition's value text becomes a value
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ValueType {
+    /// A JSON literal (number, `true`, `false`, `null`, a quoted string) as
+    /// that value, anything else as text
+    #[default]
+    Auto,
+    /// Always the text itself (`true`, `5` as text)
+    Text,
+    /// Any JSON value, arrays and objects too (must parse)
+    Json,
+}
+
+impl ValueType {
+    /// The next type (Ctrl+T)
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Text,
+            Self::Text => Self::Json,
+            Self::Json => Self::Auto,
+        }
+    }
+
+    /// The type as the UI shows it (in the UI language)
+    pub fn label(self) -> &'static str {
+        crate::i18n::t().value_type(self)
+    }
+
+    /// `text` as a value of this type
+    fn value(self, text: &str) -> Result<Value, String> {
+        match self {
+            Self::Auto => Ok(filter_value(text)),
+            Self::Text => Ok(Value::String(text.to_string())),
+            Self::Json => serde_json::from_str(text).map_err(|e| crate::i18n::t().invalid_json(&e)),
+        }
+    }
+
+    /// `text` as a list: a JSON array as typed, otherwise comma separated
+    /// items (trimmed, empty ones skipped), each a value of this type
+    fn list(self, text: &str) -> Result<Vec<Value>, String> {
+        if self == Self::Json {
+            return match self.value(text)? {
+                Value::Array(items) => Ok(items),
+                _ => Err(crate::i18n::t().filter_list_must_be_array().to_string()),
+            };
+        }
+        text.split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| self.value(item))
+            .collect()
+    }
 }
 
 impl FilterOperator {
@@ -26,12 +92,21 @@ impl FilterOperator {
             Self::NotEquals,
             Self::Contains,
             Self::StartsWith,
+            Self::EndsWith,
             Self::GreaterThan,
             Self::GreaterOrEq,
             Self::LessThan,
             Self::LessOrEq,
-            Self::Exists,
             Self::In,
+            Self::NotIn,
+            Self::Exists,
+            Self::Type,
+            Self::Size,
+            Self::All,
+            Self::ElemMatch,
+            Self::Regex,
+            Self::Fuzzy,
+            Self::Text,
         ]
     }
 
@@ -40,58 +115,59 @@ impl FilterOperator {
         crate::i18n::t().filter_operator(*self)
     }
 
+    /// Whether the operator takes no value (`$exists` defaults to true)
+    pub fn value_optional(&self) -> bool {
+        *self == Self::Exists
+    }
+
+    /// The condition `field <operator> value`, the value read as `value_type`
+    /// (an error when the text is not a value the operator takes)
     #[allow(clippy::wrong_self_convention)]
-    pub fn to_query(&self, field: &str, value: &str) -> Value {
+    pub fn to_query(
+        &self,
+        field: &str,
+        value: &str,
+        value_type: ValueType,
+    ) -> Result<Value, String> {
         use serde_json::json;
-
-        let parse_value = filter_value;
-
-        match self {
-            Self::Equals => {
-                let v = parse_value(value);
-                json!({ (field): v })
-            }
-            Self::NotEquals => {
-                let v = parse_value(value);
-                json!({ (field): { "$ne": v } })
-            }
-            Self::GreaterThan => {
-                let v = parse_value(value);
-                json!({ (field): { "$gt": v } })
-            }
-            Self::LessThan => {
-                let v = parse_value(value);
-                json!({ (field): { "$lt": v } })
-            }
-            Self::GreaterOrEq => {
-                let v = parse_value(value);
-                json!({ (field): { "$gte": v } })
-            }
-            Self::LessOrEq => {
-                let v = parse_value(value);
-                json!({ (field): { "$lte": v } })
-            }
+        let typed = || value_type.value(value);
+        let op = |name: &str, v: Value| json!({ (field): { name: v } });
+        Ok(match self {
+            Self::Equals => json!({ (field): typed()? }),
+            Self::NotEquals => op("$ne", typed()?),
+            Self::GreaterThan => op("$gt", typed()?),
+            Self::LessThan => op("$lt", typed()?),
+            Self::GreaterOrEq => op("$gte", typed()?),
+            Self::LessOrEq => op("$lte", typed()?),
             // The text literally: its regex characters are escaped
-            Self::Contains => json!({ (field): { "$regex": escape_regex(value) } }),
-            Self::StartsWith => {
-                json!({ (field): { "$regex": format!("^{}", escape_regex(value)) } })
+            Self::Contains => op("$regex", json!(escape_regex(value))),
+            Self::StartsWith => op("$regex", json!(format!("^{}", escape_regex(value)))),
+            Self::EndsWith => op("$regex", json!(format!("{}$", escape_regex(value)))),
+            Self::Regex => op("$regex", json!(value)),
+            Self::Exists => op("$exists", json!(value != "false" && value != "0")),
+            Self::In => op("$in", Value::Array(value_type.list(value)?)),
+            Self::NotIn => op("$nin", Value::Array(value_type.list(value)?)),
+            Self::All => op("$all", Value::Array(value_type.list(value)?)),
+            Self::Type => op("$type", json!(value.trim())),
+            Self::Size => {
+                let size: u64 = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| crate::i18n::t().filter_size_must_be_count().to_string())?;
+                op("$size", json!(size))
             }
-            Self::Exists => json!({ (field): { "$exists": value != "false" && value != "0" } }),
-            Self::In => {
-                let values: Vec<Value> = value
-                    .split(',')
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty()) // Skip empty values
-                    .map(parse_value)
-                    .collect();
-                if values.is_empty() {
-                    // Return query that matches nothing if no valid values
-                    json!({ (field): { "$in": [] } })
-                } else {
-                    json!({ (field): { "$in": values } })
+            Self::ElemMatch => {
+                let condition = ValueType::Json.value(value)?;
+                if !condition.is_object() {
+                    return Err(crate::i18n::t()
+                        .filter_elem_match_must_be_object()
+                        .to_string());
                 }
+                op("$elemMatch", condition)
             }
-        }
+            Self::Fuzzy => op("$fuzzy", json!(value)),
+            Self::Text => op("$text", json!(value)),
+        })
     }
 }
 
@@ -127,29 +203,46 @@ fn escape_regex(text: &str) -> String {
 }
 
 /// A single filter condition
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FilterCondition {
     pub field: String,
     pub operator: FilterOperator,
     pub value: String,
+    pub value_type: ValueType,
+    /// Matches the documents the condition does not match (`$nor`)
+    pub negated: bool,
+    /// Starts a new OR group: the conditions before it are one alternative
+    pub or_before: bool,
 }
 
 impl FilterCondition {
-    pub fn to_query(&self) -> Value {
-        self.operator.to_query(&self.field, &self.value)
+    /// The condition's query (an error when its value does not fit the operator)
+    pub fn to_query(&self) -> Result<Value, String> {
+        let query = self
+            .operator
+            .to_query(&self.field, &self.value, self.value_type)?;
+        Ok(if self.negated {
+            serde_json::json!({ "$nor": [query] })
+        } else {
+            query
+        })
     }
 
     pub fn display(&self) -> String {
-        if self.operator == FilterOperator::Exists {
-            format!("{} {}", self.field, self.operator.label())
+        let not = if self.negated {
+            format!("{} ", crate::i18n::t().filter_not())
         } else {
-            format!(
-                "{} {} \"{}\"",
-                self.field,
-                self.operator.label(),
-                self.value
-            )
+            String::new()
+        };
+        if self.operator == FilterOperator::Exists {
+            return format!("{not}{} {}", self.field, self.operator.label());
         }
+        let value = match self.value_type {
+            ValueType::Auto => format!("\"{}\"", self.value),
+            ValueType::Text => format!("\"{}\" ({})", self.value, self.value_type.label()),
+            ValueType::Json => format!("{} ({})", self.value, self.value_type.label()),
+        };
+        format!("{not}{} {} {}", self.field, self.operator.label(), value)
     }
 }
 
@@ -201,6 +294,8 @@ pub struct FilterState {
     pub operator: FilterOperator,
     pub operator_idx: usize,
     pub value_input: TextInput,
+    /// How the value being typed is read (Ctrl+T)
+    pub value_type: ValueType,
     pub focus: FilterFocus,
     pub filters: Vec<FilterCondition>,
     pub selected_filter: usize,
@@ -230,6 +325,7 @@ impl FilterState {
         self.value_input.clear();
         self.operator = FilterOperator::default();
         self.operator_idx = 0;
+        self.value_type = ValueType::default();
         self.focus = FilterFocus::Field;
         // Preserve: filters, selected_filter, all_fields, sort_field, sort_direction
         self.filtered_suggestions.clear();
@@ -344,21 +440,52 @@ impl FilterState {
         self.operator = ops[self.operator_idx];
     }
 
-    pub fn add_filter(&mut self) {
-        if !self.field_input.is_empty() {
-            let condition = FilterCondition {
-                field: self.field_input.value().to_string(),
-                operator: self.operator,
-                value: self.value_input.value().to_string(),
-            };
-            self.filters.push(condition);
-            self.field_input.clear();
-            self.value_input.clear();
-            self.operator = FilterOperator::default();
-            self.operator_idx = 0;
-            self.focus = FilterFocus::Field;
-            // The suggestions follow the (now empty) field input
-            self.update_suggestions();
+    /// Add the condition being typed (when its value fits the operator;
+    /// otherwise the error is shown and the inputs stay). Returns whether a
+    /// condition was added.
+    pub fn add_filter(&mut self) -> bool {
+        if self.field_input.is_empty() {
+            return false;
+        }
+        let condition = FilterCondition {
+            field: self.field_input.value().to_string(),
+            operator: self.operator,
+            value: self.value_input.value().to_string(),
+            value_type: self.value_type,
+            ..FilterCondition::default()
+        };
+        if let Err(e) = condition.to_query() {
+            self.error = Some(e);
+            self.focus = FilterFocus::Value;
+            return false;
+        }
+        self.filters.push(condition);
+        self.error = None;
+        self.field_input.clear();
+        self.value_input.clear();
+        self.operator = FilterOperator::default();
+        self.operator_idx = 0;
+        self.value_type = ValueType::default();
+        self.focus = FilterFocus::Field;
+        // The suggestions follow the (now empty) field input
+        self.update_suggestions();
+        true
+    }
+
+    /// The selected condition starts a new OR group, or joins the one before
+    /// (the first condition always starts the first group)
+    pub fn toggle_or_before(&mut self) {
+        if self.selected_filter > 0 {
+            if let Some(condition) = self.filters.get_mut(self.selected_filter) {
+                condition.or_before = !condition.or_before;
+            }
+        }
+    }
+
+    /// Negate the selected condition, or take the negation back
+    pub fn toggle_negated(&mut self) {
+        if let Some(condition) = self.filters.get_mut(self.selected_filter) {
+            condition.negated = !condition.negated;
         }
     }
 
@@ -380,6 +507,7 @@ impl FilterState {
             // Load filter values into input fields
             self.field_input.set_value(filter.field);
             self.value_input.set_value(filter.value);
+            self.value_type = filter.value_type;
             self.operator = filter.operator;
             self.operator_idx = FilterOperator::all()
                 .iter()
@@ -416,16 +544,40 @@ impl FilterState {
         }
     }
 
-    pub fn build_query(&self) -> Value {
+    /// The query of the conditions: those of one group all hold (`$and`),
+    /// and one of the groups holds (`$or`)
+    pub fn build_query(&self) -> Result<Value, String> {
         use serde_json::json;
-        if self.filters.is_empty() {
-            json!({})
-        } else if self.filters.len() == 1 {
-            self.filters[0].to_query()
-        } else {
-            let conditions: Vec<Value> = self.filters.iter().map(|f| f.to_query()).collect();
-            json!({ "$and": conditions })
+        let mut groups: Vec<Vec<Value>> = Vec::new();
+        for (i, condition) in self.filters.iter().enumerate() {
+            if i == 0 || condition.or_before {
+                groups.push(Vec::new());
+            }
+            if let Some(group) = groups.last_mut() {
+                group.push(condition.to_query()?);
+            }
         }
+        let mut groups: Vec<Value> = groups
+            .into_iter()
+            .map(|mut group| {
+                if group.len() == 1 {
+                    group.remove(0)
+                } else {
+                    json!({ "$and": group })
+                }
+            })
+            .collect();
+        Ok(match groups.len() {
+            0 => json!({}),
+            1 => groups.remove(0),
+            _ => json!({ "$or": groups }),
+        })
+    }
+
+    /// The next value type (Ctrl+T)
+    pub fn next_value_type(&mut self) {
+        self.value_type = self.value_type.next();
+        self.error = None;
     }
 
     /// Edit the focused text input (field name or value); the suggestions
@@ -454,23 +606,28 @@ impl FilterState {
 
     /// Update filtered suggestions based on current input
     pub fn update_suggestions(&mut self) {
-        let input = self.field_input.value().to_lowercase();
+        let typed = self.field_input.value();
+        let input = typed.to_lowercase();
         if input.is_empty() {
             // Show all fields when input is empty
             self.filtered_suggestions = self.all_fields.clone();
         } else {
-            // Filter fields that contain the input
+            // Filter fields that contain the input; the field named exactly
+            // as typed first (Enter took the first match, so `name` became
+            // `first_name`)
             self.filtered_suggestions = self
                 .all_fields
                 .iter()
                 .filter(|f| f.to_lowercase().contains(&input))
                 .cloned()
                 .collect();
+            if let Some(exact) = self.filtered_suggestions.iter().position(|f| f == typed) {
+                let field = self.filtered_suggestions.remove(exact);
+                self.filtered_suggestions.insert(0, field);
+            }
         }
-        // Reset selection if out of bounds
-        if self.suggestion_idx >= self.filtered_suggestions.len() {
-            self.suggestion_idx = 0;
-        }
+        // The list changed: its first entry is selected
+        self.suggestion_idx = 0;
         // Show suggestions when there are matches
         self.show_suggestions = !self.filtered_suggestions.is_empty();
     }
@@ -523,13 +680,14 @@ mod tests {
             field: field.to_string(),
             operator,
             value: value.to_string(),
+            ..FilterCondition::default()
         }
     }
 
     #[test]
     fn test_query_per_operator() {
         use FilterOperator::*;
-        let q = |op: FilterOperator, value: &str| op.to_query("f", value);
+        let q = |op: FilterOperator, value: &str| op.to_query("f", value, ValueType::Auto).unwrap();
 
         assert_eq!(q(Equals, "x"), json!({"f": "x"}));
         assert_eq!(q(NotEquals, "x"), json!({"f": {"$ne": "x"}}));
@@ -568,7 +726,12 @@ mod tests {
     /// NaN / infinity, which JSON writes as `null`)
     #[test]
     fn test_value_type_guessing() {
-        let q = |value: &str| FilterOperator::Equals.to_query("f", value)["f"].clone();
+        let q = |value: &str| {
+            FilterOperator::Equals
+                .to_query("f", value, ValueType::Auto)
+                .unwrap()["f"]
+                .clone()
+        };
 
         assert_eq!(q("42"), json!(42));
         assert_eq!(q("-7"), json!(-7));
@@ -593,21 +756,136 @@ mod tests {
         assert_eq!(q("árvíz"), json!("árvíz"));
     }
 
+    /// Every field-level operator of the server (each form checked against
+    /// the engine: it parses and matches)
+    #[test]
+    fn test_query_of_the_new_operators() {
+        use FilterOperator::*;
+        let q = |op: FilterOperator, value: &str| op.to_query("f", value, ValueType::Auto);
+        assert_eq!(q(EndsWith, ".hu"), Ok(json!({"f": {"$regex": "\\.hu$"}})));
+        assert_eq!(q(NotIn, "a, 2"), Ok(json!({"f": {"$nin": ["a", 2]}})));
+        assert_eq!(q(Type, " array "), Ok(json!({"f": {"$type": "array"}})));
+        assert_eq!(q(Size, "2"), Ok(json!({"f": {"$size": 2}})));
+        assert!(q(Size, "-1").is_err());
+        assert!(q(Size, "két").is_err());
+        assert_eq!(q(All, "a,b"), Ok(json!({"f": {"$all": ["a", "b"]}})));
+        assert_eq!(
+            q(ElemMatch, r#"{"p": {"$gt": 5}}"#),
+            Ok(json!({"f": {"$elemMatch": {"p": {"$gt": 5}}}}))
+        );
+        assert!(q(ElemMatch, "[1]").is_err(), "not an object");
+        assert!(q(ElemMatch, "{p:").is_err(), "not JSON");
+        // The regex as written (not escaped)
+        assert_eq!(q(Regex, "^a.c$"), Ok(json!({"f": {"$regex": "^a.c$"}})));
+        assert_eq!(q(Fuzzy, "jon"), Ok(json!({"f": {"$fuzzy": "jon"}})));
+        assert_eq!(q(Text, "király"), Ok(json!({"f": {"$text": "király"}})));
+    }
+
+    /// The value type: text keeps `true` / `5` as text; JSON takes arrays
+    /// and objects (a list with a comma inside an item, exact list items)
+    #[test]
+    fn test_value_types() {
+        use FilterOperator::*;
+        let q = |op: FilterOperator, value: &str, ty| op.to_query("f", value, ty);
+        assert_eq!(q(Equals, "true", ValueType::Text), Ok(json!({"f": "true"})));
+        assert_eq!(q(Equals, "5", ValueType::Text), Ok(json!({"f": "5"})));
+        assert_eq!(
+            q(Equals, r#"{"a": [1]}"#, ValueType::Json),
+            Ok(json!({"f": {"a": [1]}}))
+        );
+        assert!(q(Equals, "abc", ValueType::Json).is_err());
+        assert_eq!(
+            q(In, r#"["a,b", " 5", 5]"#, ValueType::Json),
+            Ok(json!({"f": {"$in": ["a,b", " 5", 5]}}))
+        );
+        assert!(
+            q(In, "5", ValueType::Json).is_err(),
+            "a list must be an array"
+        );
+        assert_eq!(
+            q(In, "1, true", ValueType::Text),
+            Ok(json!({"f": {"$in": ["1", "true"]}}))
+        );
+        assert_eq!(ValueType::Auto.next().next().next(), ValueType::Auto);
+    }
+
+    /// OR groups: the conditions of a group all hold, one group holds;
+    /// a negated condition is `$nor`
+    #[test]
+    fn test_or_groups_and_negation() {
+        let mut state = FilterState::new();
+        state
+            .filters
+            .push(condition("a", FilterOperator::Equals, "1"));
+        state
+            .filters
+            .push(condition("b", FilterOperator::Equals, "2"));
+        state
+            .filters
+            .push(condition("c", FilterOperator::Equals, "3"));
+        state.selected_filter = 1;
+        state.toggle_or_before();
+        assert_eq!(
+            state.build_query().unwrap(),
+            json!({"$or": [{"a": 1}, {"$and": [{"b": 2}, {"c": 3}]}]})
+        );
+        state.selected_filter = 2;
+        state.toggle_negated();
+        assert_eq!(
+            state.build_query().unwrap(),
+            json!({"$or": [{"a": 1}, {"$and": [{"b": 2}, {"$nor": [{"c": 3}]}]}]})
+        );
+        // The first condition always starts the first group
+        state.selected_filter = 0;
+        state.toggle_or_before();
+        assert!(!state.filters[0].or_before);
+        assert!(state.filters[2]
+            .display()
+            .starts_with(crate::i18n::t().filter_not()));
+    }
+
+    /// A value that does not fit the operator is not added: the error shows
+    /// and the inputs stay for fixing
+    #[test]
+    fn test_an_invalid_condition_is_not_added() {
+        let mut state = FilterState::new();
+        state.field_input.set_value("n");
+        state.operator = FilterOperator::Size;
+        state.value_input.set_value("sok");
+        assert!(!state.add_filter());
+        assert!(state.filters.is_empty());
+        assert!(state.error.is_some());
+        assert_eq!(state.value_input.value(), "sok");
+        assert_eq!(state.focus, FilterFocus::Value);
+    }
+
+    /// The field named exactly as typed is offered first (Enter took the
+    /// first match: `name` became `first_name`)
+    #[test]
+    fn test_the_exact_field_is_suggested_first() {
+        let mut state = FilterState::new();
+        state.set_fields(vec!["first_name".into(), "name".into(), "nickname".into()]);
+        type_into(&mut state, "name");
+        assert_eq!(state.filtered_suggestions[0], "name");
+        state.apply_suggestion();
+        assert_eq!(state.field_input.value(), "name");
+    }
+
     #[test]
     fn test_build_query_combines_conditions_with_and() {
         let mut state = FilterState::new();
-        assert_eq!(state.build_query(), json!({}));
+        assert_eq!(state.build_query().unwrap(), json!({}));
 
         state
             .filters
             .push(condition("age", FilterOperator::GreaterThan, "30"));
-        assert_eq!(state.build_query(), json!({"age": {"$gt": 30}}));
+        assert_eq!(state.build_query().unwrap(), json!({"age": {"$gt": 30}}));
 
         state
             .filters
             .push(condition("city", FilterOperator::Equals, "Győr"));
         assert_eq!(
-            state.build_query(),
+            state.build_query().unwrap(),
             json!({"$and": [{"age": {"$gt": 30}}, {"city": "Győr"}]})
         );
     }
@@ -658,17 +936,17 @@ mod tests {
 
         state.field_input.set_value("age");
         state.value_input.set_value("30");
-        state.next_operator();
-        state.next_operator();
-        state.next_operator();
-        state.next_operator();
+        // =, ≠, contains, starts with, ends with, then >
+        for _ in 0..5 {
+            state.next_operator();
+        }
         assert_eq!(state.operator, FilterOperator::GreaterThan);
         state.focus = FilterFocus::Value;
 
         state.add_filter();
 
         assert_eq!(state.filters.len(), 1);
-        assert_eq!(state.build_query(), json!({"age": {"$gt": 30}}));
+        assert_eq!(state.build_query().unwrap(), json!({"age": {"$gt": 30}}));
         assert_eq!(state.field_input.value(), "");
         assert_eq!(state.value_input.value(), "");
         assert_eq!(
@@ -700,7 +978,7 @@ mod tests {
     fn test_operator_cycle_follows_the_displayed_order() {
         let mut state = FilterState::new();
         state.prev_operator();
-        assert_eq!(state.operator, FilterOperator::In);
+        assert_eq!(state.operator, FilterOperator::Text);
         state.next_operator();
         assert_eq!(state.operator, FilterOperator::Equals);
         let mut seen = Vec::new();
