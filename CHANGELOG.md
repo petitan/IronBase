@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   highlight. The search and the highlight now share one matcher (`find_matches`) that maps a match back to
   the bytes of the line.
 - A pane with no inner rows shows no position.
+- **CI:** rustls 0.23.48 deprecated `rustls::crypto::ring::default_provider` (no post-quantum key exchange), and
+  `clippy -D warnings` failed on `mcp-server/src/http_server/tls.rs`. The server keeps ring: the call is marked
+  `#[allow(deprecated)]`, the TLS behaviour does not change.
 - Tests:
   - End shows the last page, Down and PageDown stop there, Up moves at once (through the key handler).
   - The position on the first and the last page, and none for a document that fits.
