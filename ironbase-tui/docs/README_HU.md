@@ -86,6 +86,10 @@ Options:
 
 | Billentyű | Művelet |
 |-----------|---------|
+| `j`/`k`, `↑`/`↓`, `PgUp`/`PgDn` | Görgetés (a dokumentum utolsó soránál megáll; az alsó keret mutatja a látható sorokat) |
+| `g`/`G`, `Home`/`End` | A dokumentum eleje / utolsó oldala |
+| `/` | Keresés a dokumentumban (az első találatra ugrik) |
+| `n`/`N` | Következő / előző találat (az aktuális aláhúzva) |
 | `e` | Dokumentum szerkesztése |
 | `d` | Dokumentum törlése |
 | `f` | Vizuális szűrő |

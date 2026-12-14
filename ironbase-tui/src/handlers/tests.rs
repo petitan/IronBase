@@ -3374,6 +3374,135 @@ async fn test_detail_pane_keeps_the_spacing_of_literals() {
     assert!(screen.contains(r#""elérhető": true,"#), "{screen}");
 }
 
+/// A document of 60 short fields (`f00`..`f59`, 63 lines): taller than the
+/// detail pane
+fn long_document() -> Value {
+    let mut doc = serde_json::Map::new();
+    doc.insert("_id".into(), json!(1));
+    for i in 0..60 {
+        doc.insert(format!("f{i:02}"), json!(i));
+    }
+    Value::Object(doc)
+}
+
+/// The detail pane focused on the first document of `docs`, drawn once
+/// (the scroll keys stop where the last draw ended)
+async fn detail_app(docs: Vec<Value>) -> (App, Arc<FakeServer>) {
+    let server = FakeServer::new(vec![("docs", docs)]);
+    let mut app = app_with_server(&server).await;
+    app.active_pane = Pane::Detail;
+    render_to_string(&app, 120, 30);
+    (app, server)
+}
+
+/// The detail pane's inner rows, without the borders and the other panes
+fn detail_rows(screen: &str) -> Vec<String> {
+    screen
+        .lines()
+        .filter_map(|line| {
+            // The detail pane is the right 40%: 48 of 120 columns
+            let cells: String = line.chars().skip(72).collect();
+            let inner = cells.strip_prefix('│')?.trim_end().strip_suffix('│')?;
+            Some(inner.trim_end().to_string())
+        })
+        .collect()
+}
+
+/// End shows the document's last page (it scrolled the whole document out
+/// of the pane), and Down stops there: a step up after many Downs moves the
+/// view at once
+#[tokio::test]
+async fn test_detail_scroll_stops_at_the_end() {
+    let (mut app, _server) = detail_app(vec![long_document()]).await;
+
+    press(&mut app, KeyCode::End).await;
+    let end = render_to_string(&app, 120, 30);
+    let rows = detail_rows(&end);
+    assert_eq!(rows.last().map(|r| r.trim()), Some("}"), "{end}");
+    assert!(end.contains(r#""f59": 59"#), "{end}");
+
+    for _ in 0..20 {
+        press(&mut app, KeyCode::Down).await;
+    }
+    assert_eq!(render_to_string(&app, 120, 30), end);
+    press(&mut app, KeyCode::Up).await;
+    let up = render_to_string(&app, 120, 30);
+    assert!(!detail_rows(&up).iter().any(|r| r.trim() == "}"), "{up}");
+    assert!(up.contains(r#""f59": 59"#), "{up}");
+
+    // PageDown stops at the end too
+    press(&mut app, KeyCode::Home).await;
+    for _ in 0..20 {
+        press(&mut app, KeyCode::PageDown).await;
+    }
+    assert_eq!(render_to_string(&app, 120, 30), end);
+}
+
+/// The pane shows which rows are on screen, and only when the document does
+/// not fit
+#[tokio::test]
+async fn test_detail_pane_shows_the_scroll_position() {
+    let (mut app, _server) = detail_app(vec![long_document()]).await;
+    // 30 rows: header, command bar and two borders leave 26
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains(&t().detail_position(1, 26, 63)), "{screen}");
+    press(&mut app, KeyCode::End).await;
+    let screen = render_to_string(&app, 120, 30);
+    assert!(
+        screen.contains(&t().detail_position(38, 63, 63)),
+        "{screen}"
+    );
+
+    let (app, _server) = detail_app(vec![json!({"_id": 1, "a": 1})]).await;
+    let screen = render_to_string(&app, 120, 30);
+    assert!(!screen.contains(&t().detail_position(1, 4, 4)), "{screen}");
+}
+
+/// A match below long, wrapped values is on screen after the search (the
+/// scroll counted lines, the pane draws wrapped rows)
+#[tokio::test]
+async fn test_search_shows_a_match_below_wrapped_lines() {
+    let mut doc = serde_json::Map::new();
+    doc.insert("_id".into(), json!(1));
+    for i in 0..10 {
+        doc.insert(format!("t{i}"), json!("lorem ipsum dolor ".repeat(12)));
+    }
+    doc.insert("zz".into(), json!("needle"));
+    let (mut app, _server) = detail_app(vec![Value::Object(doc)]).await;
+
+    app.open_search();
+    type_text(&mut app, "needle").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.active_pane, Pane::Detail);
+    let screen = render_to_string(&app, 120, 30);
+    assert!(
+        detail_rows(&screen).iter().any(|r| r.contains("needle")),
+        "{screen}"
+    );
+}
+
+/// Another selected document starts at its top, without the matches of the
+/// document searched before
+#[tokio::test]
+async fn test_another_document_starts_at_the_top_without_matches() {
+    let mut second = long_document();
+    second["_id"] = json!(2);
+    let (mut app, _server) = detail_app(vec![long_document(), second]).await;
+
+    app.open_search();
+    type_text(&mut app, "f59").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert!(!app.doc_matches().is_empty());
+
+    app.active_pane = Pane::Documents;
+    press(&mut app, KeyCode::Down).await;
+    app.active_pane = Pane::Detail;
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains(r#""_id": 2"#), "{screen}");
+    assert!(app.doc_matches().is_empty());
+    assert!(!screen.contains("[1/1]"), "{screen}");
+}
+
 /// The delete confirmation shows the whole question and the document in
 /// one wrapped line (the pretty preview was cut after a few lines, and the
 /// question's end with it)

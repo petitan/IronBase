@@ -5,7 +5,123 @@ use crate::base64_detect::sanitize_base64_values;
 use crate::i18n::t;
 use crate::theme::Theme;
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Paragraph};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+/// The text the detail pane shows for a document: pretty JSON, base64
+/// values replaced by a preview. The document search runs on this text too,
+/// so a match is on the line where it is drawn
+pub fn document_text(doc: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(&sanitize_base64_values(doc)).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// The detail pane's rows: every line of the text wrapped at the pane's
+/// width. The scroll keys, the jump to a match and the drawing share it, so
+/// the scroll counts the rows the pane draws (not lines)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailLayout {
+    /// Per line, the byte offsets where its next rows start
+    breaks: Vec<Vec<usize>>,
+    /// Per line, its first row
+    line_rows: Vec<usize>,
+    rows: usize,
+}
+
+impl DetailLayout {
+    /// `text` wrapped at `width` columns (0: not drawn yet, a row per line)
+    pub fn new(text: &str, width: u16) -> Self {
+        let mut breaks = Vec::new();
+        let mut line_rows = Vec::new();
+        let mut rows = 0;
+        for line in text.lines() {
+            let line_breaks = wrap_breaks(line, width as usize);
+            line_rows.push(rows);
+            rows += 1 + line_breaks.len();
+            breaks.push(line_breaks);
+        }
+        Self {
+            breaks,
+            line_rows,
+            rows,
+        }
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// The first row of `line` (past the end: the last row)
+    pub fn row_of_line(&self, line: usize) -> usize {
+        self.line_rows
+            .get(line)
+            .copied()
+            .unwrap_or(self.rows.saturating_sub(1))
+    }
+
+    /// The last scroll position of a `height` rows high pane: the last row at
+    /// its bottom
+    pub fn max_scroll(&self, height: u16) -> usize {
+        self.rows.saturating_sub(height as usize)
+    }
+}
+
+/// Byte offsets where `line` continues on a new row at `width` columns:
+/// per grapheme cluster, as ratatui draws them (a wide character that does
+/// not fit starts the next row)
+fn wrap_breaks(line: &str, width: usize) -> Vec<usize> {
+    let mut breaks = Vec::new();
+    if width == 0 {
+        return breaks;
+    }
+    let mut used = 0;
+    for (offset, grapheme) in line.grapheme_indices(true) {
+        let w = UnicodeWidthStr::width(grapheme);
+        if used + w > width && used > 0 {
+            breaks.push(offset);
+            used = 0;
+        }
+        used += w;
+    }
+    breaks
+}
+
+/// `line` cut into rows at the byte offsets `breaks` (of its text), each
+/// span keeping its style
+fn split_rows(line: Line<'static>, breaks: &[usize]) -> Vec<Line<'static>> {
+    if breaks.is_empty() {
+        return vec![line];
+    }
+    let mut rows = vec![Vec::new()];
+    let mut next = breaks.iter().peekable();
+    let mut offset = 0;
+    for span in line.spans {
+        let mut content: &str = &span.content;
+        let mut start = offset;
+        while let Some(&&cut) = next.peek() {
+            if cut >= start + content.len() {
+                break;
+            }
+            let (head, tail) = content.split_at(cut - start);
+            if !head.is_empty() {
+                if let Some(row) = rows.last_mut() {
+                    row.push(Span::styled(head.to_string(), span.style));
+                }
+            }
+            rows.push(Vec::new());
+            next.next();
+            content = tail;
+            start = cut;
+        }
+        if !content.is_empty() {
+            if let Some(row) = rows.last_mut() {
+                row.push(Span::styled(content.to_string(), span.style));
+            }
+        }
+        offset += span.content.len();
+    }
+    rows.into_iter().map(Line::from).collect()
+}
 
 /// Render the detail pane (right panel)
 pub fn render(frame: &mut Frame, area: Rect, app: &App, theme: &Theme, focused: bool) {
@@ -21,21 +137,24 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App, theme: &Theme, focused: 
     };
 
     // Show match info in title if searching
-    let matches = (!app.search.doc_matches.is_empty())
-        .then(|| (app.search.current_match + 1, app.search.doc_matches.len()));
+    let doc_matches = app.doc_matches();
+    let matches =
+        (!doc_matches.is_empty()).then(|| (app.search.current_match + 1, doc_matches.len()));
     let title = t().detail_title(matches);
 
-    let block = Block::default()
+    let mut block = Block::default()
         .title(title)
         .title_style(title_style)
         .borders(Borders::ALL)
         .border_style(Style::default().fg(border_color));
 
     let inner = block.inner(area);
-    frame.render_widget(block, area);
+    // The scroll keys stop where this draw ends
+    app.detail_view.set((inner.width, inner.height));
 
     // Get selected document - BUG FIX: use if-let instead of is_none + unwrap
     let Some(doc) = app.get_selected_document() else {
+        frame.render_widget(block, area);
         let empty_msg = Paragraph::new(t().select_document())
             .style(Style::default().fg(theme.muted))
             .alignment(Alignment::Center);
@@ -44,41 +163,70 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App, theme: &Theme, focused: 
     };
 
     // Get search query for highlighting (if any)
-    let highlight_query = if !app.search.doc_matches.is_empty() {
-        Some(app.search.query_input.value().trim().to_lowercase())
-    } else {
-        None
-    };
+    let highlight = (!doc_matches.is_empty()).then(|| {
+        let current = doc_matches.get(app.search.current_match).map(|m| {
+            // Which match of its line the current one is
+            let first_on_line = doc_matches
+                .iter()
+                .position(|other| other.line == m.line)
+                .unwrap_or(app.search.current_match);
+            (m.line, app.search.current_match - first_on_line)
+        });
+        Highlight {
+            query: app.search.query_input.value().trim().to_lowercase(),
+            current,
+        }
+    });
 
     // Pretty print JSON with syntax highlighting and search highlighting
-    let formatted = format_json_pretty(doc, theme, highlight_query.as_deref());
+    let text = document_text(doc);
+    let layout = DetailLayout::new(&text, inner.width);
+    let top = app.detail_top(&layout);
+    let height = inner.height as usize;
+    let rows: Vec<Line> = format_json_pretty(&text, theme, highlight.as_ref())
+        .into_iter()
+        .zip(&layout.breaks)
+        .flat_map(|(line, breaks)| split_rows(line, breaks))
+        .skip(top)
+        .take(height)
+        .collect();
 
-    let paragraph = Paragraph::new(formatted)
-        .scroll((app.detail_scroll as u16, 0))
-        .wrap(Wrap { trim: false });
+    // Where the view is, when the document does not fit
+    if layout.rows() > height {
+        let last = (top + height).min(layout.rows());
+        block = block.title_bottom(
+            Line::from(t().detail_position(top + 1, last, layout.rows())).right_aligned(),
+        );
+    }
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(rows), inner);
+}
 
-    frame.render_widget(paragraph, inner);
+/// The search query to mark in the detail pane, and the current match:
+/// its line and which match of the line it is
+struct Highlight {
+    query: String,
+    current: Option<(usize, usize)>,
 }
 
 /// Format JSON with basic syntax highlighting and optional search match highlighting
 fn format_json_pretty(
-    value: &serde_json::Value,
+    pretty: &str,
     theme: &Theme,
-    highlight: Option<&str>,
+    highlight: Option<&Highlight>,
 ) -> Vec<Line<'static>> {
-    // Base64 tartalmak helyettesítése előnézettel
-    let sanitized = sanitize_base64_values(value);
-    let pretty = serde_json::to_string_pretty(&sanitized).unwrap_or_else(|_| "{}".to_string());
-
     let mut lines = Vec::new();
 
-    for line in pretty.lines() {
-        if let Some(query) = highlight {
+    for (line_num, line) in pretty.lines().enumerate() {
+        if let Some(highlight) = highlight.filter(|h| !h.query.is_empty()) {
             // Check if this line contains the search query
             let line_lower = line.to_lowercase();
-            if line_lower.contains(query) {
+            if line_lower.contains(&highlight.query) {
+                let current = highlight
+                    .current
+                    .and_then(|(line, nth)| (line == line_num).then_some(nth));
                 // Highlight matches in this line
-                lines.push(highlight_line(line, query, theme));
+                lines.push(highlight_line(line, &highlight.query, current, theme));
                 continue;
             }
         }
@@ -90,8 +238,10 @@ fn format_json_pretty(
     lines
 }
 
-/// Highlight search matches in a line (UTF-8 safe)
-fn highlight_line(line: &str, query: &str, theme: &Theme) -> Line<'static> {
+/// Highlight search matches in a line (UTF-8 safe); the `current`-th match
+/// of the line (from 0) is also underlined, so `n` / `N` show which one is
+/// current without color too
+fn highlight_line(line: &str, query: &str, current: Option<usize>, theme: &Theme) -> Line<'static> {
     let line_lower = line.to_lowercase();
     let mut spans = Vec::new();
 
@@ -105,6 +255,7 @@ fn highlight_line(line: &str, query: &str, theme: &Theme) -> Line<'static> {
     }
 
     let mut last_char_end = 0;
+    let mut nth = 0;
 
     // Find all matches using char indices
     let query_char_len = query.chars().count();
@@ -141,13 +292,18 @@ fn highlight_line(line: &str, query: &str, theme: &Theme) -> Line<'static> {
             } else {
                 line.len()
             };
+            let mut modifier = Modifier::BOLD;
+            if current == Some(nth) {
+                modifier |= Modifier::UNDERLINED;
+            }
             spans.push(Span::styled(
                 line[match_byte_start..match_byte_end].to_string(),
                 Style::default()
                     .fg(theme.bg)
                     .bg(theme.warning)
-                    .add_modifier(Modifier::BOLD),
+                    .add_modifier(modifier),
             ));
+            nth += 1;
 
             last_char_end = match_char_end;
             search_char_start = match_char_end;
@@ -350,6 +506,66 @@ mod tests {
         };
         assert_eq!(color(r#""a\"b""#), Some(theme.accent));
         assert_eq!(color(r#""x \"true\" -1""#), Some(theme.success));
+    }
+
+    /// Rows are cut per grapheme at the width: a wide character that does
+    /// not fit starts the next row, the layout counts the rows drawn
+    #[test]
+    fn test_wrap_breaks_by_display_width() {
+        assert_eq!(wrap_breaks("abcdef", 3), vec![3]);
+        assert_eq!(wrap_breaks("abcdefg", 3), vec![3, 6]);
+        assert_eq!(wrap_breaks("ab漢", 3), vec![2]);
+        assert_eq!(wrap_breaks("é́é́", 1), vec!["é́".len()]);
+        assert!(wrap_breaks("abcdef", 0).is_empty());
+
+        let layout = DetailLayout::new("abcdefg\nx\nabc", 3);
+        assert_eq!(layout.rows(), 5);
+        assert_eq!(layout.row_of_line(1), 3);
+        assert_eq!(layout.row_of_line(2), 4);
+        assert_eq!(layout.max_scroll(2), 3);
+        assert_eq!(layout.max_scroll(10), 0);
+    }
+
+    /// Cutting a highlighted line into rows keeps its text and each span's
+    /// style
+    #[test]
+    fn test_split_rows_keeps_text_and_styles() {
+        let theme = Theme::dark();
+        let line = r#"  "cím": "Egri csillagok","#;
+        let highlighted = syntax_highlight_line(line, &theme);
+        let breaks = wrap_breaks(line, 7);
+        let rows = split_rows(highlighted.clone(), &breaks);
+        assert_eq!(rows.len(), breaks.len() + 1);
+        assert_eq!(rows.iter().map(text).collect::<String>(), line);
+        assert!(rows.iter().all(|row| text(row).chars().count() <= 7));
+        let color_of = |rows: &[Line], needle: char| {
+            rows.iter()
+                .flat_map(|row| row.spans.iter())
+                .find(|span| span.content.contains(needle))
+                .and_then(|span| span.style.fg)
+        };
+        assert_eq!(color_of(&rows, 'í'), Some(theme.accent));
+        assert_eq!(color_of(&rows, 'g'), Some(theme.success));
+    }
+
+    /// Only the current match of a line is underlined, so `n` shows a move
+    /// between matches of one line
+    #[test]
+    fn test_only_the_current_match_is_underlined() {
+        let theme = Theme::dark();
+        let underlined = |current| {
+            highlight_line(r#"  "a": "ab ab ab","#, "ab", current, &theme)
+                .spans
+                .iter()
+                .enumerate()
+                .filter(|(_, span)| span.style.add_modifier.contains(Modifier::UNDERLINED))
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        };
+        assert!(underlined(None).is_empty());
+        let second = underlined(Some(1));
+        assert_eq!(second.len(), 1);
+        assert_ne!(underlined(Some(0)), second);
     }
 
     /// Only a string followed by `:` is a key (a value with a colon is not)

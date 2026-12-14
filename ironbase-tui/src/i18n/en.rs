@@ -103,6 +103,9 @@ impl Messages for En {
             None => " Details ".to_string(),
         }
     }
+    fn detail_position(&self, first: usize, last: usize, total: usize) -> String {
+        format!(" rows {first}–{last} of {total} ")
+    }
     fn select_document(&self) -> &'static str {
         "Select a document"
     }

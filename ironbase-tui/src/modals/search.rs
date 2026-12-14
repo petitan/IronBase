@@ -136,17 +136,17 @@ fn render_collection_results(frame: &mut Frame, area: Rect, app: &App, theme: &T
 }
 
 fn render_doc_results(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let text = if app.search.doc_matches.is_empty() {
+    let text = if app.doc_matches().is_empty() {
         if app.search.query_input.is_empty() {
             t().start_typing_to_search().to_string()
         } else {
             t().no_matches().to_string()
         }
     } else {
-        t().document_match_help(app.search.current_match + 1, app.search.doc_matches.len())
+        t().document_match_help(app.search.current_match + 1, app.doc_matches().len())
     };
 
-    let style = if app.search.doc_matches.is_empty() {
+    let style = if app.doc_matches().is_empty() {
         Style::default().fg(theme.muted)
     } else {
         Style::default().fg(theme.accent)
