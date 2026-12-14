@@ -6,6 +6,7 @@ use crate::i18n::t;
 use crate::theme::Theme;
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Paragraph};
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -57,6 +58,14 @@ impl DetailLayout {
             .get(line)
             .copied()
             .unwrap_or(self.rows.saturating_sub(1))
+    }
+
+    /// The row of the byte `offset` of `line`
+    pub fn row_of(&self, line: usize, offset: usize) -> usize {
+        let wrapped = self.breaks.get(line).map_or(0, |breaks| {
+            breaks.iter().take_while(|b| **b <= offset).count()
+        });
+        self.row_of_line(line) + wrapped
     }
 
     /// The last scroll position of a `height` rows high pane: the last row at
@@ -192,7 +201,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App, theme: &Theme, focused: 
         .collect();
 
     // Where the view is, when the document does not fit
-    if layout.rows() > height {
+    if height > 0 && layout.rows() > height {
         let last = (top + height).min(layout.rows());
         block = block.title_bottom(
             Line::from(t().detail_position(top + 1, last, layout.rows())).right_aligned(),
@@ -218,15 +227,13 @@ fn format_json_pretty(
     let mut lines = Vec::new();
 
     for (line_num, line) in pretty.lines().enumerate() {
-        if let Some(highlight) = highlight.filter(|h| !h.query.is_empty()) {
-            // Check if this line contains the search query
-            let line_lower = line.to_lowercase();
-            if line_lower.contains(&highlight.query) {
+        if let Some(highlight) = highlight {
+            let matches = find_matches(line, &highlight.query);
+            if !matches.is_empty() {
                 let current = highlight
                     .current
                     .and_then(|(line, nth)| (line == line_num).then_some(nth));
-                // Highlight matches in this line
-                lines.push(highlight_line(line, &highlight.query, current, theme));
+                lines.push(highlight_line(line, &matches, current, theme));
                 continue;
             }
         }
@@ -238,95 +245,75 @@ fn format_json_pretty(
     lines
 }
 
-/// Highlight search matches in a line (UTF-8 safe); the `current`-th match
-/// of the line (from 0) is also underlined, so `n` / `N` show which one is
-/// current without color too
-fn highlight_line(line: &str, query: &str, current: Option<usize>, theme: &Theme) -> Line<'static> {
-    let line_lower = line.to_lowercase();
-    let mut spans = Vec::new();
-
-    // Build char index to byte index mappings for UTF-8 safe slicing
-    let char_indices: Vec<usize> = line.char_indices().map(|(i, _)| i).collect();
-    let char_indices_lower: Vec<usize> = line_lower.char_indices().map(|(i, _)| i).collect();
-
-    // If char counts differ due to case mapping, fall back to simple display
-    if char_indices.len() != char_indices_lower.len() {
-        return syntax_highlight_line(line, theme);
+/// The case-insensitive matches of `query` (lowercase) in `line`, as byte
+/// ranges of `line`, left to right, not overlapping. Lowercasing may change
+/// a character's length (`İ` → `i̇`), so a match is mapped back to the
+/// characters of `line` it came from. The search and the highlight share it
+pub fn find_matches(line: &str, query: &str) -> Vec<Range<usize>> {
+    let mut matches = Vec::new();
+    if query.is_empty() {
+        return matches;
     }
-
-    let mut last_char_end = 0;
-    let mut nth = 0;
-
-    // Find all matches using char indices
-    let query_char_len = query.chars().count();
-    let mut search_char_start = 0;
-
-    while search_char_start + query_char_len <= char_indices_lower.len() {
-        // Get byte slice for search
-        let search_byte_start = char_indices_lower[search_char_start];
-        let search_byte_end = if search_char_start + query_char_len < char_indices_lower.len() {
-            char_indices_lower[search_char_start + query_char_len]
-        } else {
-            line_lower.len()
-        };
-
-        if line_lower[search_byte_start..search_byte_end].starts_with(query) {
-            // Found a match at search_char_start
-            let match_char_start = search_char_start;
-            let match_char_end = search_char_start + query_char_len;
-
-            // Add text before match
-            if match_char_start > last_char_end {
-                let byte_start = char_indices[last_char_end];
-                let byte_end = char_indices[match_char_start];
-                spans.push(Span::styled(
-                    line[byte_start..byte_end].to_string(),
-                    Style::default().fg(theme.fg),
-                ));
-            }
-
-            // Add highlighted match
-            let match_byte_start = char_indices[match_char_start];
-            let match_byte_end = if match_char_end < char_indices.len() {
-                char_indices[match_char_end]
-            } else {
-                line.len()
-            };
-            let mut modifier = Modifier::BOLD;
-            if current == Some(nth) {
-                modifier |= Modifier::UNDERLINED;
-            }
-            spans.push(Span::styled(
-                line[match_byte_start..match_byte_end].to_string(),
-                Style::default()
-                    .fg(theme.bg)
-                    .bg(theme.warning)
-                    .add_modifier(modifier),
+    let mut lower = String::with_capacity(line.len());
+    // For each byte of `lower`, the bytes of the character of `line` it came from
+    let mut origin = Vec::with_capacity(line.len());
+    for (start, c) in line.char_indices() {
+        for l in c.to_lowercase() {
+            lower.push(l);
+            origin.extend(std::iter::repeat_n(
+                start..start + c.len_utf8(),
+                l.len_utf8(),
             ));
-            nth += 1;
-
-            last_char_end = match_char_end;
-            search_char_start = match_char_end;
-        } else {
-            search_char_start += 1;
         }
     }
-
-    // Add remaining text
-    if last_char_end < char_indices.len() {
-        let byte_start = char_indices[last_char_end];
-        spans.push(Span::styled(
-            line[byte_start..].to_string(),
-            Style::default().fg(theme.fg),
-        ));
-    } else if last_char_end == 0 {
-        // No matches found, return whole line
-        spans.push(Span::styled(
-            line.to_string(),
-            Style::default().fg(theme.fg),
-        ));
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find(query) {
+        let (start, end) = (from + pos, from + pos + query.len());
+        let range = origin[start].start..origin[end - 1].end;
+        // Two matches in one character's lowercase form: one highlight
+        if matches
+            .last()
+            .is_none_or(|last: &Range<usize>| last.end <= range.start)
+        {
+            matches.push(range);
+        }
+        from = end;
     }
+    matches
+}
 
+/// Highlight the search matches (`find_matches`) of a line; the
+/// `current`-th match of the line (from 0) is also underlined, so `n` / `N`
+/// show which one is current without color too
+fn highlight_line(
+    line: &str,
+    matches: &[Range<usize>],
+    current: Option<usize>,
+    theme: &Theme,
+) -> Line<'static> {
+    let plain = |text: &str| Span::styled(text.to_string(), Style::default().fg(theme.fg));
+    let mut spans = Vec::new();
+    let mut last = 0;
+    for (nth, range) in matches.iter().enumerate() {
+        if range.start > last {
+            spans.push(plain(&line[last..range.start]));
+        }
+        let mut modifier = Modifier::BOLD;
+        if current == Some(nth) {
+            modifier |= Modifier::UNDERLINED;
+        }
+        spans.push(Span::styled(
+            line[range.clone()].to_string(),
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.warning)
+                .add_modifier(modifier),
+        ));
+        last = range.end;
+    }
+    if last < line.len() {
+        spans.push(plain(&line[last..]));
+    }
     Line::from(spans)
 }
 
@@ -554,7 +541,8 @@ mod tests {
     fn test_only_the_current_match_is_underlined() {
         let theme = Theme::dark();
         let underlined = |current| {
-            highlight_line(r#"  "a": "ab ab ab","#, "ab", current, &theme)
+            let line = r#"  "a": "ab ab ab","#;
+            highlight_line(line, &find_matches(line, "ab"), current, &theme)
                 .spans
                 .iter()
                 .enumerate()
@@ -566,6 +554,28 @@ mod tests {
         let second = underlined(Some(1));
         assert_eq!(second.len(), 1);
         assert_ne!(underlined(Some(0)), second);
+    }
+
+    /// A match is found and highlighted when lowercasing changes the length
+    /// of a character before it (`İ` → `i̇`; the highlight fell back to no
+    /// highlight), at the bytes of the original line
+    #[test]
+    fn test_matches_survive_case_folding() {
+        let line = r#"  "a": "İstanbul ABC abc","#;
+        let matches = find_matches(line, "abc");
+        assert_eq!(matches.len(), 2);
+        assert!(matches
+            .iter()
+            .all(|m| line[m.clone()].eq_ignore_ascii_case("abc")));
+        assert_eq!(find_matches(line, "i̇stanbul").len(), 1);
+        let theme = Theme::dark();
+        let highlighted = highlight_line(line, &matches, Some(1), &theme);
+        assert_eq!(text(&highlighted), line);
+        assert!(highlighted
+            .spans
+            .iter()
+            .any(|span| span.content == "abc"
+                && span.style.add_modifier.contains(Modifier::UNDERLINED)));
     }
 
     /// Only a string followed by `:` is a key (a value with a colon is not)

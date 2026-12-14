@@ -24,14 +24,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so every match is where it is drawn.
 - **Another document:** selecting another document kept the scroll and the matches of the one before (the
   title showed `[1/1]` and `n` jumped to the old lines). Another document now starts at its top, unsearched.
+  A document is its collection and its content: the same `_id` in another collection, or the document after an
+  edit, is another one. A search without matches in another document starts it at its top too.
+- **A match deep in a wrapped value:** the jump goes to the row the match is on, not the first row of its line.
+- **Case folding:** a line with a character whose lowercase form has another length (`İ` → `i̇`) lost its
+  highlight. The search and the highlight now share one matcher (`find_matches`) that maps a match back to
+  the bytes of the line.
+- A pane with no inner rows shows no position.
 - Tests:
   - End shows the last page, Down and PageDown stop there, Up moves at once (through the key handler).
   - The position on the first and the last page, and none for a document that fits.
   - A match below wrapped values is on screen after the search.
-  - Another selected document starts at the top without matches.
+  - Another selected document starts at the top without matches; so does the same `_id` in another
+    collection, and another document after a search without matches.
+  - A match deep in a long wrapped value is on screen after the search.
   - Units: wrapping by display width (wide and combined characters), cutting a highlighted line into rows
-    keeps its text and colors, only the current match is underlined.
-  - The four screen tests fail without the change (checked).
+    keeps its text and colors, only the current match is underlined, matches survive case folding.
+  - The seven screen tests fail without the change (checked).
 
 ### Added — Tuti TUI: the filter builder covers the server's field operators, OR groups, negation and value types (tuti-tui 0.3.512, mcp-server 1.0.700 — version only, for the release tag)
 

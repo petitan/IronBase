@@ -3481,6 +3481,68 @@ async fn test_search_shows_a_match_below_wrapped_lines() {
     );
 }
 
+/// A match deep inside a long, wrapped value is on screen: the jump goes to
+/// the row the match is on, not the first row of its line
+#[tokio::test]
+async fn test_search_shows_a_match_deep_in_a_wrapped_value() {
+    let value = format!("{}needle", "lorem ipsum dolor ".repeat(120));
+    let (mut app, _server) = detail_app(vec![json!({"_id": 1, "t": value})]).await;
+
+    app.open_search();
+    type_text(&mut app, "needle").await;
+    press(&mut app, KeyCode::Enter).await;
+    let screen = render_to_string(&app, 120, 30);
+    assert!(
+        detail_rows(&screen).iter().any(|r| r.contains("needle")),
+        "{screen}"
+    );
+}
+
+/// A search without matches in another document shows that document from
+/// its top (it kept the scroll of the one before)
+#[tokio::test]
+async fn test_a_search_without_matches_starts_another_document_at_the_top() {
+    let mut second = long_document();
+    second["_id"] = json!(2);
+    let (mut app, _server) = detail_app(vec![long_document(), second]).await;
+    press(&mut app, KeyCode::End).await;
+
+    app.active_pane = Pane::Documents;
+    press(&mut app, KeyCode::Down).await;
+    app.active_pane = Pane::Detail;
+    app.open_search();
+    type_text(&mut app, "nothing here").await;
+    press(&mut app, KeyCode::Enter).await;
+    app.close_modal();
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains(r#""_id": 2"#), "{screen}");
+}
+
+/// The same `_id` in another collection is another document: it starts at
+/// its top, without the matches searched before
+#[tokio::test]
+async fn test_the_same_id_in_another_collection_starts_at_the_top() {
+    let server = FakeServer::new(vec![
+        ("a", vec![long_document()]),
+        ("b", vec![long_document()]),
+    ]);
+    let mut app = app_with_server(&server).await;
+    app.active_pane = Pane::Detail;
+    render_to_string(&app, 120, 30);
+    app.open_search();
+    type_text(&mut app, "f59").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert!(!app.doc_matches().is_empty());
+
+    app.active_pane = Pane::Collections;
+    press(&mut app, KeyCode::Down).await;
+    assert_eq!(app.current_collection_name(), Some("b"));
+    app.active_pane = Pane::Detail;
+    assert!(app.doc_matches().is_empty());
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains(r#""_id": 1"#), "{screen}");
+}
+
 /// Another selected document starts at its top, without the matches of the
 /// document searched before
 #[tokio::test]

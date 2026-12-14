@@ -146,9 +146,10 @@ pub struct App {
     /// The detail pane's first row (wrapped rows); read it through
     /// `detail_top`, which also bounds it
     pub detail_scroll: usize,
-    /// The `_id` of the document the detail pane's scroll and search matches
-    /// belong to: another selected document starts at its top, unsearched
-    detail_doc: Option<Value>,
+    /// The document (and its collection) the detail pane's scroll and search
+    /// matches belong to: another selected document, or this one changed,
+    /// starts at its top, unsearched
+    detail_doc: Option<(String, Value)>,
     /// The detail pane's inner size (width, height) at the last draw: the
     /// scroll keys stop where the drawn pane ends
     pub detail_view: Cell<(u16, u16)>,
@@ -267,17 +268,30 @@ impl App {
         )
     }
 
-    /// The `_id` of the selected document (the detail pane's identity of it)
-    fn selected_document_id(&self) -> Option<Value> {
-        self.get_selected_document()
-            .and_then(|doc| doc.get("_id"))
-            .cloned()
+    /// Whether the detail pane's scroll and matches are the selected
+    /// document's: same collection, same content
+    fn detail_is_current(&self) -> bool {
+        match (&self.detail_doc, self.get_selected_document()) {
+            (Some((collection, doc)), Some(selected)) => {
+                self.current_collection_name() == Some(collection.as_str()) && doc == selected
+            }
+            _ => false,
+        }
     }
 
-    /// Whether the detail pane's scroll and matches are the selected
-    /// document's
-    fn detail_is_current(&self) -> bool {
-        self.detail_doc.is_some() && self.detail_doc == self.selected_document_id()
+    /// Make the detail pane's scroll and matches the selected document's:
+    /// another document starts at its top, unsearched
+    fn claim_detail(&mut self) {
+        if self.detail_is_current() {
+            return;
+        }
+        self.detail_scroll = 0;
+        self.search.doc_matches.clear();
+        self.search.current_match = 0;
+        self.detail_doc = self
+            .current_collection_name()
+            .map(String::from)
+            .zip(self.get_selected_document().cloned());
     }
 
     /// The search matches in the selected document (none once another
@@ -315,16 +329,11 @@ impl App {
         let Some(layout) = self.detail_layout() else {
             return;
         };
+        self.claim_detail();
         let (_, height) = self.detail_view.get();
         let max = layout.max_scroll(height);
         let top = self.detail_top(&layout);
         self.detail_scroll = to(top, max).min(max);
-        if !self.detail_is_current() {
-            // A newly selected document: its matches are not searched yet
-            self.search.doc_matches.clear();
-            self.search.current_match = 0;
-            self.detail_doc = self.selected_document_id();
-        }
     }
 
     /// Get cached indexes for current collection (for sync render)
@@ -1277,6 +1286,7 @@ impl App {
         self.selected_document = 0;
         self.doc_scroll_offset = 0;
         self.detail_scroll = 0;
+        self.detail_doc = None;
         self.total_docs = 0;
         self.active_filter = None;
         self.active_sort = None;
@@ -1742,16 +1752,14 @@ impl App {
 
         // Search the text the pane draws
         let pretty = panes::detail::document_text(doc);
-        self.detail_doc = self.selected_document_id();
+        self.claim_detail();
 
         for (line_num, line) in pretty.lines().enumerate() {
-            let line_lower = line.to_lowercase();
-            let mut search_start = 0;
-            while let Some(col) = line_lower[search_start..].find(&query) {
-                self.search
-                    .doc_matches
-                    .push(DocSearchMatch { line: line_num });
-                search_start += col + query.len();
+            for range in panes::detail::find_matches(line, &query) {
+                self.search.doc_matches.push(DocSearchMatch {
+                    line: line_num,
+                    start: range.start,
+                });
             }
         }
 
@@ -1770,13 +1778,14 @@ impl App {
         if self.doc_matches().is_empty() {
             return;
         }
-        let Some(line) = self.search.current_match_line() else {
+        let Some((line, start)) = self.search.current_match_position() else {
             return;
         };
         let Some(layout) = self.detail_layout() else {
             return;
         };
-        let row = layout.row_of_line(line);
+        // The row the match starts on, also deep in a wrapped value
+        let row = layout.row_of(line, start);
         self.scroll_detail(|_, _| row.saturating_sub(3));
     }
 
