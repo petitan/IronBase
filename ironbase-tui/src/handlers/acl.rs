@@ -8,7 +8,7 @@ use crate::state::open_state;
 use crate::widgets::Input;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ironbase_mcp_types::params::{AclCollectionParams, AclSetParams, NoParams};
-use ironbase_mcp_types::tools::{AclDelete, AclList, AclSet};
+use ironbase_mcp_types::tools::{AclCleanup, AclDelete, AclList, AclSet};
 
 /// The server's custom ACLs (`acl_list`)
 pub(crate) async fn load_acls(
@@ -65,6 +65,32 @@ pub(crate) async fn handle_acl_key_async(app: &mut App, key: KeyCode, modifiers:
             }
             KeyCode::Char('d') if open_state!(app, Acl).is_localhost => {
                 open_state!(app, Acl).start_delete();
+            }
+            KeyCode::Char('c') if open_state!(app, Acl).is_localhost => {
+                open_state!(app, Acl).start_cleanup();
+            }
+            _ => {}
+        },
+        AclModalMode::ConfirmCleanup => match key {
+            KeyCode::Esc | KeyCode::Char('n') => {
+                open_state!(app, Acl).cancel_delete();
+            }
+            KeyCode::Char('y') => {
+                let Some(ref db) = app.db else { return };
+                match db.call::<AclCleanup>(&NoParams {}).await {
+                    Ok(response) => {
+                        open_state!(app, Acl).set_success(t().acl_cleaned_up(
+                            response.orphans_deleted,
+                            &response.collections.join(", "),
+                        ));
+                        open_state!(app, Acl).mode = AclModalMode::List;
+                        refresh_acls(app).await;
+                    }
+                    Err(e) => {
+                        open_state!(app, Acl).set_error(t().failed(Op::Delete, &e));
+                        open_state!(app, Acl).cancel_delete();
+                    }
+                }
             }
             _ => {}
         },

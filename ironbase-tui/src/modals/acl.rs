@@ -33,7 +33,7 @@ impl AclRuleInfo {
             AclPrincipal::ApiKey(key) => format!("apikey:{}", key),
             AclPrincipal::Ip(ip) => format!("ip:{}", ip),
             AclPrincipal::IpRange(range) => format!("iprange:{}", range),
-            AclPrincipal::Anyone => "anyone".to_string(),
+            AclPrincipal::Anyone => PrincipalType::Anyone.as_str().to_string(),
         };
         let p = rule.permissions;
         let permissions = [(p.read, "read"), (p.write, "write"), (p.admin, "admin")]
@@ -42,6 +42,13 @@ impl AclRuleInfo {
             .map(|(_, name)| *name)
             .collect::<Vec<_>>()
             .join(",");
+        // A rule granting nothing is a deny rule: the first match wins, so
+        // it shuts the principal out (`acl_set` takes it as "none")
+        let permissions = if permissions.is_empty() {
+            "none".to_string()
+        } else {
+            permissions
+        };
         Self {
             principal,
             permissions,
@@ -88,13 +95,9 @@ impl CollectionAclInfo {
 ///
 /// The editor keeps a rule as `type:value` + read/write/admin and saves it
 /// through `acl_set`, which re-parses both strings. Only a rule that comes
-/// back from that round trip unchanged may be loaded: no `anyone` principal
-/// (the editor has no such type yet), no permission set that `acl_set` would
-/// normalize (write implies read, admin implies write).
+/// back from that round trip unchanged may be loaded: no permission set that
+/// `acl_set` would normalize (write implies read, admin implies write).
 fn uneditable_reason(rule: &AclRule) -> Option<String> {
-    if rule.principal == AclPrincipal::Anyone {
-        return Some("principal anyone".to_string());
-    }
     let AclPermissions { read, write, admin } = rule.permissions;
     if (read || !write) && (write || !admin) {
         None
@@ -113,6 +116,8 @@ pub enum PrincipalType {
     ApiKey,
     Ip,
     IpRange,
+    /// Every caller; has no value
+    Anyone,
 }
 
 impl PrincipalType {
@@ -122,7 +127,13 @@ impl PrincipalType {
             PrincipalType::ApiKey,
             PrincipalType::Ip,
             PrincipalType::IpRange,
+            PrincipalType::Anyone,
         ]
+    }
+
+    /// Whether the principal names someone (`anyone` names no one)
+    pub fn has_value(&self) -> bool {
+        *self != PrincipalType::Anyone
     }
 
     pub fn as_str(&self) -> &'static str {
@@ -131,6 +142,7 @@ impl PrincipalType {
             PrincipalType::ApiKey => "apikey",
             PrincipalType::Ip => "ip",
             PrincipalType::IpRange => "iprange",
+            PrincipalType::Anyone => "anyone",
         }
     }
 
@@ -139,16 +151,18 @@ impl PrincipalType {
             PrincipalType::Interface => PrincipalType::ApiKey,
             PrincipalType::ApiKey => PrincipalType::Ip,
             PrincipalType::Ip => PrincipalType::IpRange,
-            PrincipalType::IpRange => PrincipalType::Interface,
+            PrincipalType::IpRange => PrincipalType::Anyone,
+            PrincipalType::Anyone => PrincipalType::Interface,
         }
     }
 
     pub fn prev(&self) -> Self {
         match self {
-            PrincipalType::Interface => PrincipalType::IpRange,
+            PrincipalType::Interface => PrincipalType::Anyone,
             PrincipalType::ApiKey => PrincipalType::Interface,
             PrincipalType::Ip => PrincipalType::ApiKey,
             PrincipalType::IpRange => PrincipalType::Ip,
+            PrincipalType::Anyone => PrincipalType::IpRange,
         }
     }
 
@@ -158,6 +172,7 @@ impl PrincipalType {
             PrincipalType::ApiKey => "my_key",
             PrincipalType::Ip => "192.168.1.100",
             PrincipalType::IpRange => "192.168.1.0/24",
+            PrincipalType::Anyone => "",
         }
     }
 }
@@ -186,6 +201,7 @@ impl Default for EditRule {
 
 impl EditRule {
     pub fn to_json(&self) -> serde_json::Value {
+        // `acl_set` parses `type:value`, also for `anyone` (empty value)
         serde_json::json!({
             "principal": format!("{}:{}", self.principal_type.as_str(), self.principal_value),
             "permissions": self.permissions_string()
@@ -211,7 +227,11 @@ impl EditRule {
     }
 
     pub fn display_principal(&self) -> String {
-        format!("{}:{}", self.principal_type.as_str(), self.principal_value)
+        if self.principal_type.has_value() {
+            format!("{}:{}", self.principal_type.as_str(), self.principal_value)
+        } else {
+            self.principal_type.as_str().to_string()
+        }
     }
 }
 
@@ -260,6 +280,8 @@ pub enum AclModalMode {
     Edit,
     /// Confirm save
     ConfirmSave,
+    /// Confirm removing the ACLs of collections that no longer exist
+    ConfirmCleanup,
 }
 
 /// ACL modal state
@@ -400,6 +422,15 @@ impl AclState {
         self.mode = AclModalMode::List;
     }
 
+    /// Ask before `acl_cleanup` (localhost only, as every ACL change)
+    pub fn start_cleanup(&mut self) {
+        if self.is_localhost {
+            self.mode = AclModalMode::ConfirmCleanup;
+            self.error = None;
+            self.success = None;
+        }
+    }
+
     /// Start editing ACL for a collection (from context menu)
     pub fn start_edit(&mut self, collection: String) {
         self.edit_collection = collection;
@@ -498,13 +529,12 @@ impl AclState {
     }
 
     /// Confirm add rule to list
+    /// A rule without permissions is kept: it denies the principal
     pub fn confirm_add_rule(&mut self) {
-        if self.current_rule.principal_value.is_empty() {
+        if self.current_rule.principal_type.has_value()
+            && self.current_rule.principal_value.is_empty()
+        {
             self.error = Some(t().principal_value_empty().to_string());
-            return;
-        }
-        if !self.current_rule.read && !self.current_rule.write && !self.current_rule.admin {
-            self.error = Some(t().select_a_permission().to_string());
             return;
         }
         self.edit_rules.push(self.current_rule.clone());
@@ -526,19 +556,51 @@ impl AclState {
     /// Navigate to next field in add form
     pub fn next_field(&mut self) {
         self.edit_field = self.edit_field.next();
+        if self.edit_field == EditField::PrincipalValue
+            && !self.current_rule.principal_type.has_value()
+        {
+            self.edit_field = self.edit_field.next();
+        }
     }
 
     /// Navigate to prev field in add form
     pub fn prev_field(&mut self) {
         self.edit_field = self.edit_field.prev();
+        if self.edit_field == EditField::PrincipalValue
+            && !self.current_rule.principal_type.has_value()
+        {
+            self.edit_field = self.edit_field.prev();
+        }
     }
 
-    /// Toggle current permission checkbox
+    /// Toggle current permission checkbox. The boxes follow the server's
+    /// hierarchy (admin implies write, write implies read), so the rule
+    /// saved is the rule shown: `acl_set` would add the implied ones
     pub fn toggle_permission(&mut self) {
+        let rule = &mut self.current_rule;
         match self.edit_field {
-            EditField::PermRead => self.current_rule.read = !self.current_rule.read,
-            EditField::PermWrite => self.current_rule.write = !self.current_rule.write,
-            EditField::PermAdmin => self.current_rule.admin = !self.current_rule.admin,
+            EditField::PermRead => {
+                rule.read = !rule.read;
+                if !rule.read {
+                    rule.write = false;
+                    rule.admin = false;
+                }
+            }
+            EditField::PermWrite => {
+                rule.write = !rule.write;
+                if rule.write {
+                    rule.read = true;
+                } else {
+                    rule.admin = false;
+                }
+            }
+            EditField::PermAdmin => {
+                rule.admin = !rule.admin;
+                if rule.admin {
+                    rule.read = true;
+                    rule.write = true;
+                }
+            }
             _ => {}
         }
     }
@@ -606,12 +668,16 @@ impl AclState {
 
 /// Parse principal string "type:value" into components
 fn parse_principal(s: &str) -> (PrincipalType, String) {
+    if s == PrincipalType::Anyone.as_str() {
+        return (PrincipalType::Anyone, String::new());
+    }
     if let Some((ptype, pvalue)) = s.split_once(':') {
         let principal_type = match ptype {
             "interface" => PrincipalType::Interface,
             "apikey" => PrincipalType::ApiKey,
             "ip" => PrincipalType::Ip,
             "iprange" => PrincipalType::IpRange,
+            "anyone" => PrincipalType::Anyone,
             _ => PrincipalType::Interface,
         };
         (principal_type, pvalue.to_string())
@@ -650,6 +716,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AclState, theme: &Theme) {
         AclModalMode::List => render_list_mode(frame, inner, state, theme),
         AclModalMode::ViewCollection => render_collection_mode(frame, inner, state, theme),
         AclModalMode::ConfirmDelete => render_confirm_delete_mode(frame, inner, state, theme),
+        AclModalMode::ConfirmCleanup => render_confirm_cleanup_mode(frame, inner, theme),
         AclModalMode::Edit => render_edit_mode(frame, inner, state, theme),
         AclModalMode::ConfirmSave => render_confirm_save_mode(frame, inner, state, theme),
     }
@@ -677,6 +744,8 @@ fn render_list_mode(frame: &mut Frame, area: Rect, state: &AclState, theme: &The
             Span::raw(format!(" {}  ", t().key_edit())),
             Span::styled("[d]", Style::default().fg(theme.accent)),
             Span::raw(format!(" {}  ", t().cmd_delete())),
+            Span::styled("[c]", Style::default().fg(theme.accent)),
+            Span::raw(format!(" {}  ", t().key_acl_cleanup())),
         ]);
     }
 
@@ -685,7 +754,9 @@ fn render_list_mode(frame: &mut Frame, area: Rect, state: &AclState, theme: &The
         Span::raw(format!(" {}", t().key_close())),
     ]);
 
-    let help = Paragraph::new(Line::from(help_spans)).style(Style::default().fg(theme.muted));
+    let help = Paragraph::new(Line::from(help_spans))
+        .style(Style::default().fg(theme.muted))
+        .wrap(ratatui::widgets::Wrap { trim: true });
     frame.render_widget(help, chunks[0]);
 
     // ACL list
@@ -1156,6 +1227,28 @@ fn render_confirm_delete_mode(frame: &mut Frame, area: Rect, state: &AclState, t
     frame.render_widget(buttons, chunks[1]);
 }
 
+fn render_confirm_cleanup_mode(frame: &mut Frame, area: Rect, theme: &Theme) {
+    let chunks = Layout::vertical([
+        Constraint::Length(3), // Message
+        Constraint::Length(2), // Buttons
+        Constraint::Min(1),    // Spacer
+    ])
+    .split(area);
+
+    let message = Paragraph::new(t().confirm_acl_cleanup())
+        .style(Style::default().fg(theme.warning))
+        .wrap(ratatui::widgets::Wrap { trim: true });
+    frame.render_widget(message, chunks[0]);
+
+    let buttons = Paragraph::new(Line::from(vec![
+        Span::styled("[y]", Style::default().fg(theme.error)),
+        Span::raw(format!(" {}  ", t().yes())),
+        Span::styled("[n/Esc]", Style::default().fg(theme.accent)),
+        Span::raw(format!(" {}", t().no())),
+    ]));
+    frame.render_widget(buttons, chunks[1]);
+}
+
 fn render_confirm_save_mode(frame: &mut Frame, area: Rect, state: &AclState, theme: &Theme) {
     let chunks = Layout::vertical([
         Constraint::Length(4), // Message
@@ -1263,8 +1356,14 @@ mod tests {
                 }
             }
         }
+        // `anyone` is a unit variant: stored without a value
+        let principal = if ptype == "anyone" {
+            json!({"type": ptype})
+        } else {
+            json!({"type": ptype, "value": pvalue})
+        };
         json!({
-            "principal": {"type": ptype, "value": pvalue},
+            "principal": principal,
             "permissions": {"read": read, "write": write, "admin": admin}
         })
     }
@@ -1285,6 +1384,7 @@ mod tests {
             json!({"type": "ip", "value": "192.168.1.100"}),
             json!({"type": "ip", "value": "::1"}),
             json!({"type": "iprange", "value": "10.0.0.0/8"}),
+            json!({"type": "anyone"}),
         ];
         let permissions = [
             json!({"read": false, "write": false, "admin": false}),
@@ -1317,11 +1417,8 @@ mod tests {
     /// Rules that would not survive the editor are detected one by one
     #[test]
     fn test_unrepresentable_rules_are_detected() {
-        let ok_perms = json!({"read": true, "write": false, "admin": false});
         let ok_principal = json!({"type": "apikey", "value": "abc"});
         let unrepresentable = [
-            // `anyone` has no value and no editor type
-            json!({"principal": {"type": "anyone"}, "permissions": ok_perms}),
             // acl_set would add the implied permissions
             json!({"principal": ok_principal,
                    "permissions": {"read": false, "write": true, "admin": false}}),
@@ -1355,8 +1452,8 @@ mod tests {
         }
     }
 
-    /// The list editor refuses an ACL it would mangle (`anyone` used to be
-    /// loaded as `interface:""`) and says why
+    /// The list editor refuses an ACL it would mangle (`acl_set` would turn
+    /// write-without-read into read+write) and says why
     #[test]
     fn test_editor_refuses_acl_with_unrepresentable_rule() {
         let info = acl_doc(json!([
@@ -1366,12 +1463,12 @@ mod tests {
             },
             {
                 "principal": {"type": "anyone"},
-                "permissions": {"read": true, "write": false, "admin": false}
+                "permissions": {"read": false, "write": true, "admin": false}
             }
         ]));
         let message = info.uneditable_message().unwrap();
         assert!(message.contains("amelyet ez a szerkesztő még nem tud szerkeszteni"));
-        assert!(message.contains("anyone"));
+        assert!(message.contains("write=true"));
 
         let mut state = AclState::new();
         state.is_localhost = true;

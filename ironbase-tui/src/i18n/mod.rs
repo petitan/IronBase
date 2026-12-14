@@ -616,7 +616,6 @@ pub trait Messages: Sync + sealed::Sealed {
     fn acl_read_only(&self) -> &'static str;
     fn acl_uneditable(&self, collection: &str, reasons: &str) -> String;
     fn principal_value_empty(&self) -> &'static str;
-    fn select_a_permission(&self) -> &'static str;
     fn add_a_rule(&self) -> &'static str;
 
     // Key handlers
@@ -670,6 +669,31 @@ pub trait Messages: Sync + sealed::Sealed {
     fn bind_required(&self) -> &'static str;
     fn listener_created(&self, id: &str, replaced: bool, note: &str) -> String;
     fn listener_not_found(&self) -> &'static str;
+    fn json_object_required(&self) -> &'static str;
+    /// The RAG import's parent document id
+    fn label_doc_id(&self) -> &'static str;
+    /// What an import does with an existing document id
+    fn label_if_exists(&self) -> &'static str;
+    fn label_metadata_json(&self) -> &'static str;
+    /// Extra fulltext-indexed fields of a RAG collection
+    fn label_text_fields(&self) -> &'static str;
+    /// Metadata fields in front of each chunk's embedding text
+    fn label_context_fields(&self) -> &'static str;
+    fn label_search_filter(&self) -> &'static str;
+    /// The scripts run before this one, comma-separated
+    fn label_dependencies(&self) -> &'static str;
+    /// Removing the ACLs of collections that no longer exist
+    fn key_acl_cleanup(&self) -> &'static str;
+    fn confirm_acl_cleanup(&self) -> &'static str;
+    fn acl_cleaned_up(&self, deleted: usize, collections: &str) -> String;
+    fn label_cert_path(&self) -> &'static str;
+    fn label_key_path(&self) -> &'static str;
+    fn cert_path_required(&self) -> &'static str;
+    fn key_path_required(&self) -> &'static str;
+    /// Heading of the form that replaces an existing listener
+    fn edit_listener_details(&self, id: &str) -> String;
+    /// After replacing a disabled listener, which the server stores enabled
+    fn listener_kept_disabled(&self) -> &'static str;
     fn query_empty(&self) -> &'static str;
     fn content_empty(&self) -> &'static str;
     fn collection_name_required(&self) -> &'static str;
@@ -1129,6 +1153,39 @@ mod tests {
         assert_eq!(en.query_template(QueryTemplate::ById), "By _id");
     }
 
+    /// The texts of the server-model fields (listener TLS, ACL cleanup,
+    /// script dependencies, RAG identity, filter and fields) are translated
+    #[test]
+    fn test_server_model_texts_differ_between_the_languages() {
+        let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
+        let fixed: [fn(&dyn Messages) -> &'static str; 15] = [
+            |m| m.label_cert_path(),
+            |m| m.label_key_path(),
+            |m| m.cert_path_required(),
+            |m| m.key_path_required(),
+            |m| m.listener_kept_disabled(),
+            |m| m.key_acl_cleanup(),
+            |m| m.confirm_acl_cleanup(),
+            |m| m.label_dependencies(),
+            |m| m.json_object_required(),
+            |m| m.label_doc_id(),
+            |m| m.label_if_exists(),
+            |m| m.label_metadata_json(),
+            |m| m.label_text_fields(),
+            |m| m.label_context_fields(),
+            |m| m.label_search_filter(),
+        ];
+        for text in fixed {
+            assert_ne!(text(hu), text(en));
+        }
+        assert_ne!(
+            hu.edit_listener_details("web"),
+            en.edit_listener_details("web")
+        );
+        assert_ne!(hu.acl_cleaned_up(1, "x"), en.acl_cleaned_up(1, "x"));
+        assert_eq!(en.acl_cleaned_up(0, ""), "No orphan ACLs");
+    }
+
     /// The API key, listener, vector and index texts are translated (they
     /// were English only, or Hungarian without accents)
     #[test]
@@ -1350,7 +1407,7 @@ mod tests {
     #[test]
     fn test_acl_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 21] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 20] = [
             |m| m.acl_rules_title(),
             |m| m.key_add(),
             |m| m.no_acl_rules(),
@@ -1370,7 +1427,6 @@ mod tests {
             |m| m.perm_admin(),
             |m| m.acl_read_only(),
             |m| m.principal_value_empty(),
-            |m| m.select_a_permission(),
             |m| m.add_a_rule(),
         ];
         for text in fixed {

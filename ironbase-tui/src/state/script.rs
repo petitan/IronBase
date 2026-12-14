@@ -31,6 +31,8 @@ pub enum ScriptFocus {
     Name,
     Description,
     Tags,
+    /// The scripts run before this one (`script_run`), comma-separated
+    Dependencies,
     Editor,
     Params,
     History,
@@ -62,6 +64,9 @@ pub struct ScriptState {
     pub selected_tag: usize,
     pub tag_input: TextInput,
     pub tag_input_active: bool,
+    /// The scripts this one depends on, comma-separated: saved with it, and
+    /// `script_run` runs them first
+    pub dependencies: TextInput,
     pub version: u32,
 
     // Execution
@@ -96,6 +101,7 @@ impl Default for ScriptState {
             selected_tag: 0,
             tag_input: TextInput::default(),
             tag_input_active: false,
+            dependencies: TextInput::default(),
             version: 0,
             params_input: TextInput::new("{}"),
             result: None,
@@ -146,6 +152,7 @@ impl ScriptState {
         self.tags.clear();
         self.selected_tag = 0;
         self.stop_tag_typing();
+        self.dependencies.clear();
         self.version = 0;
         self.params_input.set_value("{}");
         self.result = None;
@@ -161,6 +168,7 @@ impl ScriptState {
         code: String,
         desc: Option<String>,
         tags: Vec<String>,
+        dependencies: Vec<String>,
         version: u32,
     ) {
         self.mode = ScriptMode::Edit;
@@ -171,6 +179,7 @@ impl ScriptState {
         self.tags = tags;
         self.selected_tag = 0;
         self.stop_tag_typing();
+        self.dependencies.set_value(dependencies.join(", "));
         self.version = version;
         self.result = None;
         self.error = None;
@@ -195,6 +204,7 @@ impl ScriptState {
         self.tags.clear();
         self.selected_tag = 0;
         self.stop_tag_typing();
+        self.dependencies.clear();
         self.version = 0;
         self.result = None;
         self.error = None;
@@ -204,18 +214,22 @@ impl ScriptState {
     // === Editor operations ===
 
     /// A key for the focused one-line field (name, description, the tag
-    /// being typed, params); a change clears the error, and a change of the
+    /// being typed, the dependencies, params); a change clears the error, and a change of the
     /// name or description makes the script dirty
     pub fn handle_field_input(&mut self, input: Input) -> InputOutcome {
         let outcome = match self.focus {
             ScriptFocus::Name => self.name.apply(input),
             ScriptFocus::Description => self.description.apply(input),
             ScriptFocus::Tags if self.tag_input_active => self.tag_input.apply(input),
+            ScriptFocus::Dependencies => self.dependencies.apply(input),
             ScriptFocus::Params => self.params_input.apply(input),
             _ => InputOutcome::Ignored,
         };
         if outcome == InputOutcome::Changed {
-            if matches!(self.focus, ScriptFocus::Name | ScriptFocus::Description) {
+            if matches!(
+                self.focus,
+                ScriptFocus::Name | ScriptFocus::Description | ScriptFocus::Dependencies
+            ) {
                 self.dirty = true;
             }
             self.error = None;
@@ -249,7 +263,8 @@ impl ScriptState {
         self.focus = match self.focus {
             ScriptFocus::Name => ScriptFocus::Description,
             ScriptFocus::Description => ScriptFocus::Tags,
-            ScriptFocus::Tags => ScriptFocus::Editor,
+            ScriptFocus::Tags => ScriptFocus::Dependencies,
+            ScriptFocus::Dependencies => ScriptFocus::Editor,
             ScriptFocus::Editor => ScriptFocus::Params,
             ScriptFocus::Params => ScriptFocus::Name,
             other => other,
@@ -262,11 +277,30 @@ impl ScriptState {
             ScriptFocus::Name => ScriptFocus::Params,
             ScriptFocus::Description => ScriptFocus::Name,
             ScriptFocus::Tags => ScriptFocus::Description,
-            ScriptFocus::Editor => ScriptFocus::Tags,
+            ScriptFocus::Dependencies => ScriptFocus::Tags,
+            ScriptFocus::Editor => ScriptFocus::Dependencies,
             ScriptFocus::Params => ScriptFocus::Editor,
             other => other,
         };
         self.stop_tag_typing();
+    }
+
+    /// The dependency names, as `script_save` takes them
+    pub fn dependency_list(&self) -> Vec<String> {
+        self.dependencies
+            .value()
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(String::from)
+            .collect()
+    }
+
+    /// Whether the editor holds the stored script unchanged: then it runs as
+    /// that script (`script_run`: its dependencies first, counted in its
+    /// stats); anything else runs as typed (`script_exec`)
+    pub fn runs_saved_script(&self) -> bool {
+        matches!(self.mode, ScriptMode::Edit | ScriptMode::New) && self.version > 0 && !self.dirty
     }
 
     // === Tag operations ===
@@ -293,7 +327,14 @@ mod tests {
     #[test]
     fn test_editor_edit_marks_the_script_changed() {
         let mut state = ScriptState::new();
-        state.load_script("s".to_string(), "ab\ncd".to_string(), None, vec![], 1);
+        state.load_script(
+            "s".to_string(),
+            "ab\ncd".to_string(),
+            None,
+            vec![],
+            vec![],
+            1,
+        );
         assert_eq!(
             state.handle_editor_input(Input::Key(KeyCode::Down, KeyModifiers::NONE)),
             InputOutcome::Moved
@@ -405,7 +446,7 @@ mod tests {
         // Name -> Description -> Tags -> Editor -> Params -> Name
         state.focus = ScriptFocus::Name;
         let mut seen = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..6 {
             state.next_focus();
             seen.push(state.focus);
         }
@@ -414,6 +455,7 @@ mod tests {
             vec![
                 ScriptFocus::Description,
                 ScriptFocus::Tags,
+                ScriptFocus::Dependencies,
                 ScriptFocus::Editor,
                 ScriptFocus::Params,
                 ScriptFocus::Name
@@ -435,9 +477,12 @@ mod tests {
             "let a = 1;\nlet b = 2;".to_string(),
             Some("leírás".to_string()),
             vec!["etl".to_string()],
+            vec!["helpers".to_string(), "lib".to_string()],
             3,
         );
         assert_eq!(state.mode, ScriptMode::Edit);
+        assert_eq!(state.dependencies.value(), "helpers, lib");
+        assert_eq!(state.dependency_list(), vec!["helpers", "lib"]);
         assert_eq!(state.focus, ScriptFocus::Editor);
         assert_eq!(state.editor.text(), "let a = 1;\nlet b = 2;");
         assert_eq!((state.name.cursor(), state.description.cursor()), (7, 6));
@@ -445,13 +490,14 @@ mod tests {
         assert!(!state.dirty);
 
         // Empty code still has one line to type into
-        state.load_script("empty".to_string(), String::new(), None, vec![], 1);
+        state.load_script("empty".to_string(), String::new(), None, vec![], vec![], 1);
         assert_eq!(state.editor.line_count(), 1);
         assert!(state.editor.is_empty());
 
         state.enter_inline();
         assert_eq!(state.mode, ScriptMode::Inline);
         assert_eq!(state.name.value(), "[inline]");
+        assert!(state.dependency_list().is_empty());
         assert_eq!(state.editor.cursor(), (1, 0));
 
         state.handle_editor_input(Input::Key(KeyCode::Char('x'), KeyModifiers::NONE));
