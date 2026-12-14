@@ -103,6 +103,9 @@ impl Messages for Hu {
             None => " Részletek ".to_string(),
         }
     }
+    fn detail_position(&self, first: usize, last: usize, total: usize) -> String {
+        format!(" {first}–{last}. sor / {total} ")
+    }
     fn select_document(&self) -> &'static str {
         "Válassz dokumentumot"
     }

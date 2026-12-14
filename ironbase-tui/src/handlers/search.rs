@@ -65,7 +65,7 @@ pub(crate) fn handle_document_search_key(app: &mut App, key: KeyCode, modifiers:
         KeyCode::Enter if !app.search.query_input.is_empty() => {
             app.execute_document_search();
             // Ha van találat, zárd be a modalt és váltsd Detail pane-re
-            if !app.search.doc_matches.is_empty() {
+            if !app.doc_matches().is_empty() {
                 app.close_modal();
                 app.active_pane = crate::app::Pane::Detail;
             }
