@@ -548,9 +548,21 @@ async fn test_script_keeps_dependencies_and_runs_saved_script_by_name() {
             "tags": ["etl"], "dependencies": ["helpers"]})
         ]
     );
-    assert_eq!(server.calls_to("script_run").len(), 2);
+    assert_eq!(
+        server.calls_to("script_run"),
+        vec![json!({"name": "report"}); 2]
+    );
 
-    // Unsaved edit: runs as typed
+    // A changed description does not change what runs
+    app.script_state_mut().unwrap().description.set_value("más");
+    app.script_state_mut().unwrap().dirty = true;
+    app.run_script_async().await;
+    assert_eq!(
+        server.calls_to("script_run"),
+        vec![json!({"name": "report"}); 3]
+    );
+
+    // Unsaved code edit: runs as typed
     type_text(&mut app, "!").await;
     app.run_script_async().await;
     assert_eq!(server.calls_to("script_exec").len(), 1);
@@ -2802,10 +2814,12 @@ async fn test_rag_create_reports_existing_indexes() {
     press(&mut app, KeyCode::Char('c')).await;
     type_text(&mut app, "kb").await;
     press(&mut app, KeyCode::Enter).await;
+    // The server offers only `length`: the untouched form sends that, not an
+    // `ollama` it would refuse
     assert_eq!(
         server.calls_to("rag_collection_create"),
         vec![json!({"collection": "kb", "embedding_field": "embedding",
-            "text_field": "content", "provider": "ollama", "language": "hungarian"})]
+            "text_field": "content", "provider": "length", "language": "hungarian"})]
     );
     assert_eq!(
         app.rag_state_mut().unwrap().message.as_deref(),
@@ -2943,7 +2957,7 @@ async fn test_acl_cleanup_removes_orphans() {
     assert_eq!(server.calls_to("acl_cleanup"), vec![json!({})]);
     assert_eq!(
         app.acl_state_mut().unwrap().success.as_deref(),
-        Some(t().acl_cleaned_up(2, "old, gone").as_str())
+        Some(t().acl_cleaned_up(2, 2, "old, gone").as_str())
     );
     assert_eq!(server.calls_to("acl_list").len(), 1);
 }
@@ -3084,8 +3098,16 @@ async fn test_listener_edit_keeps_fields_and_disabled_state() {
     assert_eq!(state.add_id.value(), "secure");
     assert_eq!(state.add_key_path.value(), "/k.pem");
     assert_eq!(state.add_description.value(), "LAN");
-    // The id is not a field of the edit form: Tab starts at the address
-    state.add_bind.set_value("0.0.0.0:9443");
+    // The id is not a field of the edit form: it opens on the address
+    assert_eq!(state.add_field, crate::modals::listener::AddField::Bind);
+    for _ in 0.."4443".len() {
+        press(&mut app, KeyCode::Backspace).await;
+    }
+    type_text(&mut app, "9443").await;
+    assert_eq!(
+        app.listener_state_mut().unwrap().add_bind.value(),
+        "0.0.0.0:9443"
+    );
     press(&mut app, KeyCode::Enter).await;
     assert_eq!(
         server.calls_to("listener_create"),
@@ -3627,6 +3649,9 @@ async fn test_rag_inputs_are_edited_at_the_cursor() {
     );
     assert_eq!(app.rag_state_mut().unwrap().error, None);
     // Space still toggles the provider, it is not typed
+    app.rag_state_mut()
+        .unwrap()
+        .set_models(vec![model_info("length"), model_info("ollama")], "length");
     press(&mut app, KeyCode::Tab).await;
     press(&mut app, KeyCode::Tab).await;
     let provider = app.rag_state_mut().unwrap().create_provider.clone();

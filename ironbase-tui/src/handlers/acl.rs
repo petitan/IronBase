@@ -79,10 +79,17 @@ pub(crate) async fn handle_acl_key_async(app: &mut App, key: KeyCode, modifiers:
                 let Some(ref db) = app.db else { return };
                 match db.call::<AclCleanup>(&NoParams {}).await {
                     Ok(response) => {
-                        open_state!(app, Acl).set_success(t().acl_cleaned_up(
+                        let message = t().acl_cleaned_up(
                             response.orphans_deleted,
+                            response.orphans_found,
                             &response.collections.join(", "),
-                        ));
+                        );
+                        // A deletion that failed leaves its ACL in place
+                        if response.orphans_deleted < response.orphans_found {
+                            open_state!(app, Acl).set_error(message);
+                        } else {
+                            open_state!(app, Acl).set_success(message);
+                        }
                         open_state!(app, Acl).mode = AclModalMode::List;
                         refresh_acls(app).await;
                     }

@@ -685,7 +685,9 @@ pub trait Messages: Sync + sealed::Sealed {
     /// Removing the ACLs of collections that no longer exist
     fn key_acl_cleanup(&self) -> &'static str;
     fn confirm_acl_cleanup(&self) -> &'static str;
-    fn acl_cleaned_up(&self, deleted: usize, collections: &str) -> String;
+    /// `found` orphans were listed, `deleted` of them removed (the server
+    /// does not say which failed)
+    fn acl_cleaned_up(&self, deleted: usize, found: usize, collections: &str) -> String;
     fn label_cert_path(&self) -> &'static str;
     fn label_key_path(&self) -> &'static str;
     fn cert_path_required(&self) -> &'static str;
@@ -1182,8 +1184,12 @@ mod tests {
             hu.edit_listener_details("web"),
             en.edit_listener_details("web")
         );
-        assert_ne!(hu.acl_cleaned_up(1, "x"), en.acl_cleaned_up(1, "x"));
-        assert_eq!(en.acl_cleaned_up(0, ""), "No orphan ACLs");
+        assert_ne!(hu.acl_cleaned_up(1, 1, "x"), en.acl_cleaned_up(1, 1, "x"));
+        assert_eq!(en.acl_cleaned_up(0, 0, ""), "No orphan ACLs");
+        assert_eq!(
+            en.acl_cleaned_up(1, 2, "a, b"),
+            "1 of 2 orphan ACL(s) deleted: a, b"
+        );
     }
 
     /// The API key, listener, vector and index texts are translated (they

@@ -41,6 +41,15 @@ pub enum ScriptFocus {
 // The browse list entries and the history versions: the server's own types
 pub use ironbase_mcp_types::responses::{ScriptInfo, ScriptVersion};
 
+/// What the server stores for the script in the editor (as loaded or last
+/// saved): the editor runs as that script while these are unchanged
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredScript {
+    pub name: String,
+    pub code: String,
+    pub dependencies: Vec<String>,
+}
+
 /// Script execution result
 #[derive(Debug, Clone)]
 pub struct ScriptResult {
@@ -67,6 +76,8 @@ pub struct ScriptState {
     /// The scripts this one depends on, comma-separated: saved with it, and
     /// `script_run` runs them first
     pub dependencies: TextInput,
+    /// The stored script the editor was loaded from or saved as
+    pub stored: Option<StoredScript>,
     pub version: u32,
 
     // Execution
@@ -102,6 +113,7 @@ impl Default for ScriptState {
             tag_input: TextInput::default(),
             tag_input_active: false,
             dependencies: TextInput::default(),
+            stored: None,
             version: 0,
             params_input: TextInput::new("{}"),
             result: None,
@@ -153,6 +165,7 @@ impl ScriptState {
         self.selected_tag = 0;
         self.stop_tag_typing();
         self.dependencies.clear();
+        self.stored = None;
         self.version = 0;
         self.params_input.set_value("{}");
         self.result = None;
@@ -180,6 +193,11 @@ impl ScriptState {
         self.selected_tag = 0;
         self.stop_tag_typing();
         self.dependencies.set_value(dependencies.join(", "));
+        self.stored = Some(StoredScript {
+            name: self.name.value().to_string(),
+            code,
+            dependencies,
+        });
         self.version = version;
         self.result = None;
         self.error = None;
@@ -205,6 +223,7 @@ impl ScriptState {
         self.selected_tag = 0;
         self.stop_tag_typing();
         self.dependencies.clear();
+        self.stored = None;
         self.version = 0;
         self.result = None;
         self.error = None;
@@ -296,11 +315,25 @@ impl ScriptState {
             .collect()
     }
 
-    /// Whether the editor holds the stored script unchanged: then it runs as
-    /// that script (`script_run`: its dependencies first, counted in its
-    /// stats); anything else runs as typed (`script_exec`)
+    /// The editor's name, code and dependencies as the stored script
+    pub fn current_script(&self) -> StoredScript {
+        StoredScript {
+            name: self.name.value().to_string(),
+            code: self.editor.text(),
+            dependencies: self.dependency_list(),
+        }
+    }
+
+    /// Whether what runs is the stored script: same name, code and
+    /// dependencies (a changed description or tag does not change the run).
+    /// Then it runs as that script (`script_run`: its dependencies first,
+    /// counted in its stats); anything else runs as typed (`script_exec`)
     pub fn runs_saved_script(&self) -> bool {
-        matches!(self.mode, ScriptMode::Edit | ScriptMode::New) && self.version > 0 && !self.dirty
+        matches!(self.mode, ScriptMode::Edit | ScriptMode::New)
+            && self
+                .stored
+                .as_ref()
+                .is_some_and(|stored| *stored == self.current_script())
     }
 
     // === Tag operations ===

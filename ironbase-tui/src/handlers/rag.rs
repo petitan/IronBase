@@ -39,7 +39,7 @@ pub(crate) async fn handle_rag_open(app: &mut App) {
     if let Some(ref db) = app.db {
         let mut errors = Vec::new();
         match db.call::<EmbedModelsList>(&NoParams {}).await {
-            Ok(models) => open_state!(app, Rag).set_models(models.models),
+            Ok(models) => open_state!(app, Rag).set_models(models.models, &models.default_provider),
             Err(e) => errors.push(t().failed(Op::LoadModels, &e)),
         }
         match load_auto_embed_status(db, &collection).await {

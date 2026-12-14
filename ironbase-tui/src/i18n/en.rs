@@ -1718,11 +1718,13 @@ impl Messages for En {
     fn confirm_acl_cleanup(&self) -> &'static str {
         "Delete the ACLs of collections that no longer exist?"
     }
-    fn acl_cleaned_up(&self, deleted: usize, collections: &str) -> String {
-        if deleted == 0 {
+    fn acl_cleaned_up(&self, deleted: usize, found: usize, collections: &str) -> String {
+        if found == 0 {
             "No orphan ACLs".to_string()
-        } else {
+        } else if deleted == found {
             format!("{deleted} orphan ACL(s) deleted: {collections}")
+        } else {
+            format!("{deleted} of {found} orphan ACL(s) deleted: {collections}")
         }
     }
     fn label_cert_path(&self) -> &'static str {

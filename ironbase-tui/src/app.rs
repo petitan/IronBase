@@ -1036,6 +1036,12 @@ impl App {
 
         match db.call::<ScriptSave>(&args).await {
             Ok(saved) => {
+                // The editor now runs as the saved script
+                open_state!(self, Script).stored = Some(crate::state::script::StoredScript {
+                    name: args.name,
+                    code: args.code,
+                    dependencies: args.dependencies.unwrap_or_default(),
+                });
                 let new_version = saved.version;
                 open_state!(self, Script).version = new_version;
                 open_state!(self, Script).dirty = false;

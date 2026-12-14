@@ -1668,11 +1668,13 @@ impl Messages for Hu {
     fn confirm_acl_cleanup(&self) -> &'static str {
         "Törlöd a már nem létező kollekciók ACL-jeit?"
     }
-    fn acl_cleaned_up(&self, deleted: usize, collections: &str) -> String {
-        if deleted == 0 {
+    fn acl_cleaned_up(&self, deleted: usize, found: usize, collections: &str) -> String {
+        if found == 0 {
             "Nincs árva ACL".to_string()
-        } else {
+        } else if deleted == found {
             format!("{deleted} árva ACL törölve: {collections}")
+        } else {
+            format!("{found} árva ACL-ből {deleted} törölve: {collections}")
         }
     }
     fn label_cert_path(&self) -> &'static str {

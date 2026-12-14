@@ -289,13 +289,35 @@ impl RagState {
 
     /// Take the provider list (hash-map order on the server): sorted by
     /// name, the selection staying on the same provider while it is listed
-    pub fn set_models(&mut self, mut models: Vec<ModelInfo>) {
+    ///
+    /// The collection form's provider becomes the server's default (or its
+    /// first provider) when the server does not offer the one it holds
+    pub fn set_models(&mut self, mut models: Vec<ModelInfo>, default_provider: &str) {
         let selected = self.selected_provider();
         models.sort_by(|a, b| a.provider.cmp(&b.provider));
         self.selected_model = selected
             .and_then(|p| models.iter().position(|m| m.provider == p))
             .unwrap_or(0);
         self.models = models;
+        let providers = self.provider_names();
+        if !providers.is_empty() && !providers.contains(&self.create_provider.as_str()) {
+            self.create_provider = if providers.contains(&default_provider) {
+                default_provider.to_string()
+            } else {
+                providers[0].to_string()
+            };
+        }
+    }
+
+    /// The server's provider names, each once, in list order
+    fn provider_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        for model in &self.models {
+            if !names.contains(&model.provider.as_str()) {
+                names.push(model.provider.as_str());
+            }
+        }
+        names
     }
 
     /// The provider selected on the Models tab (`None`: the server's default)
@@ -410,7 +432,7 @@ impl RagState {
     /// Models tab's list); before that list arrives, over the two built-in
     /// ones
     pub fn toggle_create_provider(&mut self) {
-        let mut providers: Vec<&str> = self.models.iter().map(|m| m.provider.as_str()).collect();
+        let mut providers = self.provider_names();
         if providers.is_empty() {
             providers = vec!["ollama", "openai"];
         }
@@ -452,4 +474,40 @@ fn json_object(text: &str) -> Result<Option<serde_json::Value>, String> {
 /// The sequence number of a `job_<n>` id (jobs are numbered in creation order)
 fn job_number(id: &str) -> Option<u64> {
     id.strip_prefix("job_")?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::model_info;
+
+    /// The form's provider is one the server offers: a listed one stays, an
+    /// unlisted one becomes the server's default (or its first)
+    #[test]
+    fn test_create_provider_follows_the_servers_providers() {
+        let mut state = RagState::new("kb".to_string());
+        assert_eq!(state.create_provider, "ollama");
+        state.set_models(vec![model_info("vllm"), model_info("length")], "vllm");
+        assert_eq!(state.create_provider, "vllm");
+        state.set_models(vec![model_info("length")], "gone");
+        assert_eq!(state.create_provider, "length");
+        state.set_models(vec![model_info("length"), model_info("vllm")], "vllm");
+        assert_eq!(state.create_provider, "length");
+    }
+
+    /// A provider listed with several models is one choice: Space moves on
+    #[test]
+    fn test_provider_toggle_skips_repeated_providers() {
+        let mut state = RagState::new("kb".to_string());
+        let mut second = model_info("ollama");
+        second.model = "other-model".to_string();
+        state.set_models(
+            vec![model_info("ollama"), second, model_info("vllm")],
+            "ollama",
+        );
+        state.toggle_create_provider();
+        assert_eq!(state.create_provider, "vllm");
+        state.toggle_create_provider();
+        assert_eq!(state.create_provider, "ollama");
+    }
 }
