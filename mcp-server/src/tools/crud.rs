@@ -25,6 +25,7 @@ use super::params::{
     AggregateParams, CountParams, DeleteParams, DistinctParams, FindOneParams, FindParams,
     InsertManyParams, InsertOneParams, ParseParams, UpdateManyParams, UpdateOneParams,
 };
+use ironbase_core::value_utils::{get_nested_value, set_nested_value};
 
 /// Dispatch CRUD tool calls
 pub fn dispatch(
@@ -61,12 +62,12 @@ fn apply_auto_embedding(
     manager: &EmbeddingManager,
 ) -> Result<bool> {
     // Skip if target field already exists and skip_if_exists is true
-    if config.skip_if_exists && document.get(&config.target_field).is_some() {
+    if config.skip_if_exists && get_nested_value(document, &config.target_field).is_some() {
         return Ok(false);
     }
 
     // Get source text
-    let source_text = match document.get(&config.source_field) {
+    let source_text = match get_nested_value(document, &config.source_field) {
         Some(Value::String(text)) => text.clone(),
         Some(other) => other.to_string(), // Convert non-strings to JSON string
         None => return Ok(false),         // No source field, skip
@@ -99,17 +100,70 @@ fn apply_auto_embedding(
         }
     }
 
-    // Set the embedding in the document, with the hash of its source (D4);
-    // during a re-embed also in its shadow field (D3)
-    if let Some(obj) = document.as_object_mut() {
-        let hash = source_hash(&source_text);
-        for field in write_fields(config) {
-            obj.insert(source_hash_field(&field), json!(hash));
-            obj.insert(field, json!(embedding));
+    Ok(store_embedding_in(
+        document,
+        config,
+        &source_text,
+        &embedding,
+    ))
+}
+
+/// Write `embedding` into `document` with the hash of `source_text` (D4),
+/// during a re-embed also into its shadow field (D3). A dotted field name is
+/// a path, as in the `$set` the update path writes with (#296: the insert
+/// paths wrote a literal `"a.b"` key, which queries, the vector index and
+/// later updates do not see). Returns whether the vector was written: a path
+/// through a non-object value cannot hold it.
+fn store_embedding_in(
+    document: &mut Value,
+    config: &ironbase_core::storage::AutoEmbeddingConfig,
+    source_text: &str,
+    embedding: &[f32],
+) -> bool {
+    if !path_runs_through_objects(document, &config.target_field) {
+        return false;
+    }
+    let hash = source_hash(source_text);
+    let mut stored = true;
+    for field in write_fields(config) {
+        set_nested_value(document, &source_hash_field(&field), json!(hash));
+        set_nested_value(document, &field, json!(embedding));
+        stored &= get_nested_value(document, &field).is_some();
+    }
+    stored
+}
+
+/// Whether every existing value above `path` in `document` is an object, so
+/// writing at `path` adds fields and nothing else. Through an array a
+/// numeric part is an index, which `set_nested_value` extends the array to
+/// (a huge index allocates without bound) and a non-numeric part (the source
+/// hash `<n>_source_hash`) is dropped; a scalar cannot hold a field at all.
+fn path_runs_through_objects(document: &Value, path: &str) -> bool {
+    let mut current = document;
+    for part in path.split('.') {
+        match current {
+            Value::Object(map) => match map.get(part) {
+                Some(next) => current = next,
+                None => return true,
+            },
+            _ => return false,
         }
     }
+    true
+}
 
-    Ok(true)
+/// The `$set` that writes the vectors and source hashes `document` holds
+/// (after `store_embedding_in`) into the stored document
+fn embedding_set(document: &Value, config: &ironbase_core::storage::AutoEmbeddingConfig) -> Value {
+    let mut set = serde_json::Map::new();
+    for field in write_fields(config) {
+        for path in [source_hash_field(&field), field] {
+            if let Some(value) = get_nested_value(document, &path) {
+                set.insert(path, value.clone());
+            }
+        }
+    }
+    json!({ "$set": set })
 }
 
 /// Whether `update` writes `field`, or a path above or below it. A
@@ -193,7 +247,7 @@ fn refresh_auto_embeddings(
             let Some(doc) = adapter.find_one(collection, json!({"_id": id}))? else {
                 continue; // deleted since
             };
-            let text = match doc.get(&config.source_field) {
+            let text = match get_nested_value(&doc, &config.source_field) {
                 Some(Value::String(text)) => text.clone(),
                 Some(Value::Null) | None => String::new(),
                 Some(other) => other.to_string(),
@@ -205,8 +259,8 @@ fn refresh_auto_embeddings(
                     json!({"$unset": vector_and_hash(None, None)}),
                 )?;
             } else if fields.iter().any(|field| {
-                doc.get(field).is_none()
-                    || doc.get(source_hash_field(field)).and_then(|h| h.as_str())
+                get_nested_value(&doc, field).is_none()
+                    || get_nested_value(&doc, &source_hash_field(field)).and_then(|h| h.as_str())
                         != Some(&source_hash(&text))
             }) {
                 texts.push((id.clone(), text));
@@ -336,11 +390,13 @@ fn handle_insert_many(
                         .enumerate()
                         .filter_map(|(i, doc)| {
                             // Skip if target exists and skip_if_exists is true
-                            if config.skip_if_exists && doc.get(&config.target_field).is_some() {
+                            if config.skip_if_exists
+                                && get_nested_value(doc, &config.target_field).is_some()
+                            {
                                 return None;
                             }
                             // Get source text
-                            match doc.get(&config.source_field) {
+                            match get_nested_value(doc, &config.source_field) {
                                 Some(Value::String(text)) if !text.is_empty() => {
                                     Some((i, text.clone()))
                                 }
@@ -370,12 +426,7 @@ fn handle_insert_many(
                         for ((idx, text), embedding) in
                             texts_with_indices.iter().zip(embeddings.iter())
                         {
-                            if let Some(obj) = documents[*idx].as_object_mut() {
-                                let hash = source_hash(text);
-                                for field in write_fields(&config) {
-                                    obj.insert(source_hash_field(&field), json!(hash));
-                                    obj.insert(field, json!(embedding));
-                                }
+                            if store_embedding_in(&mut documents[*idx], &config, text, embedding) {
                                 embeddings_applied += 1;
                             }
                         }
@@ -490,23 +541,47 @@ fn handle_update_one(
     let result = adapter.update_one_with_options(&p.collection, filter, p.update, p.upsert)?;
 
     let mut embedding_applied = false;
+    let mut upsert_embed_error = None;
 
-    if let Some(ref upserted_id) = result.upserted_id {
+    if let Some(ref upserted_id) = result.upserted_doc_id {
         // FIX: Apply auto-embedding to newly upserted document
         // When upsert creates a new document, it bypasses the insert_one handler
         // which normally applies auto-embedding. We need to do it here.
         if let Some(manager) = embedding_manager.as_ref() {
             if let Ok(Some(config)) = adapter.get_auto_embedding_config(&p.collection) {
                 if config.enabled {
-                    // Fetch the newly inserted document
+                    // Fetch the newly inserted document by its typed `_id`
+                    // (the text `upserted_id` also matches a string `_id`
+                    // of the same text, and the vector went to that one)
                     let query = json!({"_id": upserted_id});
                     if let Ok(Some(mut doc)) = adapter.find_one(&p.collection, query.clone()) {
-                        // Apply auto-embedding
-                        if apply_auto_embedding(&mut doc, &config, manager).unwrap_or(false) {
-                            // Update the document with the embedding
-                            let update = json!({"$set": {&config.target_field: doc.get(&config.target_field)}});
-                            let _ = adapter.update_one(&p.collection, query, update);
-                            embedding_applied = true;
+                        // Embed, then write the embedding with its source hash
+                        // and shadow (the target alone lost them). The
+                        // document is stored, so a failure is reported, not
+                        // returned as the tool's error
+                        let stored =
+                            apply_auto_embedding(&mut doc, &config, manager).and_then(|embedded| {
+                                match embedded {
+                                    true => adapter
+                                        .update_one(
+                                            &p.collection,
+                                            query,
+                                            embedding_set(&doc, &config),
+                                        )
+                                        .map(|r| r.matched_count > 0),
+                                    false => Ok(false),
+                                }
+                            });
+                        match stored {
+                            Ok(applied) => embedding_applied = applied,
+                            Err(e) => {
+                                tracing::warn!(
+                                    "Auto-embedding of the upserted document failed in '{}': {}",
+                                    p.collection,
+                                    e
+                                );
+                                upsert_embed_error = Some(e.to_string());
+                            }
                         }
                     }
                 }
@@ -531,7 +606,7 @@ fn handle_update_one(
         upserted_id: result.upserted_id,
         auto_embedded: embedding_applied.then_some(true),
         auto_embedded_count: refresh.auto_embedded_count,
-        auto_embed_error: refresh.auto_embed_error,
+        auto_embed_error: refresh.auto_embed_error.or(upsert_embed_error),
     })?)
 }
 
@@ -825,6 +900,212 @@ mod tests {
         assert_eq!(hash_of(&a, 11), Some(json!(source_hash("xyz"))));
         assert_ne!(source_hash("abcde"), source_hash("abcdf"));
         assert_eq!(source_hash("abcde").len(), 16);
+    }
+
+    /// #296: a collection whose auto-embed source and target are dotted paths
+    fn nested_setup() -> (Arc<IronBaseAdapter>, Option<Arc<EmbeddingManager>>, TempDir) {
+        let (a, m, _calls, t) = setup();
+        a.set_auto_embedding_config(
+            "nested",
+            Some(ironbase_core::storage::AutoEmbeddingConfig {
+                enabled: true,
+                source_field: "body.text".to_string(),
+                target_field: "meta.emb".to_string(),
+                provider: "counting".to_string(),
+                dimension: Some(2),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        a.create_vector_index("nested", "meta.emb", 2, "cosine", 1_000, 16, 200, 50)
+            .unwrap();
+        (a, m, t)
+    }
+
+    fn nested_doc(adapter: &IronBaseAdapter, id: i64) -> Value {
+        adapter
+            .find_one("nested", json!({"_id": id}))
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The vector of a dotted target is stored at its path, next to its
+    /// source hash, with no literal `"meta.emb"` key
+    fn assert_nested_vector(doc: &Value, vector: Value, text: &str) {
+        assert_eq!(doc["meta"]["emb"], vector, "{doc}");
+        assert_eq!(
+            doc["meta"]["emb_source_hash"],
+            json!(source_hash(text)),
+            "{doc}"
+        );
+        let literal: Vec<_> = doc
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| k.contains('.'))
+            .collect();
+        assert!(
+            literal.is_empty(),
+            "literal dotted keys {literal:?} in {doc}"
+        );
+    }
+
+    /// #296: inserts wrote a dotted target as a literal top-level key and read
+    /// a dotted source the same way, so the vector index and later updates did
+    /// not see the vector
+    #[test]
+    fn inserts_write_a_dotted_target_at_its_path() {
+        let (a, m, _t) = nested_setup();
+        let out = handle_insert_one(
+            json!({"collection":"nested","document":{"_id": 1, "body": {"text": "abc"}}}),
+            &a,
+            &m,
+        )
+        .unwrap();
+        assert_eq!(out["auto_embedded"], json!(true));
+        let out = handle_insert_many(
+            json!({"collection":"nested","documents":[{"_id": 2, "body": {"text": "abcd"}}]}),
+            &a,
+            &m,
+        )
+        .unwrap();
+        assert_eq!(out["auto_embedded_count"], json!(1));
+        assert_nested_vector(&nested_doc(&a, 1), json!([3.0, 1.0]), "abc");
+        assert_nested_vector(&nested_doc(&a, 2), json!([4.0, 1.0]), "abcd");
+
+        let hits = a
+            .vector_search("nested", "meta.emb", &[3.0, 1.0], 10)
+            .unwrap();
+        let mut ids: Vec<_> = hits.iter().map(|(doc, _)| doc["_id"].clone()).collect();
+        ids.sort_by_key(|id| id.as_i64());
+        assert_eq!(ids, vec![json!(1), json!(2)], "the vector index sees both");
+    }
+
+    /// #296: an update after an insert leaves one vector, at the path
+    #[test]
+    fn an_update_replaces_the_inserted_dotted_vector() {
+        let (a, m, _t) = nested_setup();
+        handle_insert_one(
+            json!({"collection":"nested","document":{"_id": 1, "body": {"text": "abc"}}}),
+            &a,
+            &m,
+        )
+        .unwrap();
+        handle_update_one(
+            json!({"collection":"nested","filter":{"_id":1},
+                   "update":{"$set":{"body.text":"abcdefg"}}}),
+            &a,
+            &m,
+        )
+        .unwrap();
+        assert_nested_vector(&nested_doc(&a, 1), json!([7.0, 1.0]), "abcdefg");
+    }
+
+    /// An upserted document gets the source hash and the shadow vector with
+    /// its embedding (the upsert wrote the target alone), at a dotted path too
+    #[test]
+    fn an_upsert_stores_the_hash_and_shadow_with_the_vector() {
+        let (a, m, _t) = nested_setup();
+        let mut config = a.get_auto_embedding_config("nested").unwrap().unwrap();
+        config.reembed_field = Some("meta.emb__next".to_string());
+        a.set_auto_embedding_config("nested", Some(config)).unwrap();
+        let out = handle_update_one(
+            json!({"collection":"nested","filter":{"_id": 5},
+                   "update":{"$set":{"body.text":"abcde"}},"upsert": true}),
+            &a,
+            &m,
+        )
+        .unwrap();
+        assert_eq!(out["auto_embedded"], json!(true), "{out}");
+        let doc = nested_doc(&a, 5);
+        assert_nested_vector(&doc, json!([5.0, 1.0]), "abcde");
+        assert_eq!(doc["meta"]["emb__next"], json!([5.0, 1.0]), "{doc}");
+        assert_eq!(
+            doc["meta"]["emb__next_source_hash"],
+            json!(source_hash("abcde")),
+            "{doc}"
+        );
+    }
+
+    /// An upsert embeds the document it inserted, not a string `_id` with the
+    /// same text: it looked the new document up by the text `upserted_id`
+    #[test]
+    fn an_upsert_embeds_its_own_document_beside_a_same_text_string_id() {
+        let (a, m, _t) = nested_setup();
+        a.insert_one("nested", json!({"_id": "6", "body": {"text": "zz"}}))
+            .unwrap();
+        let out = handle_update_one(
+            json!({"collection":"nested","filter":{"_id": 6},
+                   "update":{"$set":{"body.text":"abcde"}},"upsert": true}),
+            &a,
+            &m,
+        )
+        .unwrap();
+        assert_eq!(out["auto_embedded"], json!(true), "{out}");
+        assert_nested_vector(&nested_doc(&a, 6), json!([5.0, 1.0]), "abcde");
+        let other = a.find_one("nested", json!({"_id": "6"})).unwrap().unwrap();
+        assert!(
+            other.get("meta").is_none(),
+            "the string _id is untouched: {other}"
+        );
+    }
+
+    /// A target path through an array is not written: a numeric part is an
+    /// index the array was extended to (a huge one allocated without bound)
+    /// and the source hash next to it was dropped
+    #[test]
+    fn a_target_path_through_an_array_is_not_written() {
+        let (a, m, _t) = nested_setup();
+        let mut config = a.get_auto_embedding_config("nested").unwrap().unwrap();
+        config.target_field = "list.3.emb".to_string();
+        a.set_auto_embedding_config("nested", Some(config)).unwrap();
+        let out = handle_insert_one(
+            json!({"collection":"nested","document":{"_id": 1, "list": [0], "body": {"text": "abc"}}}),
+            &a,
+            &m,
+        )
+        .unwrap();
+        assert_eq!(out.get("auto_embedded"), None, "{out}");
+        assert_eq!(nested_doc(&a, 1)["list"], json!([0]));
+    }
+
+    /// An upsert whose embedding fails reports the error next to the stored
+    /// document (it was dropped)
+    #[test]
+    fn an_upsert_reports_its_embedding_error() {
+        let (a, m, _t) = nested_setup();
+        let mut config = a.get_auto_embedding_config("nested").unwrap().unwrap();
+        config.dimension = Some(3);
+        a.set_auto_embedding_config("nested", Some(config)).unwrap();
+        let out = handle_update_one(
+            json!({"collection":"nested","filter":{"_id": 5},
+                   "update":{"$set":{"body.text":"abcde"}},"upsert": true}),
+            &a,
+            &m,
+        )
+        .unwrap();
+        assert_eq!(out["upserted_id"], json!("5"), "{out}");
+        assert!(
+            out["auto_embed_error"]
+                .as_str()
+                .is_some_and(|e| e.contains("dimension mismatch")),
+            "{out}"
+        );
+    }
+
+    /// A dotted target under a non-object value cannot hold the vector: the
+    /// insert is not reported as embedded
+    #[test]
+    fn a_dotted_target_under_a_scalar_is_not_reported_as_embedded() {
+        let (a, m, _t) = nested_setup();
+        let out = handle_insert_one(
+            json!({"collection":"nested","document":{"_id": 1, "meta": 7, "body": {"text": "abc"}}}),
+            &a,
+            &m,
+        )
+        .unwrap();
+        assert_eq!(out.get("auto_embedded"), None, "{out}");
+        assert_eq!(nested_doc(&a, 1)["meta"], json!(7));
     }
 
     /// D3: during a re-embed a new vector goes to the target and the shadow
