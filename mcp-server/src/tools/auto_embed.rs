@@ -1243,7 +1243,7 @@ fn settle_failed_documents(
             }
         }
         let fields = write_fields(config);
-        if fields.iter().all(|f| doc.get(f).is_none()) {
+        if fields.iter().all(|f| get_nested_value(&doc, f).is_none()) {
             continue;
         }
         let mut unset = serde_json::Map::new();
@@ -1723,6 +1723,35 @@ mod tests {
                 doc
             );
         }
+    }
+
+    /// #296: the forced re-embed removes the old vector of a document it
+    /// cannot embed at a dotted target too (it looked for a literal key,
+    /// found none and left the old-space vector in place)
+    #[test]
+    fn forced_reembed_removes_dotted_vectors_it_cannot_replace() {
+        let (adapter, manager, _t) = setup(&[]);
+        for (id, text) in [(0, "abc"), (1, "bad"), (2, "f")] {
+            adapter
+                .insert_one(
+                    "kb",
+                    json!({"_id": id, "body": {"text": text}, "meta": {"emb": [0.0, 0.0]}}),
+                )
+                .unwrap();
+        }
+        let mut config = stored_config(&adapter);
+        config.source_field = "body.text".to_string();
+        config.target_field = "meta.emb".to_string();
+        adapter
+            .set_auto_embedding_config("kb", Some(config))
+            .unwrap();
+        let result = run_forced(&adapter, &manager, 10, false).unwrap();
+
+        assert_eq!(result["stale_vectors_removed"], json!(1), "{result}");
+        let bad = adapter.find_one("kb", json!({"_id": 1})).unwrap().unwrap();
+        assert!(bad["meta"].get("emb").is_none(), "{bad}");
+        let good = adapter.find_one("kb", json!({"_id": 0})).unwrap().unwrap();
+        assert_eq!(good["meta"]["emb"], json!([3.0, 2.0]), "{good}");
     }
 
     /// A document the new model cannot embed loses its old-model vector instead

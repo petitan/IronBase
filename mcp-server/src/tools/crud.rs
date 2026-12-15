@@ -520,26 +520,24 @@ fn handle_update_one(
 
     let mut embedding_applied = false;
 
-    if let Some(ref upserted_id) = result.upserted_id {
+    if let Some(ref upserted_id) = result.upserted_doc_id {
         // FIX: Apply auto-embedding to newly upserted document
         // When upsert creates a new document, it bypasses the insert_one handler
         // which normally applies auto-embedding. We need to do it here.
         if let Some(manager) = embedding_manager.as_ref() {
             if let Ok(Some(config)) = adapter.get_auto_embedding_config(&p.collection) {
                 if config.enabled {
-                    // Fetch the newly inserted document
+                    // Fetch the newly inserted document by its typed `_id`
+                    // (the text `upserted_id` also matches a string `_id`
+                    // of the same text, and the vector went to that one)
                     let query = json!({"_id": upserted_id});
-                    if let Ok(Some(mut doc)) = adapter.find_one(&p.collection, query) {
+                    if let Ok(Some(mut doc)) = adapter.find_one(&p.collection, query.clone()) {
                         // Apply auto-embedding
                         if apply_auto_embedding(&mut doc, &config, manager).unwrap_or(false) {
                             // Write the embedding with its source hash and
-                            // shadow (the target alone lost them), addressed
-                            // by the stored `_id`: `upserted_id` is a string
-                            // even for a numeric `_id`, which the update
-                            // did not match, so the vector was never stored
-                            let stored_id = json!({"_id": doc.get("_id").cloned()});
+                            // shadow (the target alone lost them)
                             embedding_applied = adapter
-                                .update_one(&p.collection, stored_id, embedding_set(&doc, &config))
+                                .update_one(&p.collection, query, embedding_set(&doc, &config))
                                 .is_ok_and(|r| r.matched_count > 0);
                         }
                     }
@@ -983,6 +981,29 @@ mod tests {
             doc["meta"]["emb__next_source_hash"],
             json!(source_hash("abcde")),
             "{doc}"
+        );
+    }
+
+    /// An upsert embeds the document it inserted, not a string `_id` with the
+    /// same text: it looked the new document up by the text `upserted_id`
+    #[test]
+    fn an_upsert_embeds_its_own_document_beside_a_same_text_string_id() {
+        let (a, m, _t) = nested_setup();
+        a.insert_one("nested", json!({"_id": "6", "body": {"text": "zz"}}))
+            .unwrap();
+        let out = handle_update_one(
+            json!({"collection":"nested","filter":{"_id": 6},
+                   "update":{"$set":{"body.text":"abcde"}},"upsert": true}),
+            &a,
+            &m,
+        )
+        .unwrap();
+        assert_eq!(out["auto_embedded"], json!(true), "{out}");
+        assert_nested_vector(&nested_doc(&a, 6), json!([5.0, 1.0]), "abcde");
+        let other = a.find_one("nested", json!({"_id": "6"})).unwrap().unwrap();
+        assert!(
+            other.get("meta").is_none(),
+            "the string _id is untouched: {other}"
         );
     }
 

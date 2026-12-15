@@ -152,6 +152,9 @@ pub struct UpdateResult {
     pub modified_count: u64,
     /// ID of the upserted document (if upsert occurred)
     pub upserted_id: Option<String>,
+    /// The same `_id` with its type (`5` and `"5"` are two documents);
+    /// `upserted_id` is the text form the response carries
+    pub upserted_doc_id: Option<Value>,
 }
 
 /// Full-text search options
@@ -1198,6 +1201,7 @@ impl IronBaseAdapter {
             matched_count: matched,
             modified_count: modified,
             upserted_id: None,
+            upserted_doc_id: None,
         })
     }
 
@@ -1233,7 +1237,11 @@ impl IronBaseAdapter {
         Ok(UpdateResult {
             matched_count: result.matched_count,
             modified_count: result.modified_count,
-            upserted_id: result.upserted_id.map(|id| Self::doc_id_to_string(&id)),
+            upserted_id: result.upserted_id.as_ref().map(Self::doc_id_to_string),
+            upserted_doc_id: result
+                .upserted_id
+                .as_ref()
+                .and_then(|id| serde_json::to_value(id).ok()),
         })
     }
 
@@ -1250,6 +1258,7 @@ impl IronBaseAdapter {
             matched_count: matched,
             modified_count: modified,
             upserted_id: None,
+            upserted_doc_id: None,
         })
     }
 
@@ -1963,6 +1972,7 @@ impl IronBaseAdapter {
             matched_count: matched,
             modified_count: modified,
             upserted_id: None,
+            upserted_doc_id: None,
         })
     }
 
