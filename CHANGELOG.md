@@ -18,17 +18,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Root cause:** the insert paths (`apply_auto_embedding`, `handle_insert_many`) used `Value::get` / `Map::insert` with the whole field name. The update path wrote with `$set`, which reads a dot as a path.
 - **Fix:** every auto-embed read and write goes through `value_utils::get_nested_value` / `set_nested_value`. A dot is a path, as in MongoDB and in `$set`.
   - Affected: insert, insert_many, upsert, the update re-embed (`refresh_auto_embeddings`), the backfill / re-embed job, and its cleanup of documents the new model cannot embed (`settle_failed_documents`). That cleanup looked for a literal key, found none, and kept the old-space vector.
-  - A target path that runs through a non-object value cannot hold the vector. That insert is no longer reported as `auto_embedded`.
+  - A target path that runs through a non-object value cannot hold the vector, so the insert is not written and not reported as `auto_embedded`.
+    - Through an array, a numeric part is an index. `set_nested_value` extends the array to it, so a huge index allocates without bound, and it drops the source hash next to it.
+    - A scalar cannot hold a field.
+  - `auto_embed_enable` rejects a `source_field` / `target_field` pair where one is a path above the other (`meta` and `meta.text`): writing the vector would replace the object that holds the source.
 - **Also fixed — upsert:** the upsert path wrote only the target field, without the source hash (D4) or the re-embed shadow vector (D3).
   - It also addressed the new document by `upserted_id`, which is a string even for a numeric `_id`. The update matched nothing, so for such an `_id` the vector was never stored, yet the response said `auto_embedded: true`.
   - Reading the new document by that string also found a string `_id` of the same text (`"6"` next to a new `6`). The vector, computed from the other document's text, went there.
-  - It now reads and writes the new document by its typed `_id` (the adapter's new internal `UpdateResult::upserted_doc_id`; the `upserted_id` response field is unchanged). It writes the vector, its hash and the shadow pair, and reports `auto_embedded` only when that write matched.
+  - It now reads and writes the new document by its typed `_id` (the adapter's new internal `UpdateResult::upserted_doc_id`; the `upserted_id` response field is unchanged). It writes the vector, its hash and the shadow pair, and reports `auto_embedded` only when that write matched. An embedding or write failure is reported in `auto_embed_error` (it was dropped), like the update re-embed reports its own.
 - **Existing data:** documents an older version inserted under a dotted target have no vector at the path.
   - Calling `auto_embed_enable` again with the same settings backfills them: it counts the documents whose path is missing and embeds them.
   - The old literal `"meta.emb"` keys stay in those documents. They are inert, since no query, index or update reads them.
   - Removing them would mean replacing the documents, which the update operators cannot do. They are left in place.
 - **Unchanged:** field names without a dot behave as before.
-- **Tests:** seven regression tests, all failing without the fix (checked by reverting the fix):
+- **Tests:** nine regression tests and two validation cases, all failing without the fix (checked by reverting the fix):
   - `inserts_write_a_dotted_target_at_its_path`: insert and insert_many; the vector index finds both documents
   - `an_update_replaces_the_inserted_dotted_vector`
   - `an_upsert_stores_the_hash_and_shadow_with_the_vector`
@@ -36,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `backfill_uses_dotted_source_and_target_paths`
   - `forced_reembed_removes_dotted_vectors_it_cannot_replace`
   - `an_upsert_embeds_its_own_document_beside_a_same_text_string_id`
+  - `a_target_path_through_an_array_is_not_written`
+  - `an_upsert_reports_its_embedding_error`
+  - `auto_embed_enable_validate_messages`: a source and target that contain one another
 
 ### Fixed — Tuti TUI: the detail pane scrolls within the document, shows where it is, and jumps to the match (tuti-tui 0.3.513, mcp-server 1.0.701 — version only, for the release tag)
 

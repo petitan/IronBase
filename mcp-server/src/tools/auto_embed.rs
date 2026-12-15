@@ -64,6 +64,16 @@ impl ValidateParams for AutoEmbedEnableParams {
                 "source_field and target_field cannot be the same",
             ));
         }
+        // A path above the other one: writing the vector at the target would
+        // replace the object that holds the source (or write inside the vector)
+        let nested = |outer: &str, inner: &str| inner.starts_with(&format!("{outer}."));
+        if nested(&self.target_field, &self.source_field)
+            || nested(&self.source_field, &self.target_field)
+        {
+            return Err(McpError::invalid_params(
+                "source_field and target_field cannot contain one another",
+            ));
+        }
 
         // Provider validation: if explicitly set, must be non-empty.
         // Missing/None is resolved to manager default at the handler site.

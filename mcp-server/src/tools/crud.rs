@@ -120,6 +120,9 @@ fn store_embedding_in(
     source_text: &str,
     embedding: &[f32],
 ) -> bool {
+    if !path_runs_through_objects(document, &config.target_field) {
+        return false;
+    }
     let hash = source_hash(source_text);
     let mut stored = true;
     for field in write_fields(config) {
@@ -128,6 +131,25 @@ fn store_embedding_in(
         stored &= get_nested_value(document, &field).is_some();
     }
     stored
+}
+
+/// Whether every existing value above `path` in `document` is an object, so
+/// writing at `path` adds fields and nothing else. Through an array a
+/// numeric part is an index, which `set_nested_value` extends the array to
+/// (a huge index allocates without bound) and a non-numeric part (the source
+/// hash `<n>_source_hash`) is dropped; a scalar cannot hold a field at all.
+fn path_runs_through_objects(document: &Value, path: &str) -> bool {
+    let mut current = document;
+    for part in path.split('.') {
+        match current {
+            Value::Object(map) => match map.get(part) {
+                Some(next) => current = next,
+                None => return true,
+            },
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// The `$set` that writes the vectors and source hashes `document` holds
@@ -519,6 +541,7 @@ fn handle_update_one(
     let result = adapter.update_one_with_options(&p.collection, filter, p.update, p.upsert)?;
 
     let mut embedding_applied = false;
+    let mut upsert_embed_error = None;
 
     if let Some(ref upserted_id) = result.upserted_doc_id {
         // FIX: Apply auto-embedding to newly upserted document
@@ -532,13 +555,33 @@ fn handle_update_one(
                     // of the same text, and the vector went to that one)
                     let query = json!({"_id": upserted_id});
                     if let Ok(Some(mut doc)) = adapter.find_one(&p.collection, query.clone()) {
-                        // Apply auto-embedding
-                        if apply_auto_embedding(&mut doc, &config, manager).unwrap_or(false) {
-                            // Write the embedding with its source hash and
-                            // shadow (the target alone lost them)
-                            embedding_applied = adapter
-                                .update_one(&p.collection, query, embedding_set(&doc, &config))
-                                .is_ok_and(|r| r.matched_count > 0);
+                        // Embed, then write the embedding with its source hash
+                        // and shadow (the target alone lost them). The
+                        // document is stored, so a failure is reported, not
+                        // returned as the tool's error
+                        let stored =
+                            apply_auto_embedding(&mut doc, &config, manager).and_then(|embedded| {
+                                match embedded {
+                                    true => adapter
+                                        .update_one(
+                                            &p.collection,
+                                            query,
+                                            embedding_set(&doc, &config),
+                                        )
+                                        .map(|r| r.matched_count > 0),
+                                    false => Ok(false),
+                                }
+                            });
+                        match stored {
+                            Ok(applied) => embedding_applied = applied,
+                            Err(e) => {
+                                tracing::warn!(
+                                    "Auto-embedding of the upserted document failed in '{}': {}",
+                                    p.collection,
+                                    e
+                                );
+                                upsert_embed_error = Some(e.to_string());
+                            }
                         }
                     }
                 }
@@ -563,7 +606,7 @@ fn handle_update_one(
         upserted_id: result.upserted_id,
         auto_embedded: embedding_applied.then_some(true),
         auto_embedded_count: refresh.auto_embedded_count,
-        auto_embed_error: refresh.auto_embed_error,
+        auto_embed_error: refresh.auto_embed_error.or(upsert_embed_error),
     })?)
 }
 
@@ -1004,6 +1047,49 @@ mod tests {
         assert!(
             other.get("meta").is_none(),
             "the string _id is untouched: {other}"
+        );
+    }
+
+    /// A target path through an array is not written: a numeric part is an
+    /// index the array was extended to (a huge one allocated without bound)
+    /// and the source hash next to it was dropped
+    #[test]
+    fn a_target_path_through_an_array_is_not_written() {
+        let (a, m, _t) = nested_setup();
+        let mut config = a.get_auto_embedding_config("nested").unwrap().unwrap();
+        config.target_field = "list.3.emb".to_string();
+        a.set_auto_embedding_config("nested", Some(config)).unwrap();
+        let out = handle_insert_one(
+            json!({"collection":"nested","document":{"_id": 1, "list": [0], "body": {"text": "abc"}}}),
+            &a,
+            &m,
+        )
+        .unwrap();
+        assert_eq!(out.get("auto_embedded"), None, "{out}");
+        assert_eq!(nested_doc(&a, 1)["list"], json!([0]));
+    }
+
+    /// An upsert whose embedding fails reports the error next to the stored
+    /// document (it was dropped)
+    #[test]
+    fn an_upsert_reports_its_embedding_error() {
+        let (a, m, _t) = nested_setup();
+        let mut config = a.get_auto_embedding_config("nested").unwrap().unwrap();
+        config.dimension = Some(3);
+        a.set_auto_embedding_config("nested", Some(config)).unwrap();
+        let out = handle_update_one(
+            json!({"collection":"nested","filter":{"_id": 5},
+                   "update":{"$set":{"body.text":"abcde"}},"upsert": true}),
+            &a,
+            &m,
+        )
+        .unwrap();
+        assert_eq!(out["upserted_id"], json!("5"), "{out}");
+        assert!(
+            out["auto_embed_error"]
+                .as_str()
+                .is_some_and(|e| e.contains("dimension mismatch")),
+            "{out}"
         );
     }
 
