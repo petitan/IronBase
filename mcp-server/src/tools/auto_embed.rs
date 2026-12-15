@@ -7,6 +7,7 @@ use crate::embedding::{EmbeddingManager, EmbeddingProvider};
 use crate::error::{McpError, Result};
 use crate::jobs::{JobManager, JobType};
 use ironbase_core::storage::{AutoEmbeddingConfig, ChunkingConfig};
+use ironbase_core::value_utils::get_nested_value;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -61,6 +62,16 @@ impl ValidateParams for AutoEmbedEnableParams {
         if self.source_field == self.target_field {
             return Err(McpError::invalid_params(
                 "source_field and target_field cannot be the same",
+            ));
+        }
+        // A path above the other one: writing the vector at the target would
+        // replace the object that holds the source (or write inside the vector)
+        let nested = |outer: &str, inner: &str| inner.starts_with(&format!("{outer}."));
+        if nested(&self.target_field, &self.source_field)
+            || nested(&self.source_field, &self.target_field)
+        {
+            return Err(McpError::invalid_params(
+                "source_field and target_field cannot contain one another",
             ));
         }
 
@@ -932,17 +943,16 @@ fn run_backfill_job(
         // Extract texts from source field
         let texts: Vec<&str> = documents
             .iter()
-            .filter_map(|doc| doc.get(&config.source_field).and_then(|v| v.as_str()))
+            .filter_map(|doc| get_nested_value(doc, &config.source_field).and_then(|v| v.as_str()))
             .collect();
 
         if force {
             // A vector without source text cannot be re-embedded either
             for doc in &documents {
-                let has_source = doc
-                    .get(&config.source_field)
+                let has_source = get_nested_value(doc, &config.source_field)
                     .and_then(|v| v.as_str())
                     .is_some();
-                if !has_source && doc.get(&config.target_field).is_some() {
+                if !has_source && get_nested_value(doc, &config.target_field).is_some() {
                     if let Some(id) = doc.get("_id") {
                         failed_ids.push(id.clone());
                     }
@@ -955,7 +965,7 @@ fn run_backfill_job(
             let docs_with_source: Vec<_> = documents
                 .iter()
                 .filter(|doc| {
-                    doc.get(&config.source_field)
+                    get_nested_value(doc, &config.source_field)
                         .and_then(|v| v.as_str())
                         .is_some()
                 })
@@ -1227,7 +1237,7 @@ fn settle_failed_documents(
                 return None;
             }
         };
-        if let Some(text) = doc.get(&config.source_field).and_then(|v| v.as_str()) {
+        if let Some(text) = get_nested_value(&doc, &config.source_field).and_then(|v| v.as_str()) {
             if let Ok(embedding) = provider.embed(text) {
                 if !store_embedding(
                     adapter,
@@ -1243,7 +1253,7 @@ fn settle_failed_documents(
             }
         }
         let fields = write_fields(config);
-        if fields.iter().all(|f| doc.get(f).is_none()) {
+        if fields.iter().all(|f| get_nested_value(&doc, f).is_none()) {
             continue;
         }
         let mut unset = serde_json::Map::new();
@@ -1652,6 +1662,45 @@ mod tests {
         }
     }
 
+    /// #296: the backfill reads a dotted source and writes a dotted target at
+    /// their paths (it read the source as a literal key and embedded nothing)
+    #[test]
+    fn backfill_uses_dotted_source_and_target_paths() {
+        let (adapter, manager, _t) = setup(&[]);
+        for (id, text) in [(1, "abc"), (2, "de")] {
+            adapter
+                .insert_one("kb", json!({"_id": id, "body": {"text": text}}))
+                .unwrap();
+        }
+        let mut config = stored_config(&adapter);
+        config.source_field = "body.text".to_string();
+        config.target_field = "meta.emb".to_string();
+        adapter
+            .set_auto_embedding_config("kb", Some(config.clone()))
+            .unwrap();
+        let job_manager = JobManager::new();
+        let (job_id, _) = job_manager.create_job(JobType::EmbedBackfill {
+            collection: "kb".to_string(),
+            provider: "mock".to_string(),
+        });
+        run_backfill_job(
+            &job_id,
+            &job_manager,
+            &adapter,
+            &manager,
+            &config,
+            "kb",
+            10,
+            false,
+            &AtomicBool::new(false),
+        );
+        for (id, len) in [(1, 3.0), (2, 2.0)] {
+            let doc = adapter.find_one("kb", json!({"_id": id})).unwrap().unwrap();
+            assert_eq!(doc["meta"]["emb"], json!([len, 2.0]), "{doc}");
+            assert!(doc.get("meta.emb").is_none(), "{doc}");
+        }
+    }
+
     /// Hybrid review F4: the startup check must not record the new model before
     /// the vectors are re-embedded — here the job cannot even start
     #[test]
@@ -1684,6 +1733,35 @@ mod tests {
                 doc
             );
         }
+    }
+
+    /// #296: the forced re-embed removes the old vector of a document it
+    /// cannot embed at a dotted target too (it looked for a literal key,
+    /// found none and left the old-space vector in place)
+    #[test]
+    fn forced_reembed_removes_dotted_vectors_it_cannot_replace() {
+        let (adapter, manager, _t) = setup(&[]);
+        for (id, text) in [(0, "abc"), (1, "bad"), (2, "f")] {
+            adapter
+                .insert_one(
+                    "kb",
+                    json!({"_id": id, "body": {"text": text}, "meta": {"emb": [0.0, 0.0]}}),
+                )
+                .unwrap();
+        }
+        let mut config = stored_config(&adapter);
+        config.source_field = "body.text".to_string();
+        config.target_field = "meta.emb".to_string();
+        adapter
+            .set_auto_embedding_config("kb", Some(config))
+            .unwrap();
+        let result = run_forced(&adapter, &manager, 10, false).unwrap();
+
+        assert_eq!(result["stale_vectors_removed"], json!(1), "{result}");
+        let bad = adapter.find_one("kb", json!({"_id": 1})).unwrap().unwrap();
+        assert!(bad["meta"].get("emb").is_none(), "{bad}");
+        let good = adapter.find_one("kb", json!({"_id": 0})).unwrap().unwrap();
+        assert_eq!(good["meta"]["emb"], json!([3.0, 2.0]), "{good}");
     }
 
     /// A document the new model cannot embed loses its old-model vector instead

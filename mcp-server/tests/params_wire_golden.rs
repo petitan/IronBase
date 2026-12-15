@@ -541,6 +541,17 @@ fn auto_embed_enable_validate_messages() {
         check(json!({"target_field": "s"})),
         "InvalidParams source_field and target_field cannot be the same"
     );
+    // A target above the source would replace the object that holds it
+    assert_eq!(
+        check(json!({"target_field": "s.v"})),
+        "InvalidParams source_field and target_field cannot contain one another"
+    );
+    assert_eq!(
+        check(json!({"source_field": "t.text"})),
+        "InvalidParams source_field and target_field cannot contain one another"
+    );
+    // A shared prefix that is not a path above is allowed
+    assert_eq!(check(json!({"source_field": "ts"})), passed);
     assert_eq!(
         check(json!({"provider": ""})),
         "InvalidParams provider cannot be empty"
