@@ -116,7 +116,7 @@ valódi szerver ellen) eredménye:
   `--server` kapcsolót; a clap súgója `ironbase-tui` nevet ír; a billentyűkezelők és a megerősítés utáni
   végrehajtás (vektorindex, rollback, RAG) egységtesztje (1. fázis után); oldalszámláló egy sor görgetés
   után; üres sorok a terminál megnövelésekor; záró perjeles export-útvonal.
-- **Ezután:** 1. fázis (alapozás és tesztkörnyezet), a lenti terv szerint, változatlanul.
+- *(Történeti megjegyzés a 0. fázis utáni állapotból; a fázisok aktuális állapotát a dokumentum elején lévő táblázat mutatja.)*
 
 ## Munkamód
 
