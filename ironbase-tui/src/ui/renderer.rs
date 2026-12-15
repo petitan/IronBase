@@ -255,9 +255,9 @@ pub fn render_command_bar(frame: &mut Frame, area: Rect, app: &App, theme: &Them
                 ("/", t().cmd_search().into()),
             ];
             // Only show n/N if there are search matches
-            if !app.search.doc_matches.is_empty() {
+            if !app.doc_matches().is_empty() {
                 let current = app.search.current_match + 1;
-                let total = app.search.doc_matches.len();
+                let total = app.doc_matches().len();
                 cmds.push(("n/N", format!("{}/{}", current, total)));
             }
             cmds.extend([

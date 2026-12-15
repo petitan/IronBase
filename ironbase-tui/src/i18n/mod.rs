@@ -141,6 +141,9 @@ pub trait Messages: Sync + sealed::Sealed {
     fn select_collection(&self) -> &'static str;
     /// The detail pane title; `matches` is (current, total) while searching
     fn detail_title(&self, matches: Option<(usize, usize)>) -> String;
+    /// The detail pane's rows on screen, when the document does not fit:
+    /// `first`..=`last` of `total` (wrapped rows, from 1)
+    fn detail_position(&self, first: usize, last: usize, total: usize) -> String;
     fn select_document(&self) -> &'static str;
 
     // === Status and errors ===

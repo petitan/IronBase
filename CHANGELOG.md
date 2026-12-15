@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed — auto-embed: dotted source and target fields are paths on every write (#296) (mcp-server 1.0.701, ironbase 0.3.513)
+### Fixed — auto-embed: dotted source and target fields are paths on every write (#296) (mcp-server 1.0.702, ironbase 0.3.514)
 
 - **Bug:** a dotted auto-embed field name was handled two ways, e.g. `target_field: "meta.emb"`.
   - `insert_one` / `insert_many` wrote the vector and its source hash as literal top-level keys: `{"meta.emb": [...], "meta.emb_source_hash": ...}`.
@@ -33,6 +33,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `an_upsert_stores_the_hash_and_shadow_with_the_vector`
   - `a_dotted_target_under_a_scalar_is_not_reported_as_embedded`
   - `backfill_uses_dotted_source_and_target_paths`
+
+### Fixed — Tuti TUI: the detail pane scrolls within the document, shows where it is, and jumps to the match (tuti-tui 0.3.513, mcp-server 1.0.701 — version only, for the release tag)
+
+- **Bounded scrolling.** Down and PageDown scrolled without limit, and End scrolled by the line count, so the
+  whole document left the pane and it showed nothing. The scroll now stops with the last row at the bottom of
+  the pane, End goes to the last page, and a step up after many Downs moves the view at once. The bound is the
+  pane's size at the last draw; a pane that grew shows the last page.
+- **Rows, not lines.** The pane wrapped long values, but the scroll and the jump to a match counted unwrapped
+  lines. The pane now wraps the document itself (per grapheme, by display width), and the scroll keys, the
+  jump and the drawing share that layout (`DetailLayout`). The scroll is no longer cut to `u16`.
+- **Position:** when the document does not fit, the bottom border shows the rows on screen
+  ("1–26. sor / 63").
+- **Jump to the match.** A match below long, wrapped values was off screen after the search. It now lands
+  with three rows of context above. The current match is underlined, so `n` / `N` show a move between matches
+  of one line without color too. The search runs on the text the pane draws (base64 values as their preview),
+  so every match is where it is drawn.
+- **Another document:** selecting another document kept the scroll and the matches of the one before (the
+  title showed `[1/1]` and `n` jumped to the old lines). Another document now starts at its top, unsearched.
+  A document is its collection and its content: the same `_id` in another collection, or the document after an
+  edit, is another one. A search without matches in another document starts it at its top too.
+- **A match deep in a wrapped value:** the jump goes to the row the match is on, not the first row of its line.
+- **Case folding:** a line with a character whose lowercase form has another length (`İ` → `i̇`) lost its
+  highlight. The search and the highlight now share one matcher (`find_matches`) that maps a match back to
+  the bytes of the line.
+- A pane with no inner rows shows no position.
+- **CI:** rustls 0.23.48 deprecated `rustls::crypto::ring::default_provider` (no post-quantum key exchange), and
+  `clippy -D warnings` failed on `mcp-server/src/http_server/tls.rs`. The server keeps ring: the call is marked
+  `#[allow(deprecated)]`, the TLS behaviour does not change.
+- Tests:
+  - End shows the last page, Down and PageDown stop there, Up moves at once (through the key handler).
+  - The position on the first and the last page, and none for a document that fits.
+  - A match below wrapped values is on screen after the search.
+  - Another selected document starts at the top without matches; so does the same `_id` in another
+    collection, and another document after a search without matches.
+  - A match deep in a long wrapped value is on screen after the search.
+  - Units: wrapping by display width (wide and combined characters), cutting a highlighted line into rows
+    keeps its text and colors, only the current match is underlined, matches survive case folding.
+  - The seven screen tests fail without the change (checked).
 
 ### Added — Tuti TUI: the filter builder covers the server's field operators, OR groups, negation and value types (tuti-tui 0.3.512, mcp-server 1.0.700 — version only, for the release tag)
 

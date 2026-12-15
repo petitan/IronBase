@@ -7,6 +7,8 @@ use crate::db::{CollectionInfo, DbWrapper};
 use crate::export::{export_temp_path, ExportJob, TempFile};
 use crate::i18n::{t, Op};
 use crate::modals::confirm::{ConfirmAction, ConfirmOption, ConfirmState};
+use crate::panes;
+use crate::panes::detail::DetailLayout;
 use crate::runtime::{Slot, Tasks, Update};
 use crate::state::index::IndexEntry;
 use crate::state::insert::managed_fields;
@@ -27,6 +29,7 @@ use ironbase_mcp_types::tools::{
     ScriptRollback, ScriptSave, UpdateOne,
 };
 use serde_json::Value;
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
@@ -140,7 +143,16 @@ pub struct App {
     pub active_sort: Option<Value>,   // Active sort for pagination
 
     // Detail pane
+    /// The detail pane's first row (wrapped rows); read it through
+    /// `detail_top`, which also bounds it
     pub detail_scroll: usize,
+    /// The document (and its collection) the detail pane's scroll and search
+    /// matches belong to: another selected document, or this one changed,
+    /// starts at its top, unsearched
+    detail_doc: Option<(String, Value)>,
+    /// The detail pane's inner size (width, height) at the last draw: the
+    /// scroll keys stop where the drawn pane ends
+    pub detail_view: Cell<(u16, u16)>,
 
     // Search state
     pub search: SearchState,
@@ -194,6 +206,8 @@ impl App {
             active_filter: None,
             active_sort: None,
             detail_scroll: 0,
+            detail_doc: None,
+            detail_view: Cell::new((0, 0)),
             search: SearchState::new(),
             collection_indexes: Vec::new(),
             filter_state: FilterState::default(),
@@ -254,12 +268,72 @@ impl App {
         )
     }
 
-    /// Get line count of selected document (for scroll bounds)
-    pub fn get_selected_document_lines(&self) -> usize {
-        self.get_selected_document()
-            .and_then(|doc| serde_json::to_string_pretty(doc).ok())
-            .map(|s| s.lines().count())
-            .unwrap_or(0)
+    /// Whether the detail pane's scroll and matches are the selected
+    /// document's: same collection, same content
+    fn detail_is_current(&self) -> bool {
+        match (&self.detail_doc, self.get_selected_document()) {
+            (Some((collection, doc)), Some(selected)) => {
+                self.current_collection_name() == Some(collection.as_str()) && doc == selected
+            }
+            _ => false,
+        }
+    }
+
+    /// Make the detail pane's scroll and matches the selected document's:
+    /// another document starts at its top, unsearched
+    fn claim_detail(&mut self) {
+        if self.detail_is_current() {
+            return;
+        }
+        self.detail_scroll = 0;
+        self.search.doc_matches.clear();
+        self.search.current_match = 0;
+        self.detail_doc = self
+            .current_collection_name()
+            .map(String::from)
+            .zip(self.get_selected_document().cloned());
+    }
+
+    /// The search matches in the selected document (none once another
+    /// document is selected)
+    pub fn doc_matches(&self) -> &[DocSearchMatch] {
+        if self.detail_is_current() {
+            &self.search.doc_matches
+        } else {
+            &[]
+        }
+    }
+
+    /// The selected document's rows in the detail pane, at its width at the
+    /// last draw
+    fn detail_layout(&self) -> Option<DetailLayout> {
+        let doc = self.get_selected_document()?;
+        let (width, _) = self.detail_view.get();
+        Some(DetailLayout::new(&panes::detail::document_text(doc), width))
+    }
+
+    /// The detail pane's first row: the stored scroll while the same document
+    /// is selected (another one starts at the top), at most the last page
+    /// (the pane may have grown since)
+    pub fn detail_top(&self, layout: &DetailLayout) -> usize {
+        if !self.detail_is_current() {
+            return 0;
+        }
+        let (_, height) = self.detail_view.get();
+        self.detail_scroll.min(layout.max_scroll(height))
+    }
+
+    /// Scroll the detail pane: `to` gets the current first row and the last
+    /// one, and gives the new first row (kept within them)
+    fn scroll_detail(&mut self, to: impl FnOnce(usize, usize) -> usize) {
+        let Some(layout) = self.detail_layout() else {
+            return;
+        };
+        self.claim_detail();
+        let (_, height) = self.detail_view.get();
+        let max = layout.max_scroll(height);
+        let top = self.detail_top(&layout);
+        self.detail_scroll = to(top, max).min(max);
     }
 
     /// Get cached indexes for current collection (for sync render)
@@ -1212,6 +1286,7 @@ impl App {
         self.selected_document = 0;
         self.doc_scroll_offset = 0;
         self.detail_scroll = 0;
+        self.detail_doc = None;
         self.total_docs = 0;
         self.active_filter = None;
         self.active_sort = None;
@@ -1489,11 +1564,7 @@ impl App {
                     }
                 }
             }
-            Pane::Detail => {
-                if self.detail_scroll > 0 {
-                    self.detail_scroll -= 1;
-                }
-            }
+            Pane::Detail => self.scroll_detail(|top, _| top.saturating_sub(1)),
         }
     }
 
@@ -1515,10 +1586,7 @@ impl App {
                     }
                 }
             }
-            Pane::Detail => {
-                // Allow free scrolling - rendering handles bounds
-                self.detail_scroll += 1;
-            }
+            Pane::Detail => self.scroll_detail(|top, _| top + 1),
         }
     }
 
@@ -1539,9 +1607,7 @@ impl App {
                     self.reload_documents();
                 }
             }
-            Pane::Detail => {
-                self.detail_scroll = self.detail_scroll.saturating_sub(SCROLL_STEP);
-            }
+            Pane::Detail => self.scroll_detail(|top, _| top.saturating_sub(SCROLL_STEP)),
         }
     }
 
@@ -1565,10 +1631,7 @@ impl App {
                     self.reload_documents();
                 }
             }
-            Pane::Detail => {
-                // Allow free scrolling - rendering handles bounds
-                self.detail_scroll += SCROLL_STEP;
-            }
+            Pane::Detail => self.scroll_detail(|top, _| top + SCROLL_STEP),
         }
     }
 
@@ -1587,9 +1650,7 @@ impl App {
                     self.reload_documents();
                 }
             }
-            Pane::Detail => {
-                self.detail_scroll = 0;
-            }
+            Pane::Detail => self.scroll_detail(|_, _| 0),
         }
     }
 
@@ -1614,11 +1675,7 @@ impl App {
                 self.doc_scroll_offset = last.saturating_sub(self.page_size.saturating_sub(1));
                 self.reload_documents();
             }
-            Pane::Detail => {
-                // Scroll to end - use total lines as scroll position
-                // Rendering will show last lines at top of view
-                self.detail_scroll = self.get_selected_document_lines();
-            }
+            Pane::Detail => self.scroll_detail(|_, max| max),
         }
     }
 
@@ -1693,17 +1750,16 @@ impl App {
             return;
         };
 
-        // Pretty print and search
-        let pretty = serde_json::to_string_pretty(&doc).unwrap_or_default();
+        // Search the text the pane draws
+        let pretty = panes::detail::document_text(doc);
+        self.claim_detail();
 
         for (line_num, line) in pretty.lines().enumerate() {
-            let line_lower = line.to_lowercase();
-            let mut search_start = 0;
-            while let Some(col) = line_lower[search_start..].find(&query) {
-                self.search
-                    .doc_matches
-                    .push(DocSearchMatch { line: line_num });
-                search_start += col + query.len();
+            for range in panes::detail::find_matches(line, &query) {
+                self.search.doc_matches.push(DocSearchMatch {
+                    line: line_num,
+                    start: range.start,
+                });
             }
         }
 
@@ -1716,33 +1772,44 @@ impl App {
         }
     }
 
-    /// Scroll detail pane to show current match
+    /// Scroll detail pane to show current match: its (wrapped) row, with a
+    /// few rows of context above
     pub fn scroll_to_current_match(&mut self) {
-        if let Some(line) = self.search.current_match_line() {
-            // Leave some context lines above
-            self.detail_scroll = line.saturating_sub(3);
+        if self.doc_matches().is_empty() {
+            return;
         }
+        let Some((line, start)) = self.search.current_match_position() else {
+            return;
+        };
+        let Some(layout) = self.detail_layout() else {
+            return;
+        };
+        // The row the match starts on, also deep in a wrapped value
+        let row = layout.row_of(line, start);
+        self.scroll_detail(|_, _| row.saturating_sub(3));
     }
 
     /// Navigate to next/prev match and scroll
     pub fn goto_next_match(&mut self) {
+        if self.doc_matches().is_empty() {
+            return;
+        }
         self.search.next_match();
         self.scroll_to_current_match();
-        if !self.search.doc_matches.is_empty() {
-            self.set_status(
-                t().match_position(self.search.current_match + 1, self.search.doc_matches.len()),
-            );
-        }
+        self.set_status(
+            t().match_position(self.search.current_match + 1, self.search.doc_matches.len()),
+        );
     }
 
     pub fn goto_prev_match(&mut self) {
+        if self.doc_matches().is_empty() {
+            return;
+        }
         self.search.prev_match();
         self.scroll_to_current_match();
-        if !self.search.doc_matches.is_empty() {
-            self.set_status(
-                t().match_position(self.search.current_match + 1, self.search.doc_matches.len()),
-            );
-        }
+        self.set_status(
+            t().match_position(self.search.current_match + 1, self.search.doc_matches.len()),
+        );
     }
 
     /// Navigate to selected search result (async)

@@ -7,7 +7,10 @@ pub(crate) fn load_rustls_config(
     cert_path: &str,
     key_path: &str,
 ) -> Result<axum_server::tls_rustls::RustlsConfig, Box<dyn std::error::Error>> {
-    // Install ring crypto provider (required for rustls 0.23+ with no-provider feature)
+    // Install ring crypto provider (required for rustls 0.23+ with no-provider feature).
+    // rustls 0.23.48 deprecated it for lacking post-quantum key exchange; the
+    // owner decided to keep ring (no TLS behaviour change, no aws-lc-rs C build)
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     // Read certificate file

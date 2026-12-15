@@ -10,10 +10,11 @@ pub struct SearchResult {
     pub doc_count: usize,
 }
 
-/// Document search match (line number where query was found)
+/// Document search match: its line, and its first byte in the line
 #[derive(Debug, Clone)]
 pub struct DocSearchMatch {
     pub line: usize,
+    pub start: usize,
 }
 
 /// Search state
@@ -67,8 +68,10 @@ impl SearchState {
         }
     }
 
-    /// Get current match line number (for scrolling)
-    pub fn current_match_line(&self) -> Option<usize> {
-        self.doc_matches.get(self.current_match).map(|m| m.line)
+    /// Get current match line number and its first byte (for scrolling)
+    pub fn current_match_position(&self) -> Option<(usize, usize)> {
+        self.doc_matches
+            .get(self.current_match)
+            .map(|m| (m.line, m.start))
     }
 }

@@ -86,6 +86,10 @@ Options:
 
 | Key | Action |
 |-----|--------|
+| `j`/`k`, `↑`/`↓`, `PgUp`/`PgDn` | Scroll (stops at the document's last row; the bottom border shows the rows on screen) |
+| `g`/`G`, `Home`/`End` | Top / last page of the document |
+| `/` | Search in the document (jumps to the first match) |
+| `n`/`N` | Next / previous match (the current one is underlined) |
 | `e` | Edit document |
 | `d` | Delete document |
 | `f` | Visual filter |
