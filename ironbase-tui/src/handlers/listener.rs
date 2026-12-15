@@ -6,7 +6,7 @@ use crate::i18n::{t, Op};
 use crate::state::open_state;
 use crate::widgets::Input;
 use crossterm::event::{KeyCode, KeyModifiers};
-use ironbase_mcp_types::params::{ListenerAddParams, ListenerIdParams, NoParams};
+use ironbase_mcp_types::params::{ListenerIdParams, NoParams};
 use ironbase_mcp_types::responses::{ListenerAction as Created, ListenerInfo};
 use ironbase_mcp_types::tools::{
     ListenerCreate, ListenerDelete, ListenerDisable, ListenerEnable, ListenerList,
@@ -57,6 +57,9 @@ pub(crate) async fn handle_listener_key_async(
             KeyCode::Char('n') if open_state!(app, Listener).is_localhost => {
                 open_state!(app, Listener).start_add();
             }
+            KeyCode::Enter if open_state!(app, Listener).is_localhost => {
+                open_state!(app, Listener).start_edit();
+            }
             KeyCode::Char('e') if open_state!(app, Listener).is_localhost => {
                 open_state!(app, Listener).start_enable();
             }
@@ -75,49 +78,57 @@ pub(crate) async fn handle_listener_key_async(
             KeyCode::Tab => {
                 open_state!(app, Listener).next_add_field();
             }
+            KeyCode::BackTab => {
+                open_state!(app, Listener).prev_add_field();
+            }
             KeyCode::Char(' ') if open_state!(app, Listener).add_field == AddField::Tls => {
                 open_state!(app, Listener).toggle_tls();
             }
             KeyCode::Enter => {
-                let id = open_state!(app, Listener).add_id.value().trim().to_string();
-                let bind = open_state!(app, Listener)
-                    .add_bind
-                    .value()
-                    .trim()
-                    .to_string();
-                let tls = open_state!(app, Listener).add_tls;
-
-                if id.is_empty() {
-                    open_state!(app, Listener).set_error(t().id_required().to_string());
-                    return;
-                }
-                if bind.is_empty() {
-                    open_state!(app, Listener).set_error(t().bind_required().to_string());
-                    return;
-                }
+                let args = match open_state!(app, Listener).add_params() {
+                    Ok(args) => args,
+                    Err(message) => {
+                        open_state!(app, Listener).set_error(message);
+                        return;
+                    }
+                };
+                let id = args.id.clone();
+                // `listener_create` stores every listener enabled: replacing
+                // a disabled one would switch it on
+                let was_disabled = open_state!(app, Listener)
+                    .listeners
+                    .iter()
+                    .any(|listener| listener.id == id && !listener.enabled);
 
                 if let Some(ref db) = app.db {
-                    let args = ListenerAddParams {
-                        id: id.clone(),
-                        bind,
-                        tls,
-                        cert_path: None,
-                        key_path: None,
-                        description: None,
-                    };
                     match db.call::<ListenerCreate>(&args).await {
                         Ok(response) => {
                             // Replacing an existing listener is not "added"; the
                             // server applies either on its next start
                             let replaced = matches!(response.action, Created::Updated);
-                            open_state!(app, Listener).set_success(t().listener_created(
-                                &id,
-                                replaced,
-                                &response.note,
-                            ));
-                            open_state!(app, Listener).mode = ListenerModalMode::List;
-                            open_state!(app, Listener).add_id.clear();
-                            open_state!(app, Listener).add_bind.clear();
+                            let created = t().listener_created(&id, replaced, &response.note);
+                            let outcome = if replaced && was_disabled {
+                                let keep = ListenerIdParams { id: id.clone() };
+                                match db.call::<ListenerDisable>(&keep).await {
+                                    Ok(_) => {
+                                        Ok(format!("{} {}", created, t().listener_kept_disabled()))
+                                    }
+                                    Err(e) => {
+                                        Err(format!("{} ({})", created, t().failed(Op::Update, &e)))
+                                    }
+                                }
+                            } else {
+                                Ok(created)
+                            };
+                            let state = &mut open_state!(app, Listener);
+                            match outcome {
+                                Ok(message) => state.set_success(message),
+                                Err(message) => state.set_error(message),
+                            }
+                            state.mode = ListenerModalMode::List;
+                            state.editing = None;
+                            state.add_id.clear();
+                            state.add_bind.clear();
                             refresh_listeners(app).await;
                         }
                         Err(e) => {

@@ -18,15 +18,15 @@ use ironbase_mcp_types::params::{
     AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams,
     CountParams, DeleteParams, ExplainParams, FindParams, IndexCreateArgs, IndexCreateParams,
     IndexDropParams, IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams,
-    ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams,
-    ScriptVersionParams, UpdateOneParams,
+    ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptRunParams,
+    ScriptSaveParams, ScriptVersionParams, UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
     AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop, Count, DbStats, DeleteOne,
     EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, IndexCreate, IndexDrop,
     IndexStatsRefresh, InsertOne, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList,
-    ScriptRollback, ScriptSave, UpdateOne,
+    ScriptRollback, ScriptRun, ScriptSave, UpdateOne,
 };
 use serde_json::Value;
 use std::cell::Cell;
@@ -974,14 +974,18 @@ impl App {
         }
     }
 
-    /// Load a script for editing by name
+    /// Load the script selected in the browse list for editing
     pub async fn load_script_for_edit_async(&mut self) {
         let state = open_state!(self, Script);
         let Some(script_info) = state.scripts.get(state.selected_script) else {
             return;
         };
         let script_name = script_info.name.clone();
+        self.load_script_by_name_async(script_name).await;
+    }
 
+    /// Load a script for editing by name
+    async fn load_script_by_name_async(&mut self, script_name: String) {
         let Some(db) = &self.db else {
             open_state!(self, Script).error = Some(t().no_database().to_string());
             return;
@@ -997,6 +1001,7 @@ impl App {
                     script.code,
                     script.description,
                     script.tags,
+                    script.dependencies,
                     script.version,
                 );
             }
@@ -1024,11 +1029,19 @@ impl App {
             description: Some(open_state!(self, Script).description.value().to_string())
                 .filter(|description| !description.is_empty()),
             tags: Some(open_state!(self, Script).tags.clone()).filter(|tags| !tags.is_empty()),
-            dependencies: None,
+            // Always sent: `script_save` replaces the stored list, and an
+            // omitted one is saved as empty
+            dependencies: Some(open_state!(self, Script).dependency_list()),
         };
 
         match db.call::<ScriptSave>(&args).await {
             Ok(saved) => {
+                // The editor now runs as the saved script
+                open_state!(self, Script).stored = Some(crate::state::script::StoredScript {
+                    name: args.name,
+                    code: args.code,
+                    dependencies: args.dependencies.unwrap_or_default(),
+                });
                 let new_version = saved.version;
                 open_state!(self, Script).version = new_version;
                 open_state!(self, Script).dirty = false;
@@ -1099,14 +1112,24 @@ impl App {
 
         let start = std::time::Instant::now();
 
-        // Always execute current editor content (not saved version)
-        // This ensures "what you see is what runs"
-        let args = ScriptExecParams {
-            code: open_state!(self, Script).editor.text(),
-            params,
-            max_operations: None,
+        // What you see is what runs: the stored script unchanged runs as
+        // itself (its dependencies first, counted in its stats), anything
+        // else as the editor's text
+        let result = if open_state!(self, Script).runs_saved_script() {
+            let args = ScriptRunParams {
+                name: open_state!(self, Script).name.value().to_string(),
+                params,
+                max_operations: None,
+            };
+            db.call::<ScriptRun>(&args).await
+        } else {
+            let args = ScriptExecParams {
+                code: open_state!(self, Script).editor.text(),
+                params,
+                max_operations: None,
+            };
+            db.call::<ScriptExec>(&args).await
         };
-        let result = db.call::<ScriptExec>(&args).await;
 
         // A failed script is a tool error: the server answers a run with its
         // own result, logs and execution time
@@ -1181,8 +1204,10 @@ impl App {
         {
             Ok(new_version) => {
                 open_state!(self, Script).message = Some(t().script_rolled_back(new_version));
-                // Reload the script into editor
-                self.load_script_for_edit_async().await;
+                // Reload the rolled-back script (the browse selection may
+                // name another one)
+                self.load_script_by_name_async(script_name.to_string())
+                    .await;
             }
             Err(e) => {
                 open_state!(self, Script).error = Some(t().failed(Op::Rollback, &e));

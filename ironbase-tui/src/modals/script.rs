@@ -282,6 +282,23 @@ fn render_editor(frame: &mut Frame, area: Rect, state: &ScriptState, theme: &The
 }
 
 fn render_metadata(frame: &mut Frame, area: Rect, state: &ScriptState, theme: &Theme) {
+    let rows = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).split(area);
+
+    // Second row: the scripts `script_run` runs before this one
+    let deps_style = if state.focus == ScriptFocus::Dependencies {
+        Style::default().fg(theme.accent)
+    } else {
+        Style::default().fg(theme.fg)
+    };
+    state.dependencies.render_labeled(
+        frame,
+        rows[1],
+        Span::styled(format!("{}: ", t().label_dependencies()), deps_style),
+        deps_style,
+        state.focus == ScriptFocus::Dependencies,
+    );
+
+    let area = rows[0];
     let chunks = Layout::horizontal([
         Constraint::Percentage(30), // Name
         Constraint::Percentage(40), // Description

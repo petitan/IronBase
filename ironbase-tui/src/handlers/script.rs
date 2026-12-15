@@ -138,6 +138,8 @@ pub(crate) async fn handle_script_edit_key(app: &mut App, key: KeyCode, modifier
             ScriptFocus::Name => handle_script_name_key(app, key, modifiers),
             ScriptFocus::Description => handle_script_desc_key(app, key, modifiers),
             ScriptFocus::Tags => handle_script_tags_key(app, key, modifiers),
+            // A one-line field like the description: Enter moves on
+            ScriptFocus::Dependencies => handle_script_desc_key(app, key, modifiers),
             ScriptFocus::Editor => handle_script_editor_key(app, key, modifiers),
             ScriptFocus::Params => handle_script_params_key(app, key, modifiers),
             _ => {}

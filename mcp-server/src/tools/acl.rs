@@ -177,8 +177,9 @@ fn handle_acl_cleanup(adapter: &Arc<IronBaseAdapter>) -> Result<Value> {
     let mut orphans: Vec<String> = Vec::new();
     for doc in &acl_result.documents {
         if let Some(coll) = doc.get("collection").and_then(|v| v.as_str()) {
-            // Skip wildcard rules
-            if coll == "*" {
+            // Skip wildcard rules: `*` and `prefix.*` are patterns, which the
+            // ACL matcher applies to every collection they cover
+            if coll.contains('*') {
                 continue;
             }
             // Check if collection exists

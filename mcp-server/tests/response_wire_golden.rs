@@ -1476,6 +1476,15 @@ fn render_acl_listener_group(out: &mut String) {
             ]}),
         )
         .unwrap();
+    // A prefix wildcard (`team.*`) is a pattern, not a collection: no orphan
+    adapter
+        .insert_one(
+            mcp_ironbase::acl::SYSTEM_ACL_COLLECTION,
+            json!({"collection": "team.*", "rules": [
+                {"principal": {"type": "anyone"}, "permissions": {"read": true, "write": false, "admin": false}}
+            ]}),
+        )
+        .unwrap();
     case!("acl_cleanup", "one orphan" => {});
     case!("acl_cleanup", "none" => {});
     case!("acl_delete",
