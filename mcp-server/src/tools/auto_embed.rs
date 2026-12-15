@@ -7,6 +7,7 @@ use crate::embedding::{EmbeddingManager, EmbeddingProvider};
 use crate::error::{McpError, Result};
 use crate::jobs::{JobManager, JobType};
 use ironbase_core::storage::{AutoEmbeddingConfig, ChunkingConfig};
+use ironbase_core::value_utils::get_nested_value;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -932,17 +933,16 @@ fn run_backfill_job(
         // Extract texts from source field
         let texts: Vec<&str> = documents
             .iter()
-            .filter_map(|doc| doc.get(&config.source_field).and_then(|v| v.as_str()))
+            .filter_map(|doc| get_nested_value(doc, &config.source_field).and_then(|v| v.as_str()))
             .collect();
 
         if force {
             // A vector without source text cannot be re-embedded either
             for doc in &documents {
-                let has_source = doc
-                    .get(&config.source_field)
+                let has_source = get_nested_value(doc, &config.source_field)
                     .and_then(|v| v.as_str())
                     .is_some();
-                if !has_source && doc.get(&config.target_field).is_some() {
+                if !has_source && get_nested_value(doc, &config.target_field).is_some() {
                     if let Some(id) = doc.get("_id") {
                         failed_ids.push(id.clone());
                     }
@@ -955,7 +955,7 @@ fn run_backfill_job(
             let docs_with_source: Vec<_> = documents
                 .iter()
                 .filter(|doc| {
-                    doc.get(&config.source_field)
+                    get_nested_value(doc, &config.source_field)
                         .and_then(|v| v.as_str())
                         .is_some()
                 })
@@ -1227,7 +1227,7 @@ fn settle_failed_documents(
                 return None;
             }
         };
-        if let Some(text) = doc.get(&config.source_field).and_then(|v| v.as_str()) {
+        if let Some(text) = get_nested_value(&doc, &config.source_field).and_then(|v| v.as_str()) {
             if let Ok(embedding) = provider.embed(text) {
                 if !store_embedding(
                     adapter,
@@ -1649,6 +1649,45 @@ mod tests {
         match job_manager.get_job_info(&job_id).unwrap().status {
             JobStatus::Completed { result } => Some(result),
             _ => None,
+        }
+    }
+
+    /// #296: the backfill reads a dotted source and writes a dotted target at
+    /// their paths (it read the source as a literal key and embedded nothing)
+    #[test]
+    fn backfill_uses_dotted_source_and_target_paths() {
+        let (adapter, manager, _t) = setup(&[]);
+        for (id, text) in [(1, "abc"), (2, "de")] {
+            adapter
+                .insert_one("kb", json!({"_id": id, "body": {"text": text}}))
+                .unwrap();
+        }
+        let mut config = stored_config(&adapter);
+        config.source_field = "body.text".to_string();
+        config.target_field = "meta.emb".to_string();
+        adapter
+            .set_auto_embedding_config("kb", Some(config.clone()))
+            .unwrap();
+        let job_manager = JobManager::new();
+        let (job_id, _) = job_manager.create_job(JobType::EmbedBackfill {
+            collection: "kb".to_string(),
+            provider: "mock".to_string(),
+        });
+        run_backfill_job(
+            &job_id,
+            &job_manager,
+            &adapter,
+            &manager,
+            &config,
+            "kb",
+            10,
+            false,
+            &AtomicBool::new(false),
+        );
+        for (id, len) in [(1, 3.0), (2, 2.0)] {
+            let doc = adapter.find_one("kb", json!({"_id": id})).unwrap().unwrap();
+            assert_eq!(doc["meta"]["emb"], json!([len, 2.0]), "{doc}");
+            assert!(doc.get("meta.emb").is_none(), "{doc}");
         }
     }
 

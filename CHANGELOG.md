@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — auto-embed: dotted source and target fields are paths on every write (#296) (mcp-server 1.0.701, ironbase 0.3.513)
+
+- **Bug:** a dotted auto-embed field name was handled two ways, e.g. `target_field: "meta.emb"`.
+  - `insert_one` / `insert_many` wrote the vector and its source hash as literal top-level keys: `{"meta.emb": [...], "meta.emb_source_hash": ...}`.
+  - `update_one` / `update_many` wrote them at the path with `$set`: `{"meta": {"emb": [...]}}`.
+  - An update after an insert therefore left two vectors in the document, the old one stale.
+  - The vector index, queries (`{"meta.emb": {"$exists": ...}}`) and the TUI read the path, so they did not see the vectors that inserts wrote.
+  - Inserts, the update re-embed and the backfill job also read a dotted `source_field` as a literal key, so `body.text` was never embedded from `{"body": {"text": ...}}`.
+- **Root cause:** the insert paths (`apply_auto_embedding`, `handle_insert_many`) used `Value::get` / `Map::insert` with the whole field name. The update path wrote with `$set`, which reads a dot as a path.
+- **Fix:** every auto-embed read and write goes through `value_utils::get_nested_value` / `set_nested_value`. A dot is a path, as in MongoDB and in `$set`.
+  - Affected: insert, insert_many, upsert, the update re-embed (`refresh_auto_embeddings`), and the backfill / re-embed job.
+  - A target path that runs through a non-object value cannot hold the vector. That insert is no longer reported as `auto_embedded`.
+- **Also fixed — upsert:** the upsert path wrote only the target field, without the source hash (D4) or the re-embed shadow vector (D3).
+  - It also addressed the new document by `upserted_id`, which is a string even for a numeric `_id`. The update matched nothing, so for such an `_id` the vector was never stored, yet the response said `auto_embedded: true`.
+  - It now writes the vector, its hash and the shadow pair by the stored `_id`. It reports `auto_embedded` only when that write matched.
+- **Existing data:** documents an older version inserted under a dotted target have no vector at the path.
+  - Calling `auto_embed_enable` again with the same settings backfills them: it counts the documents whose path is missing and embeds them.
+  - The old literal `"meta.emb"` keys stay in those documents. They are inert, since no query, index or update reads them.
+  - Removing them would mean replacing the documents, which the update operators cannot do. They are left in place.
+- **Unchanged:** field names without a dot behave as before.
+- **Tests:** five regression tests, all failing without the fix (checked by reverting the fix):
+  - `inserts_write_a_dotted_target_at_its_path`: insert and insert_many; the vector index finds both documents
+  - `an_update_replaces_the_inserted_dotted_vector`
+  - `an_upsert_stores_the_hash_and_shadow_with_the_vector`
+  - `a_dotted_target_under_a_scalar_is_not_reported_as_embedded`
+  - `backfill_uses_dotted_source_and_target_paths`
+
 ### Added — Tuti TUI: the filter builder covers the server's field operators, OR groups, negation and value types (tuti-tui 0.3.512, mcp-server 1.0.700 — version only, for the release tag)
 
 - **Operators:** besides the 10 the builder had, it now offers every field-level query operator of the server.
