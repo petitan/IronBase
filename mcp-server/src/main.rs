@@ -317,6 +317,23 @@ fn get_default_db_path() -> String {
 // STDIO MODE (for Claude Desktop)
 // ============================================================
 
+/// Read the stdio server's config file as a TOML table.
+///
+/// The path is resolved by `http_server::resolve_config_path`, the same helper
+/// HTTP mode uses: `--config` / `MCP_CONFIG` (default `config.toml` in the
+/// working directory), else `config.toml` next to the executable.
+/// A missing or unparsable file yields `None` (defaults are used).
+fn load_stdio_config_table(requested: &std::path::Path) -> Option<toml::Table> {
+    let config_path = http_server::resolve_config_path(requested);
+    if !config_path.exists() {
+        return None;
+    }
+    eprintln!("Config file: {}", config_path.display());
+    std::fs::read_to_string(&config_path)
+        .ok()
+        .and_then(|c| c.replace("\r\n", "\n").parse().ok())
+}
+
 fn run_stdio_server(cli: &Cli) {
     // Stderr for logging (stdout is for MCP protocol)
     eprintln!("MCP IronBase Server v{} (stdio mode)", VERSION);
@@ -349,19 +366,13 @@ fn run_stdio_server(cli: &Cli) {
         elapsed.as_secs_f64()
     );
 
+    // Config file: --config / MCP_CONFIG, else config.toml next to the
+    // executable — resolved exactly like HTTP mode (`load_config`)
+    let toml_table = load_stdio_config_table(&cli.config);
+
     // Initialize embedding manager from [embedding] config section.
     // Explicit configuration is required — no implicit defaults.
     let embedding_manager: Option<Arc<mcp_ironbase::EmbeddingManager>> = {
-        let config_path = std::env::var("MCP_CONFIG").unwrap_or_else(|_| "config.toml".to_string());
-        let config_file = std::path::Path::new(&config_path);
-        let toml_table: Option<toml::Table> = if config_file.exists() {
-            std::fs::read_to_string(config_file)
-                .ok()
-                .and_then(|c| c.replace("\r\n", "\n").parse().ok())
-        } else {
-            None
-        };
-
         let embedding_config: Option<mcp_ironbase::http_server::EmbeddingTomlConfig> = toml_table
             .as_ref()
             .and_then(|t| t.get("embedding"))
@@ -415,27 +426,11 @@ fn run_stdio_server(cli: &Cli) {
     );
 
     // Load auto-compact config from config.toml [compaction] section (same pattern as [rag])
-    let auto_compact_config: mcp_ironbase::compaction::AutoCompactConfig = {
-        let config_path = std::env::var("MCP_CONFIG").unwrap_or_else(|_| "config.toml".to_string());
-        let config_file = std::path::Path::new(&config_path);
-        if config_file.exists() {
-            if let Ok(content) = std::fs::read_to_string(config_file) {
-                if let Ok(toml_val) = content.replace("\r\n", "\n").parse::<toml::Table>() {
-                    if let Some(compaction_val) = toml_val.get("compaction") {
-                        compaction_val.clone().try_into().unwrap_or_default()
-                    } else {
-                        Default::default()
-                    }
-                } else {
-                    Default::default()
-                }
-            } else {
-                Default::default()
-            }
-        } else {
-            Default::default()
-        }
-    };
+    let auto_compact_config: mcp_ironbase::compaction::AutoCompactConfig = toml_table
+        .as_ref()
+        .and_then(|t| t.get("compaction"))
+        .map(|v| v.clone().try_into().unwrap_or_default())
+        .unwrap_or_default();
 
     // Background maintenance: periodic checkpoint (60 s) and bloat-triggered
     // compaction, scheduled by the core (the same in HTTP mode)
@@ -886,4 +881,42 @@ struct Capabilities {
 struct ServerInfo {
     name: String,
     version: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `--stdio --config <path>` must load `[embedding]` and `[compaction]`
+    /// from that path (it was ignored: stdio read only `MCP_CONFIG`).
+    #[test]
+    fn stdio_config_table_uses_cli_config_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("custom-config.toml");
+        std::fs::write(
+            &config_path,
+            "[embedding]\r\nprovider = \"ollama\"\r\n\r\n[compaction]\r\nenabled = false\r\n",
+        )
+        .unwrap();
+
+        let cli = Cli::try_parse_from([
+            "mcp-ironbase-server",
+            "--stdio",
+            "--config",
+            config_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert!(cli.stdio);
+
+        let table = load_stdio_config_table(&cli.config).expect("config file must be loaded");
+        assert!(table.get("embedding").is_some());
+        assert!(table.get("compaction").is_some());
+    }
+
+    #[test]
+    fn stdio_config_table_is_none_without_config_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // Assumes no config.toml next to the test executable (target/…/deps)
+        assert!(load_stdio_config_table(&dir.path().join("missing.toml")).is_none());
+    }
 }

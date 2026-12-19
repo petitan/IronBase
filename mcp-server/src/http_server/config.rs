@@ -1,7 +1,7 @@
 //! Configuration loading and TOML parsing for HTTP server
 
 use super::size::parse_size;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Default max body size: 10 MB (protects against DoS via large requests)
 /// Can be overridden via config.toml or IRONBASE_MAX_BODY_SIZE env var
@@ -42,30 +42,37 @@ pub struct Config {
     pub embedding: Option<EmbeddingTomlConfig>,
 }
 
+/// Resolve the config file path the same way in every server mode (HTTP, stdio).
+///
+/// Order:
+/// 1. `requested` (absolute, or relative to the working directory), if it exists
+/// 2. `config.toml` next to the executable, if it exists
+/// 3. otherwise `requested` (the caller sees that it does not exist and uses defaults)
+pub fn resolve_config_path(requested: &Path) -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    resolve_config_path_in(requested, exe_dir.as_deref())
+}
+
+/// [`resolve_config_path`] with the executable's directory given explicitly.
+fn resolve_config_path_in(requested: &Path, exe_dir: Option<&Path>) -> PathBuf {
+    if requested.exists() {
+        return requested.to_path_buf();
+    }
+    if let Some(exe_dir_config) = exe_dir.map(|dir| dir.join("config.toml")) {
+        if exe_dir_config.exists() {
+            return exe_dir_config;
+        }
+    }
+    requested.to_path_buf()
+}
+
 /// Load configuration from environment or config file
 /// Priority: CLI args (via env vars) > config file next to executable > defaults
 pub fn load_config() -> Result<Config, Box<dyn std::error::Error>> {
     let config_path = std::env::var("MCP_CONFIG").unwrap_or_else(|_| "config.toml".to_string());
-
-    // Try to find config file:
-    // 1. Specified path (absolute or relative to cwd)
-    // 2. Next to the executable
-    let config_path = if std::path::Path::new(&config_path).exists() {
-        std::path::PathBuf::from(&config_path)
-    } else if let Ok(exe_path) = std::env::current_exe() {
-        let exe_dir_config = exe_path.parent().map(|p| p.join("config.toml"));
-        if let Some(ref path) = exe_dir_config {
-            if path.exists() {
-                path.clone()
-            } else {
-                std::path::PathBuf::from(&config_path)
-            }
-        } else {
-            std::path::PathBuf::from(&config_path)
-        }
-    } else {
-        std::path::PathBuf::from(&config_path)
-    };
+    let config_path = resolve_config_path(Path::new(&config_path));
 
     let mut config = if config_path.exists() {
         let content = std::fs::read_to_string(&config_path)?;
@@ -256,4 +263,50 @@ fn default_embedding_max_retries() -> usize {
 
 fn default_retry_base_delay() -> u64 {
     500
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_config_path_prefers_existing_requested_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let requested = dir.path().join("custom.toml");
+        std::fs::write(&requested, "").unwrap();
+        let exe_dir = tempfile::tempdir().unwrap();
+        std::fs::write(exe_dir.path().join("config.toml"), "").unwrap();
+
+        assert_eq!(
+            resolve_config_path_in(&requested, Some(exe_dir.path())),
+            requested
+        );
+    }
+
+    #[test]
+    fn resolve_config_path_falls_back_to_config_next_to_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let requested = dir.path().join("missing.toml");
+        let exe_dir = tempfile::tempdir().unwrap();
+        let exe_config = exe_dir.path().join("config.toml");
+        std::fs::write(&exe_config, "").unwrap();
+
+        assert_eq!(
+            resolve_config_path_in(&requested, Some(exe_dir.path())),
+            exe_config
+        );
+    }
+
+    #[test]
+    fn resolve_config_path_keeps_requested_path_when_nothing_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let requested = dir.path().join("missing.toml");
+        let exe_dir = tempfile::tempdir().unwrap();
+
+        assert_eq!(
+            resolve_config_path_in(&requested, Some(exe_dir.path())),
+            requested
+        );
+        assert_eq!(resolve_config_path_in(&requested, None), requested);
+    }
 }

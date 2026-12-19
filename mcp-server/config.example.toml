@@ -1,4 +1,13 @@
 # MCP DOCJL Server Configuration
+#
+# Config file location (HTTP and stdio mode resolve it the same way):
+#   1. --config <path> / MCP_CONFIG (absolute, or relative to the working
+#      directory; default: config.toml in the working directory), if it exists
+#   2. otherwise config.toml next to the executable
+#   3. otherwise no file: built-in defaults
+# stdio mode (--stdio, e.g. Claude Desktop) reads only the [embedding] and
+# [compaction] sections; host, port, database path etc. come from the CLI /
+# environment (--db / IRONBASE_PATH).
 
 [server]
 host = "127.0.0.1"

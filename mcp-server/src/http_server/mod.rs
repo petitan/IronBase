@@ -13,7 +13,7 @@ mod state;
 mod tls;
 
 pub(crate) use client::{client_identity, is_client_initialized, mark_client_initialized};
-pub use config::{load_config, Config, EmbeddingTomlConfig};
+pub use config::{load_config, resolve_config_path, Config, EmbeddingTomlConfig};
 pub(crate) use handler::handle_request;
 pub(crate) use instructions::get_server_instructions;
 pub(crate) use logging::SyncFileWriter;
