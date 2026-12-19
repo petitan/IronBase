@@ -1,66 +1,64 @@
-# MCP DOCJL Server Configuration
+# IronBase MCP Server configuration example
+#
+# Copy to `config.toml` and edit. The server looks for the file at the path given by
+# `--config` / `MCP_CONFIG` (default: `config.toml` in the working directory), then next
+# to the executable. Without a config file it runs on built-in defaults
+# (0.0.0.0:8080, database from `IRONBASE_PATH` or `ironbase_data.mlite`).
+#
+# HTTP mode reads every section. `--stdio` mode reads only `[embedding]`.
+# CLI flags / env vars override the file: `--port`/`MCP_PORT`, `--host`/`MCP_HOST`,
+# `--db`/`IRONBASE_PATH`.
+#
+# Optional settings are shown commented out with their default value; uncomment to
+# change them. The schema is `TomlConfig` in `src/http_server/config.rs`; the test
+# `config_example_matches_schema` there parses this file (commented-out settings
+# included) and fails on any key the server would not read.
 
 [server]
+# Required: bind address and port.
 host = "127.0.0.1"
 port = 8080
-# Max request body size (supports: B, KB, MB, GB)
-# Default: 1GB - suitable for batch operations with large attachments
+# Max request body size (B, KB, MB, GB). Default: 10MB.
+# 1GB suits batch operations with large payloads.
 max_body_size = "1GB"
-# Tool execution timeout in seconds
-# Default: 60 - increase for long-running operations like db_compact
+# Tool execution timeout in seconds. Default: 25, kept below Claude Desktop's ~30 s
+# client timeout. Raise it for long-running operations such as `db_compact`.
 tool_timeout_secs = 3600
 
 [database]
-# Path to IronBase database file
-path = "./docjl_storage.mlite"
+# Required: path to the IronBase database file (.mlite).
+path = "./ironbase_data.mlite"
 
-# Path to audit log (optional)
-# audit_log_path = "./audit.log"
+# API key authentication. The whole section is optional.
+# API keys are not configured here: create them with the `admin_apikey_create` tool
+# (from localhost, with the admin key from `IRONBASE_ADMIN_KEY` / `--admin-key`).
+# See docs/ACL.md for permissions and per-collection rules.
+[security]
+# Require a valid API key (`Authorization: Bearer <key>`) for every tool call except
+# `admin_*` tools, which use the admin key. Default: false.
+require_api_key = false
+# How long validated API keys are cached, in seconds. Default: 60.
+# api_key_cache_ttl = 60
 
-# Require authentication (set to false for development)
-require_auth = true
+# HTTPS. The whole section is optional.
+[tls]
+# Serve HTTPS instead of HTTP. Default: false. When true, both files are required.
+enabled = false
+# PEM certificate and private key.
+# cert_file = "/path/to/cert.pem"
+# key_file = "/path/to/key.pem"
 
-# API Keys
-[[api_keys]]
-key = "test_key_12345"
-name = "Development Key"
-allowed_commands = [
-    "mcp_docjl_list_documents",
-    "mcp_docjl_get_document",
-    "mcp_docjl_insert_block",
-    "mcp_docjl_update_block",
-    "mcp_docjl_move_block",
-    "mcp_docjl_delete_block",
-    "mcp_docjl_list_headings",
-    "mcp_docjl_search_blocks",
-    "mcp_docjl_validate_references",
-    "mcp_docjl_validate_schema",
-    "mcp_docjl_get_audit_log",
-]
-allowed_documents = ["*"]  # Wildcard for all documents
-
-[api_keys.rate_limit]
-requests_per_minute = 100
-writes_per_minute = 10
-
-# Example: Restricted API key for read-only access
-[[api_keys]]
-key = "readonly_key_67890"
-name = "Read-Only Key"
-allowed_commands = [
-    "mcp_docjl_list_documents",
-    "mcp_docjl_get_document",
-    "mcp_docjl_list_headings",
-    "mcp_docjl_search_blocks",
-]
-allowed_documents = ["doc_1", "doc_2"]  # Only specific documents
-
-[api_keys.rate_limit]
-requests_per_minute = 50
-writes_per_minute = 0  # No writes allowed
+# Logging. The whole section is optional.
+[logging]
+# fsync every log write, for crash debugging. Takes effect only when RUST_LOG
+# contains "debug"; IRONBASE_SYNC_LOG=1 forces it regardless. Slow. Default: false.
+# sync = false
+# ironbase-core log level: error, warn, info, debug, trace. Default: warn.
+# The IRONBASE_LOG_LEVEL env var takes precedence.
+# core_level = "warn"
 
 # Automatic storage compaction (reclaims dead bytes from updates/deletes).
-# The whole section is optional — omitting it uses these same defaults.
+# The whole section is optional; omitting it uses these same defaults.
 [compaction]
 enabled = true
 # Trigger compaction when file_size / live_bytes reaches this ratio.
@@ -71,3 +69,24 @@ min_file_size_mb = 100
 check_interval_secs = 300
 # Minimum gap between two auto-compactions (seconds).
 cooldown_secs = 1800
+
+# Embedding provider, required for embedding, auto-embed, RAG and hybrid search tools.
+# Optional: without this section those tools report that no embedding manager is
+# available. Uncomment the section header and `provider` to enable it.
+# [embedding]
+# Provider: "ollama", "vllm" or "openai". Required when the section is present.
+# provider = "ollama"
+# Base URL of HTTP providers. Default: http://localhost:11434 (ollama),
+# http://localhost:8000 (vllm). Not used by openai.
+# base_url = "http://localhost:11434"
+# Model name, e.g. "bge-m3", "nomic-embed-text", "text-embedding-3-small".
+# model = "bge-m3"
+# Batch size for embedding requests and backfill jobs. Default: provider-specific.
+# batch_size = 32
+# Request timeout in seconds. Default: 120.
+# timeout_secs = 120
+# Retries on transient errors, with exponential backoff from the base delay (ms).
+# max_retries = 3
+# retry_base_delay_ms = 500
+# API key: Bearer token for vllm; required for openai (or set OPENAI_API_KEY).
+# api_key = "sk-..."
