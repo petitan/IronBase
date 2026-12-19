@@ -144,8 +144,9 @@ fn check(path: &Path, model: &Model, why: &str) -> Result<(), TestCaseError> {
             .filter(|(_, v)| v.1 == w)
             .map(|(id, _)| *id)
             .collect();
+        // Without a limit the search returns at most 10 hits
         let found = ids(c
-            .fulltext_search("t", word, None, None, None, None)
+            .fulltext_search("t", word, Some(model.len()), None, None, None)
             .unwrap()
             .into_iter()
             .map(|(d, _, _)| d));
