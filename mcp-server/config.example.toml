@@ -1,13 +1,17 @@
 # IronBase MCP Server configuration example
 #
-# Copy to `config.toml` and edit. The server looks for the file at the path given by
-# `--config` / `MCP_CONFIG` (default: `config.toml` in the working directory), then next
-# to the executable. Without a config file it runs on built-in defaults
-# (0.0.0.0:8080, database from `IRONBASE_PATH` or `ironbase_data.mlite`).
+# Copy to `config.toml` and edit.
 #
-# HTTP mode reads every section. `--stdio` mode reads only `[embedding]`.
+# HTTP mode (default) reads every section. It looks for the file at the path given by
+# `--config` / `MCP_CONFIG` (default: `config.toml` in the working directory), then
+# next to the executable. Without a config file it runs on built-in defaults
+# (0.0.0.0:8080, database from `IRONBASE_PATH` or `ironbase_data.mlite`).
 # CLI flags / env vars override the file: `--port`/`MCP_PORT`, `--host`/`MCP_HOST`,
 # `--db`/`IRONBASE_PATH`.
+#
+# `--stdio` mode reads only `[embedding]` and `[compaction]`, from the path in the
+# `MCP_CONFIG` env var (default: `config.toml` in the working directory). It takes the
+# database from `--db` / `IRONBASE_PATH`, not from `[database]`.
 #
 # Optional settings are shown commented out with their default value; uncomment to
 # change them. The schema is `TomlConfig` in `src/http_server/config.rs`; the test
@@ -21,12 +25,15 @@ port = 8080
 # Max request body size (B, KB, MB, GB). Default: 10MB.
 # 1GB suits batch operations with large payloads.
 max_body_size = "1GB"
-# Tool execution timeout in seconds. Default: 25, kept below Claude Desktop's ~30 s
-# client timeout. Raise it for long-running operations such as `db_compact`.
-tool_timeout_secs = 3600
+# Tool execution timeout in seconds. Default: 25, kept below the ~30 s timeout of MCP
+# clients such as Claude Desktop: a longer value lets a tool keep running after the
+# client gave up and retried. Long operations (`db_compact`, embedding backfills) run
+# as background jobs and do not need a longer timeout.
+# tool_timeout_secs = 25
 
 [database]
-# Required: path to the IronBase database file (.mlite).
+# Required: path to the IronBase database file (.mlite). A missing file is created
+# empty, so when replacing an older config, keep the path of your existing database.
 path = "./ironbase_data.mlite"
 
 # API key authentication. The whole section is optional.

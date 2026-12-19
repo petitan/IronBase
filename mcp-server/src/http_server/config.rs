@@ -278,32 +278,37 @@ mod tests {
         Ok(config)
     }
 
-    /// Uncomment the commented-out settings (`# key = value`, `# [section]`)
-    /// so that they are checked against the schema too.
+    /// Uncomment the commented-out settings so that they are checked against
+    /// the schema too. A comment counts as a setting when its text, on its
+    /// own, is a TOML key/value or table header (any key spelling, spacing or
+    /// indentation); prose comments are not valid TOML and stay comments.
     fn uncomment_settings(content: &str) -> String {
         content
             .lines()
             .map(|line| {
-                let Some(rest) = line.strip_prefix('#') else {
+                let Some(text) = line.trim_start().strip_prefix('#') else {
                     return line.to_string();
                 };
-                let rest = rest.trim_start();
-                let is_section = rest.starts_with('[')
-                    && rest.trim_end().ends_with(']')
-                    && rest[1..rest.trim_end().len() - 1]
-                        .chars()
-                        .all(|c| c.is_ascii_lowercase() || c == '_');
-                let is_setting = rest.split_once(" = ").is_some_and(|(key, _)| {
-                    !key.is_empty() && key.chars().all(|c| c.is_ascii_lowercase() || c == '_')
-                });
-                if is_section || is_setting {
-                    rest.to_string()
-                } else {
-                    line.to_string()
+                let text = text.trim();
+                match text.parse::<toml::Table>() {
+                    Ok(table) if !table.is_empty() => text.to_string(),
+                    _ => line.to_string(),
                 }
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn uncomment_settings_finds_every_setting_spelling() {
+        let content = "# prose: not a setting\n  #  [embedding]\n#provider=\"ollama\"\n\
+                       #   \"quoted-key\" = 1\n# Default: 25\n";
+        let out = uncomment_settings(content);
+        assert_eq!(
+            out,
+            "# prose: not a setting\n[embedding]\nprovider=\"ollama\"\n\
+             \"quoted-key\" = 1\n# Default: 25"
+        );
     }
 
     const EXAMPLE: &str = include_str!("../../config.example.toml");
