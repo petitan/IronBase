@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — `mcp-server/config.example.toml` described an old server (documentation and test only)
+
+The example config was left over from the old "MCP DOCJL" server. The current server ignores all of these keys:
+- `require_auth` under `[database]`
+- `[[api_keys]]`, with `mcp_docjl_*` commands
+- `[api_keys.rate_limit]`
+
+A copy of the example therefore ran without authentication, while appearing to require it.
+
+- The example now follows `TomlConfig` (`src/http_server/config.rs`), with comments: `[server]`, `[database]`, `[security]`, `[tls]`, `[logging]`, `[compaction]`, `[embedding]`.
+  - Optional settings are shown commented out, with their defaults.
+  - API keys are created with the `admin_apikey_create` tool (`docs/ACL.md`), not in the config.
+- The Windows installer's default config (`wix/config.default.toml`) had the same problem: `require_auth` and `[logging] level`. It now uses `[security] require_api_key` and a commented-out `[logging] core_level`. Its behavior is unchanged.
+- New test `config_example_matches_schema` (and the same check for the Windows default): parses the file into `TomlConfig` and fails on any key the server would ignore, using the `serde_ignored` dev-dependency. It checks the commented-out settings too, by uncommenting them first.
+- The server itself still accepts unknown keys. Rejecting them (`deny_unknown_fields`) would stop existing configs from loading: those copied from the old example, and installed Windows defaults.
+
 ### Added — Tuti TUI: schema editor (tuti-tui 0.3.522, mcp-server 1.0.710)
 
 - Actions menu `a`, then `m`: the selected collection's JSON Schema in a multi-line editor (`schema_get`), saved
