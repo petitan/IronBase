@@ -3940,7 +3940,8 @@ async fn test_sorted_document_reload_breaks_ties_by_id() {
 async fn test_filtered_document_reload_counts_in_the_same_find() {
     let server = two_collections();
     let mut app = app_with_server(&server).await;
-    app.active_filter = Some(json!({"even": true}));
+    // More matches than one page: the total is the response's, not the page's
+    app.active_filter = Some(json!({"n": {"$gt": 1}}));
     server.clear_calls();
 
     app.reload_documents();
@@ -3950,7 +3951,40 @@ async fn test_filtered_document_reload_counts_in_the_same_find() {
     assert_eq!(finds.len(), 1);
     assert_eq!(finds[0]["include_total"], true);
     assert!(server.calls_to("count").is_empty());
-    assert_eq!(app.total_docs, 15);
+    assert!(app.documents.len() < 28, "{}", app.documents.len());
+    assert_eq!(app.total_docs, 28);
+}
+
+/// Without a filter the page and the collection's count come from one
+/// `find` too
+#[tokio::test]
+async fn test_unfiltered_document_reload_counts_in_the_same_find() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    server.clear_calls();
+
+    app.reload_documents();
+    app.settle().await;
+
+    let finds = server.calls_to("find");
+    assert_eq!(finds.len(), 1);
+    assert_eq!(finds[0]["include_total"], true);
+    assert!(app.documents.len() < 30, "{}", app.documents.len());
+    assert_eq!(app.total_docs, 30);
+}
+
+/// A load that failed counted nothing: the title does not show `1/0`
+#[tokio::test]
+async fn test_page_count_is_unknown_after_a_failed_load() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    *server.failing_find.lock().unwrap() = Some("visits".to_string());
+
+    press(&mut app, KeyCode::Down).await;
+
+    let screen = render_to_string(&app, 120, 36);
+    let title = t().documents_title(1, None, false);
+    assert!(screen.contains(title.trim()), "{screen}");
 }
 
 /// While the next collection loads, the title does not show the old
@@ -3973,8 +4007,10 @@ async fn test_page_count_is_unknown_while_another_collection_loads() {
     assert!(screen.contains(title.trim()), "{screen}");
 
     app.settle().await;
+    // The new collection's own count: five documents, one page
     let screen = render_to_string(&app, 120, 36);
-    assert!(!screen.contains("/?"), "{screen}");
+    let title = t().documents_title(1, Some(1), false);
+    assert!(screen.contains(title.trim()), "{screen}");
 }
 
 /// An empty list that is loading says so instead of "no documents"

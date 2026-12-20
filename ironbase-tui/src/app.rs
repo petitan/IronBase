@@ -1291,6 +1291,7 @@ impl App {
         self.detail_scroll = 0;
         self.detail_doc = None;
         self.total_docs = 0;
+        self.total_docs_of = None;
         self.active_filter = None;
         self.active_sort = None;
     }
@@ -1452,18 +1453,17 @@ impl App {
         self.tasks.is_running(Slot::Documents)
     }
 
-    /// Whether `total_docs` counts what the list shows now: not while a
-    /// reload for another collection or filter runs (the old count stays
-    /// until the new page arrives)
+    /// Whether `total_docs` counts what the list shows now: only when it was
+    /// read for the current collection and filter. Not while a reload for
+    /// another one runs (the old count stays until the new page arrives),
+    /// nor after a load that failed.
     pub fn total_docs_known(&self) -> bool {
-        !self.documents_loading()
-            || self
-                .total_docs_of
-                .as_ref()
-                .is_some_and(|(collection, filter)| {
-                    self.current_collection_name() == Some(collection.as_str())
-                        && *filter == self.active_filter
-                })
+        self.total_docs_of
+            .as_ref()
+            .is_some_and(|(collection, filter)| {
+                self.current_collection_name() == Some(collection.as_str())
+                    && *filter == self.active_filter
+            })
     }
 
     /// Refresh collections + documents and surface a failure
@@ -2661,8 +2661,9 @@ async fn fetch_documents(
     request: &DocumentsRequest,
 ) -> anyhow::Result<DocumentsPage> {
     if let Some(filter) = &request.filter {
-        // The page and the number of matches come from one request, so the
-        // count is the one the page was read against
+        // The page and the number of matches come from one request, not two
+        // the list could be written between (the server still reads them
+        // separately: #309)
         let (documents, total) = find_page_counted(
             db,
             &request.collection,
@@ -2679,7 +2680,7 @@ async fn fetch_documents(
             counted: (request.collection.clone(), request.filter.clone()),
         })
     } else {
-        let documents = find_page(
+        let (documents, total) = find_page_counted(
             db,
             &request.collection,
             &serde_json::json!({}),
@@ -2688,12 +2689,13 @@ async fn fetch_documents(
             request.sort.as_ref(),
         )
         .await?;
-        // No filter - get total collection count
-        let (doc_count, index_names) = db.load_collection_details(&request.collection).await?;
+        // The index names for the collection list; its count is the one the
+        // page came with
+        let (_, index_names) = db.load_collection_details(&request.collection).await?;
         Ok(DocumentsPage {
             documents,
-            total: doc_count,
-            details: Some((doc_count, index_names)),
+            total,
+            details: Some((total, index_names)),
             counted: (request.collection.clone(), None),
         })
     }
