@@ -136,7 +136,8 @@ pub trait Messages: Sync + sealed::Sealed {
     fn no_collections(&self) -> &'static str;
     fn indexes_title(&self) -> &'static str;
     fn no_indexes(&self) -> &'static str;
-    fn documents_title(&self, page: usize, pages: usize, filtered: bool) -> String;
+    /// `pages` is `None` while the count is not known
+    fn documents_title(&self, page: usize, pages: Option<usize>, filtered: bool) -> String;
     fn no_documents(&self) -> &'static str;
     fn select_collection(&self) -> &'static str;
     /// The detail pane title; `matches` is (current, total) while searching
@@ -799,8 +800,8 @@ mod tests {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
         assert_ne!(hu.no_collections(), en.no_collections());
         assert_ne!(
-            hu.documents_title(1, 2, true),
-            en.documents_title(1, 2, true)
+            hu.documents_title(1, Some(2), true),
+            en.documents_title(1, Some(2), true)
         );
         assert_eq!(en.detail_title(Some((2, 5))), " Details [2/5] ");
         assert_eq!(hu.detail_title(None), " Részletek ");

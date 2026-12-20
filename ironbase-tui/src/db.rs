@@ -17,6 +17,17 @@ use ironbase_mcp_types::Tool;
 use serde_json::Value;
 use std::path::Path;
 
+/// `sort` with `_id` as its last key (unless `_id` is a key already):
+/// documents equal in the sort keys then keep one order, so pages read with
+/// `skip` neither repeat nor skip any of them
+pub(crate) fn sort_with_id_tiebreak(sort: &Value) -> Value {
+    let mut sort = sort.clone();
+    if let Some(keys) = sort.as_object_mut() {
+        keys.entry("_id").or_insert(Value::from(1));
+    }
+    sort
+}
+
 /// Collection information for display
 #[derive(Debug, Clone)]
 pub struct CollectionInfo {

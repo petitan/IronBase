@@ -14,7 +14,7 @@
 //! go to a JSON-lines spool file first while the field names are gathered,
 //! then the header and the rows are written (only the names are in memory).
 
-use crate::db::DbWrapper;
+use crate::db::{sort_with_id_tiebreak, DbWrapper};
 use crate::i18n::{t, Op};
 use crate::modals::export::ExportFormat;
 use ironbase_mcp_types::params::FindParams;
@@ -168,18 +168,11 @@ impl ExportJob<'_> {
                 type_index: 0,
                 last: None,
             },
-            Some(sort) => {
-                // `_id` last, so documents equal in the sort keep one order
-                let mut sort = sort.clone();
-                if let Some(keys) = sort.as_object_mut() {
-                    keys.entry("_id").or_insert(json!(1));
-                }
-                Cursor::Offset {
-                    sort,
-                    skip: 0,
-                    done: false,
-                }
-            }
+            Some(sort) => Cursor::Offset {
+                sort: sort_with_id_tiebreak(sort),
+                skip: 0,
+                done: false,
+            },
         }
     }
 

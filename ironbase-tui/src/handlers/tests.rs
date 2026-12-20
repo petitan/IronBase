@@ -3824,7 +3824,8 @@ async fn test_a_sort_without_conditions_applies() {
     assert_eq!(app.active_sort, Some(json!({"n": -1})));
     assert_eq!(app.documents[0]["n"], 29);
     let finds = server.calls_to("find");
-    assert_eq!(finds[0]["sort"], json!({"n": -1}));
+    // `_id` breaks the ties of the chosen sort
+    assert_eq!(finds[0]["sort"], json!({"n": -1, "_id": 1}));
     assert_eq!(finds[0]["query"], json!({}));
 }
 
@@ -3862,11 +3863,12 @@ async fn test_filter_keys_build_or_groups_negation_and_value_types() {
     assert!(screen.contains("── VAGY ──"), "{screen}");
     assert!(screen.contains("NEM even"), "{screen}");
 
-    // The search sends the grouped query
+    // The search sends the grouped query (one find, with the total)
     server.clear_calls();
     press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(server.calls_to("find")[0]["include_total"], true);
     assert_eq!(
-        server.calls_to("count")[0]["query"],
+        server.calls_to("find")[0]["query"],
         json!({"$or": [{"n": 1}, {"$and": [{"n": 2}, {"$nor": [{"even": true}]}]}]})
     );
 
@@ -3911,4 +3913,121 @@ async fn test_search_with_an_invalid_condition_shows_the_error() {
         Some(t().filter_size_must_be_count())
     );
     assert!(server.calls_to("find").is_empty());
+}
+
+// === Document list paging and totals ===
+
+/// A reload of a sorted list sends the sort with `_id` as the tie-break, so
+/// skip/limit pages never repeat or drop documents with equal sort values
+#[tokio::test]
+async fn test_sorted_document_reload_breaks_ties_by_id() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.active_sort = Some(json!({"even": 1}));
+    server.clear_calls();
+
+    app.reload_documents();
+    app.settle().await;
+
+    let finds = server.calls_to("find");
+    assert_eq!(finds.len(), 1);
+    assert_eq!(finds[0]["sort"], json!({"even": 1, "_id": 1}));
+}
+
+/// A filtered reload takes the page and the total from one `find` with
+/// `include_total`, so the count cannot disagree with the page
+#[tokio::test]
+async fn test_filtered_document_reload_counts_in_the_same_find() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    // More matches than one page: the total is the response's, not the page's
+    app.active_filter = Some(json!({"n": {"$gt": 1}}));
+    server.clear_calls();
+
+    app.reload_documents();
+    app.settle().await;
+
+    let finds = server.calls_to("find");
+    assert_eq!(finds.len(), 1);
+    assert_eq!(finds[0]["include_total"], true);
+    assert!(server.calls_to("count").is_empty());
+    assert!(app.documents.len() < 28, "{}", app.documents.len());
+    assert_eq!(app.total_docs, 28);
+}
+
+/// Without a filter the page and the collection's count come from one
+/// `find` too
+#[tokio::test]
+async fn test_unfiltered_document_reload_counts_in_the_same_find() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    server.clear_calls();
+
+    app.reload_documents();
+    app.settle().await;
+
+    let finds = server.calls_to("find");
+    assert_eq!(finds.len(), 1);
+    assert_eq!(finds[0]["include_total"], true);
+    assert!(app.documents.len() < 30, "{}", app.documents.len());
+    assert_eq!(app.total_docs, 30);
+}
+
+/// A load that failed counted nothing: the title does not show `1/0`
+#[tokio::test]
+async fn test_page_count_is_unknown_after_a_failed_load() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    *server.failing_find.lock().unwrap() = Some("visits".to_string());
+
+    press(&mut app, KeyCode::Down).await;
+
+    let screen = render_to_string(&app, 120, 36);
+    let title = t().documents_title(1, None, false);
+    assert!(screen.contains(title.trim()), "{screen}");
+}
+
+/// While the next collection loads, the title does not show the old
+/// collection's page count and the empty list says it is loading
+#[tokio::test]
+async fn test_page_count_is_unknown_while_another_collection_loads() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    let known = render_to_string(&app, 120, 36);
+    assert!(!known.contains("/?"), "{known}");
+
+    crate::handlers::handle_key(
+        &mut app,
+        crossterm::event::KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+    )
+    .await;
+    assert!(app.documents_loading());
+    let screen = render_to_string(&app, 120, 36);
+    let title = t().documents_title(1, None, false);
+    assert!(screen.contains(title.trim()), "{screen}");
+
+    app.settle().await;
+    // The new collection's own count: five documents, one page
+    let screen = render_to_string(&app, 120, 36);
+    let title = t().documents_title(1, Some(1), false);
+    assert!(screen.contains(title.trim()), "{screen}");
+}
+
+/// An empty list that is loading says so instead of "no documents"
+#[tokio::test]
+async fn test_empty_document_list_shows_loading_while_reloading() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    *server.failing_find.lock().unwrap() = Some("visits".to_string());
+    press(&mut app, KeyCode::Down).await;
+    assert!(app.documents.is_empty());
+    *server.failing_find.lock().unwrap() = None;
+
+    app.reload_documents();
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().loading()), "{screen}");
+    assert!(!screen.contains(t().no_documents()), "{screen}");
+
+    app.settle().await;
+    assert_eq!(app.documents.len(), 5);
 }
