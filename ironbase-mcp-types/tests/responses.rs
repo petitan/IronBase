@@ -271,6 +271,13 @@ fn collection_management() {
         "new_collection",
     );
 
+    let set =
+        same_bytes::<<tools::SchemaSet as Tool>::Resp>(r#"{"success":true,"schema_set":true}"#);
+    assert!(set.schema_set);
+    let removed = same_bytes::<SchemaSetResponse>(r#"{"success":true,"schema_set":false}"#);
+    assert!(!removed.schema_set);
+    requires::<SchemaSetResponse>(r#"{"success":true,"schema_set":true}"#, "schema_set");
+
     let none = same_bytes::<<tools::SchemaGet as Tool>::Resp>(r#"{"schema":null}"#);
     assert_eq!(none.schema, None);
     let nested = same_bytes::<SchemaGetResponse>(

@@ -17,6 +17,7 @@ pub mod listener;
 pub mod new_collection;
 pub mod query;
 pub mod rag;
+pub mod schema;
 pub mod script;
 pub mod search;
 pub mod server_info;

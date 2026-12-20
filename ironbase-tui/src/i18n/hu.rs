@@ -425,6 +425,21 @@ impl Messages for Hu {
     fn rename_collection_title(&self, name: &str) -> String {
         format!("Kollekció átnevezése: {name}")
     }
+    fn schema_title(&self, collection: &str) -> String {
+        format!("Séma: {collection}")
+    }
+    fn schema_hint(&self) -> &'static str {
+        "Üres szöveg vagy null: a séma eltávolítása"
+    }
+    fn schema_conflict(&self) -> &'static str {
+        "A sémát közben más is módosította – Ctrl+S újra: felülírás"
+    }
+    fn schema_saved(&self, collection: &str) -> String {
+        format!("Séma mentve: {collection}")
+    }
+    fn schema_removed(&self, collection: &str) -> String {
+        format!("Séma eltávolítva: {collection}")
+    }
     fn collection_name_hint(&self) -> &'static str {
         "Adj meg egy nevet (a-z, 0-9, _, -)"
     }
@@ -1791,6 +1806,7 @@ impl Messages for Hu {
             Action::EditAcl => "A kollekció ACL-jének szerkesztése",
             Action::NewCollection => "Kollekció létrehozása",
             Action::RenameCollection => "Kollekció átnevezése",
+            Action::Schema => "Séma (JSON Schema) szerkesztése",
             Action::Indexes => "Indexkezelés",
             Action::Query => "Lekérdezés (JSON)",
             Action::Export => "Kollekció exportálása",

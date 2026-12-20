@@ -10,7 +10,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ironbase_mcp_types::params::{
     AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams, CollectionRenameParams,
     DeleteParams, FulltextSearchParams, IndexCreateArgs, IndexDropParams, IndexListParams,
-    InsertOneParams, SchemaGetParams, SearchParams, UpdateOneParams, VectorSearchParams,
+    InsertOneParams, SchemaGetParams, SchemaSetParams, SearchParams, UpdateOneParams,
+    VectorSearchParams,
 };
 use ironbase_mcp_types::responses::{
     AutoEmbedStatusResponse, BTreeIndexCreated, CollectionCreateResponse, CollectionDropResponse,
@@ -18,14 +19,14 @@ use ironbase_mcp_types::responses::{
     DeleteResponse, EmbedModelsListResponse, FindResponse, Flag, FulltextHit, FulltextIndexCreated,
     FulltextSearchResponse, FuzzyIndexCreated, HnswParams, IndexCreateResponse, IndexDropResponse,
     IndexListAll, IndexListResponse, IndexStatsRefreshResponse, InsertOneResponse, MatchScope,
-    ModelInfo, SchemaGetResponse, ScorePosition, SearchBody, SearchDocument, SearchPassage,
-    SearchResponse, SearchVerdict, TypedIndexList, UpdateOneResponse, VectorIndexCreated,
-    VectorSearchHit, VectorSearchResponse,
+    ModelInfo, SchemaGetResponse, SchemaSetResponse, ScorePosition, SearchBody, SearchDocument,
+    SearchPassage, SearchResponse, SearchVerdict, TypedIndexList, UpdateOneResponse,
+    VectorIndexCreated, VectorSearchHit, VectorSearchResponse,
 };
 use ironbase_mcp_types::tools::{
     AutoEmbedStatus, CollectionCreate, CollectionDrop, CollectionList, CollectionRename, Count,
     DeleteOne, EmbedModelsList, Find, FulltextSearch, IndexCreate, IndexDrop, IndexList,
-    IndexStatsRefresh, InsertOne, SchemaGet, Search, UpdateOne, VectorSearch,
+    IndexStatsRefresh, InsertOne, SchemaGet, SchemaSet, Search, UpdateOne, VectorSearch,
 };
 use ironbase_mcp_types::Tool;
 use ratatui::{backend::TestBackend, Terminal};
@@ -44,7 +45,7 @@ use std::sync::{Arc, Mutex};
 /// of the field), vector_search (dot product) and search (substring of any
 /// string field; the document's `content` is its passage), and what the RAG
 /// modal loads when it opens: embed_models_list (one provider, `length`) and
-/// auto_embed_status (not configured), and schema_get (no schema). Any tool can be scripted with
+/// auto_embed_status (not configured), and schema_get / schema_set (stored). Any tool can be scripted with
 /// [`FakeServer::respond`] / [`FakeServer::fail`] (scripted answers win over
 /// the built-in ones); an unscripted, unknown tool is an error. Every call is
 /// logged.
@@ -57,6 +58,8 @@ pub(crate) struct FakeServer {
     /// A `find` page longer than this many bytes (its documents' JSON)
     /// fails with the server's response byte limit
     pub(crate) max_find_bytes: Mutex<Option<usize>>,
+    /// collection -> the JSON Schema `schema_set` stored for it
+    pub(crate) schemas: Mutex<HashMap<String, Value>>,
     /// tool name -> canned result (`Ok`) or tool error (`Err`)
     scripted: Mutex<HashMap<String, Result<Value, String>>>,
     /// (tool name, arguments) of every call, in order
@@ -470,10 +473,32 @@ impl FakeServer {
                     config: (),
                 })
             }
-            // No collection has a schema
+            // The schema `schema_set` stored (none by default)
             SchemaGet::NAME => {
-                let _: SchemaGetParams = parse(args)?;
-                to_result(SchemaGetResponse { schema: None })
+                let p: SchemaGetParams = parse(args)?;
+                let schema = self.schemas.lock().unwrap().get(&p.collection).cloned();
+                to_result(SchemaGetResponse { schema })
+            }
+            SchemaSet::NAME => {
+                let p: SchemaSetParams = parse(args)?;
+                let mut schemas = self.schemas.lock().unwrap();
+                let schema_set = match p.schema.filter(|s| !s.is_null()) {
+                    Some(schema) if !schema.is_object() => {
+                        return Err("Schema must be a JSON object".to_string())
+                    }
+                    Some(schema) => {
+                        schemas.insert(p.collection, schema);
+                        true
+                    }
+                    None => {
+                        schemas.remove(&p.collection);
+                        false
+                    }
+                };
+                to_result(SchemaSetResponse {
+                    success: true,
+                    schema_set,
+                })
             }
             other => Err(format!("unexpected tool: {}", other)),
         }

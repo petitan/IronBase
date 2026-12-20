@@ -23,6 +23,18 @@ A copy of the example therefore ran without authentication, while appearing to r
 - New test `config_example_matches_schema` (and the same check for the Windows default): parses the file into `TomlConfig` and fails on any key the server would ignore, using the `serde_ignored` dev-dependency. It checks the commented-out settings too, by uncommenting them first.
 - The server itself still accepts unknown keys. Rejecting them (`deny_unknown_fields`) would stop existing configs from loading: those copied from the old example, and installed Windows defaults.
 
+### Added — Tuti TUI: schema editor (tuti-tui 0.3.522, mcp-server 1.0.710)
+
+- Actions menu `a`, then `m`: the selected collection's JSON Schema in a multi-line editor (`schema_get`), saved
+  with Ctrl+S (`schema_set`). An empty text or `null` removes the schema. Invalid JSON is not sent; a server
+  refusal (a schema that is not an object, an unknown type) stays in the editor; unsaved changes need a second Esc.
+- A save first reads the schema again: when another client changed it since it was loaded, the first Ctrl+S warns and
+  the second overwrites (as in the document editor). A collection dropped meanwhile fails there, so the save does not
+  re-create it (`schema_set` itself still creates a missing collection, see petitan/IronBase#320).
+- `schema_set` has a typed response (`SchemaSetResponse` in `ironbase-mcp-types`); the server builds its answer
+  from it, the wire format is unchanged. New golden cases pin its errors, the omitted `schema` (removes it), and
+  that a `schema_set` on a collection that does not exist creates it (unchanged behaviour).
+
 ### Added — Tuti TUI: rename a collection (tuti-tui 0.3.521, mcp-server 1.0.709)
 
 - Actions menu `a`, then `n`: renames the selected collection with `collection_rename` (the dialog starts with the
