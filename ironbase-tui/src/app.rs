@@ -1298,18 +1298,29 @@ impl App {
             old_collection: from.clone(),
             new_collection: to.clone(),
         };
-        match db.call::<CollectionRename>(&args).await {
-            Ok(_) => {
-                self.close_modal();
-                if let Some(entry) = self.collections.iter_mut().find(|c| c.name == from) {
-                    entry.name = to.clone();
-                }
-                self.set_status(t().collection_renamed(&from, &to));
-                self.reload_collections_async().await;
-            }
+        let error = match db.call::<CollectionRename>(&args).await {
+            Ok(_) => None,
             Err(e) => {
-                self.set_new_collection_error(t().failed(Op::Rename, &e));
+                // An error does not prove the rename did not happen (a lost
+                // answer, or a failed ACL/RAG move after it): ask the server
+                let names = db.list_collections().await.unwrap_or_default();
+                let renamed =
+                    names.iter().any(|c| c.name == to) && !names.iter().any(|c| c.name == from);
+                if !renamed {
+                    self.set_new_collection_error(t().failed(Op::Rename, &e));
+                    return;
+                }
+                Some(e)
             }
+        };
+        self.close_modal();
+        if let Some(entry) = self.collections.iter_mut().find(|c| c.name == from) {
+            entry.name = to.clone();
+        }
+        self.set_status(t().collection_renamed(&from, &to));
+        self.reload_collections_async().await;
+        if let Some(e) = error {
+            self.set_error(t().failed(Op::Rename, &e));
         }
     }
 

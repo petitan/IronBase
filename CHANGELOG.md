@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and changes nothing.
 - `collection_rename` has a typed response (`CollectionRenameResponse` in `ironbase-mcp-types`); the server builds
   its answer from it, the wire format is unchanged (new golden cases, including the existing-target error).
+- **Bug (MCP server, access control):** `collection_rename` moves the collection's `_system.acl` entry and
+  `collection_drop` deletes it, but neither reloaded the live ACL rules: until a restart the renamed collection fell
+  back to the default rules (callers its own rules excluded could read it), and a re-created collection with the
+  dropped one's name kept the old rules. Both now reload the rules after a successful call, like `acl_set`.
+- **Bug (MCP server):** when moving the ACL entries or the RAG configuration to the new name failed after the
+  rename, `collection_rename` still answered with a clean success (`0` migrated). Now it answers with an error that
+  says the rename itself is done and which move failed; a system collection that does not exist yet still counts as
+  nothing to move.
+- An error answer to the rename is checked against the collection list: when the server did rename (a lost answer,
+  or a failed ACL/RAG move), the dialog closes on the renamed collection and the error is shown, instead of leaving
+  the old name, which a retry could no longer rename.
 
 ### Added — Tuti TUI: connection screen; URL, API key and TLS check changeable in the app (tuti-tui 0.3.520, mcp-server 1.0.708 — version only, for the release tag)
 

@@ -581,6 +581,68 @@ mod tests {
         assert_eq!(count("notes"), 0);
     }
 
+    /// `collection_rename` / `collection_drop` move or delete the collection's
+    /// `_system.acl` entry: the live rules follow at once (the renamed
+    /// collection fell back to the default rules until a restart, and a
+    /// re-created one kept the dropped one's rules)
+    #[test]
+    fn test_collection_rename_and_drop_reload_the_acl() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        let ctx = ServiceContext::localhost();
+        let call = |ctx: &ServiceContext, tool: &str, args: serde_json::Value| {
+            service.execute_tool(ctx, &ToolRequest::new(tool, args))
+        };
+        service
+            .adapter()
+            .insert_one("audit_logs", serde_json::json!({"msg": "secret"}))
+            .unwrap();
+        let set = call(
+            &ctx,
+            "acl_set",
+            serde_json::json!({"collection": "audit_logs",
+                "rules": [{"principal": "interface:localhost", "permissions": "admin"}]}),
+        );
+        assert!(set.is_success(), "acl_set failed");
+        let external_find = |collection: &str| {
+            call(
+                &external(),
+                "find",
+                serde_json::json!({"collection": collection, "filter": {}}),
+            )
+        };
+        assert!(matches!(
+            external_find("audit_logs"),
+            ToolResult::AccessDenied(_)
+        ));
+
+        let renamed = call(
+            &ctx,
+            "collection_rename",
+            serde_json::json!({"old_collection": "audit_logs", "new_collection": "audit_new"}),
+        );
+        assert!(renamed.is_success(), "collection_rename failed");
+        assert!(
+            matches!(external_find("audit_new"), ToolResult::AccessDenied(_)),
+            "the renamed collection lost its rules"
+        );
+
+        let dropped = call(
+            &ctx,
+            "collection_drop",
+            serde_json::json!({"collection": "audit_new"}),
+        );
+        assert!(dropped.is_success(), "collection_drop failed");
+        service
+            .adapter()
+            .insert_one("audit_new", serde_json::json!({"msg": "public"}))
+            .unwrap();
+        assert!(
+            external_find("audit_new").is_success(),
+            "a re-created collection kept the dropped one's rules"
+        );
+    }
+
     /// M2: every collection argument is checked, not only the first one.
     #[test]
     fn test_collections_from_args_lists_every_target() {

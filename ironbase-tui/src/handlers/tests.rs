@@ -2130,6 +2130,30 @@ async fn test_rename_collection_errors_stay_in_the_dialog() {
     assert_eq!(app.current_collection_name(), Some("users"));
 }
 
+/// A rename answered with an error that the server did carry out (a lost
+/// answer, or a failed ACL/RAG move after it) is taken from the collection
+/// list: the dialog closes on the renamed collection and the error is shown
+#[tokio::test]
+async fn test_rename_collection_error_after_a_done_rename_follows_the_server() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.open_rename_collection();
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "people").await;
+    // The server renames, then answers with an error
+    server.collections.lock().unwrap()[0].0 = "people".to_string();
+    server.fail(
+        "collection_rename",
+        "Collection 'users' was renamed to 'people', but moving its ACL entries failed: x",
+    );
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.current_collection_name(), Some("people"));
+    let error = app.error_message.clone().unwrap_or_default();
+    assert!(error.contains("moving its ACL entries failed"), "{error}");
+}
+
 // === Search tool group: the server's real shapes (mcp-server/tests/golden/response_wire.txt) ===
 
 /// "docs": three documents with a `bio`, a `name`, a `title`, a `content` and
