@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   numbers, `null` (a missing field gives no value), the `query` filter and its `filter` alias, `limit` (and `0`),
   an unknown field, an empty and a missing collection, and the missing `field` parameter. On an array field it
   returns the whole arrays, where MongoDB returns their elements: unchanged here, see petitan/IronBase#322.
+- Fixed (engine): `count_documents` counted documents that `find` did not match when one field had bounds of
+  different types, e.g. `{"f": {"$gt": "", "$gte": 0}}` (no value is both a string and a number, so nothing
+  matches). The planner kept only the tighter of `$gt`/`$gte` (or `$lt`/`$lte`) and dropped the other bound's type,
+  and the count fast path does not post-filter. Such a field now takes the scan path. Found by
+  `pbt_query_differential` on CI.
 - Fixed: the `distinct` tool schema (`tools/list`) now declares `limit`, which the server already accepted. The TUI
   sends a field name as typed (spaces around it are part of the name); only an all-space name is refused.
 
