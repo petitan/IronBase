@@ -6,13 +6,15 @@ use crate::mcp::{McpClient, McpError};
 use crate::state::index::IndexEntry;
 use anyhow::Result;
 use ironbase_mcp_types::params::{
-    CountParams, FindParams, IndexListParams, NoParams, VectorSearchParams,
+    CountParams, FindParams, IndexListParams, NoParams, SchemaGetParams, VectorSearchParams,
 };
 use ironbase_mcp_types::responses::{
     BTreeIndexStats, FulltextIndexInfo, IndexListResponse, IndexStatsResponse, VectorIndexInfo,
     VectorSearchHit,
 };
-use ironbase_mcp_types::tools::{CollectionList, Count, Find, IndexList, IndexStats, VectorSearch};
+use ironbase_mcp_types::tools::{
+    CollectionList, Count, Find, IndexList, IndexStats, SchemaGet, VectorSearch,
+};
 use ironbase_mcp_types::Tool;
 use serde_json::Value;
 use std::path::Path;
@@ -292,6 +294,16 @@ impl DbWrapper {
         Ok(result)
     }
 
+    /// The field paths the collection's JSON Schema (`schema_set`) declares;
+    /// none when it has no schema
+    pub async fn schema_fields(&self, collection: &str) -> Result<Vec<String>> {
+        let args = SchemaGetParams {
+            collection: collection.to_string(),
+        };
+        let schema = self.client.call::<SchemaGet>(&args).await?.schema;
+        Ok(schema.as_ref().map(schema_field_paths).unwrap_or_default())
+    }
+
     /// Search collections by name (case-insensitive substring match)
     pub async fn search_collections(&self, query: &str) -> Result<Vec<CollectionInfo>> {
         let query_lower = query.to_lowercase();
@@ -310,6 +322,51 @@ impl DbWrapper {
         self.client.close().await?;
         Ok(())
     }
+}
+
+/// How deep [`schema_field_paths`] follows nested subschemas
+const MAX_SCHEMA_DEPTH: usize = 32;
+
+/// The field paths a JSON Schema declares, sorted: the keys of `properties`,
+/// dotted into nested objects; array `items` and the branches of
+/// `allOf` / `anyOf` / `oneOf` add their fields at the same path (as a
+/// filter reaches into array elements with dot notation). `$ref` is not
+/// followed.
+pub(crate) fn schema_field_paths(schema: &Value) -> Vec<String> {
+    fn walk(node: &Value, prefix: &str, depth: usize, out: &mut Vec<String>) {
+        if depth > MAX_SCHEMA_DEPTH {
+            return;
+        }
+        if let Some(properties) = node.get("properties").and_then(Value::as_object) {
+            for (key, sub) in properties {
+                let path = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                walk(sub, &path, depth + 1, out);
+                out.push(path);
+            }
+        }
+        if let Some(items) = node.get("items") {
+            walk(items, prefix, depth + 1, out);
+        }
+        for branch in ["allOf", "anyOf", "oneOf"] {
+            for sub in node
+                .get(branch)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                walk(sub, prefix, depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(schema, "", 0, &mut out);
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Recursively collect field names and types
@@ -376,4 +433,65 @@ fn get_nested<'a>(document: &'a serde_json::Map<String, Value>, path: &str) -> O
         cur = cur.get(part)?;
     }
     Some(cur)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_schema_field_paths_follow_nested_objects_items_and_branches() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "address": {"type": "object", "properties": {"city": {"type": "string"}}},
+                "tags": {"type": "array", "items": {"type": "object", "properties": {"label": {}}}},
+                "contact": {"anyOf": [
+                    {"properties": {"email": {}}},
+                    {"properties": {"phone": {}}}
+                ]}
+            },
+            "allOf": [{"properties": {"created": {}}}]
+        });
+        assert_eq!(
+            schema_field_paths(&schema),
+            [
+                "address",
+                "address.city",
+                "contact",
+                "contact.email",
+                "contact.phone",
+                "created",
+                "name",
+                "tags",
+                "tags.label"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_schema_field_paths_without_properties_is_empty() {
+        assert!(schema_field_paths(&json!({"type": "object"})).is_empty());
+        assert!(schema_field_paths(&json!(true)).is_empty());
+        assert!(schema_field_paths(&json!({"properties": [1, 2]})).is_empty());
+    }
+
+    /// A schema nested deeper than the limit stops there instead of
+    /// recursing without bound
+    #[test]
+    fn test_schema_field_paths_stop_at_the_depth_limit() {
+        let mut schema = json!({});
+        for _ in 0..200 {
+            schema = json!({"items": schema});
+        }
+        assert!(schema_field_paths(&schema).is_empty());
+        let mut schema = json!({"type": "string"});
+        for _ in 0..40 {
+            schema = json!({"properties": {"a": schema}});
+        }
+        let paths = schema_field_paths(&schema);
+        assert_eq!(paths.len(), MAX_SCHEMA_DEPTH + 1);
+    }
 }

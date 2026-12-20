@@ -4031,3 +4031,40 @@ async fn test_empty_document_list_shows_loading_while_reloading() {
     app.settle().await;
     assert_eq!(app.documents.len(), 5);
 }
+
+/// The filter suggests the fields the collection's schema declares, also
+/// the ones no document has yet, next to the fields of the documents
+#[tokio::test]
+async fn test_filter_suggests_the_fields_the_schema_declares() {
+    let server = two_collections();
+    server.respond(
+        "schema_get",
+        json!({"schema": {"type": "object", "properties": {
+            "nickname": {"type": "string"},
+            "address": {"type": "object", "properties": {"city": {"type": "string"}}}
+        }}}),
+    );
+    let mut app = app_with_server(&server).await;
+    open_filter(&mut app).await;
+
+    assert_eq!(server.calls_to("schema_get")[0]["collection"], "users");
+    assert_eq!(
+        app.filter_state.all_fields,
+        ["_id", "address", "address.city", "even", "n", "nickname"]
+    );
+    assert_eq!(app.filter_state.error, None);
+}
+
+/// A schema that cannot be read is shown; the documents' fields are still
+/// suggested
+#[tokio::test]
+async fn test_filter_shows_a_failed_schema_and_keeps_the_sampled_fields() {
+    let server = two_collections();
+    server.fail("schema_get", "access denied");
+    let mut app = app_with_server(&server).await;
+    open_filter(&mut app).await;
+
+    assert_eq!(app.filter_state.all_fields, ["_id", "even", "n"]);
+    let error = app.filter_state.error.clone().unwrap_or_default();
+    assert!(error.contains("access denied"), "{error}");
+}

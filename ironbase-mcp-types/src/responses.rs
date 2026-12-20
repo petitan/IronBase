@@ -477,6 +477,13 @@ pub struct CollectionCreateResponse {
     pub collection: String,
 }
 
+/// `schema_get` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SchemaGetResponse {
+    /// The collection's JSON Schema; `null` when it has none
+    pub schema: Option<Value>,
+}
+
 /// `collection_drop` response
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CollectionDropResponse {

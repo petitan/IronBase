@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: the filter suggests the fields the collection's schema declares (tuti-tui 0.3.516, mcp-server 1.0.704)
+
+- **Fields from `schema_get`.** The filter builder suggested only the fields of the first 100 documents, so a
+  field the collection's JSON Schema (`schema_set`) declares but no sampled document has yet could not be
+  picked. It now also reads the schema: the keys of `properties`, dotted into nested objects
+  (`address.city`); array `items` and `allOf` / `anyOf` / `oneOf` branches add their fields at the same path,
+  as a filter reaches into array elements with dot notation. `$ref` is not followed, and nesting deeper than
+  32 levels is not read. The two sources are merged and sorted.
+- **A failed source is shown.** If the schema or the sample cannot be read (e.g. no permission for
+  `schema_get`), the filter shows the error and still suggests the other source's fields.
+- **Typed response:** `schema_get` answers with the shared `SchemaGetResponse` (`ironbase-mcp-types`). The wire
+  format is unchanged: the response golden file now pins `schema_get` (no schema, nested schema, unknown
+  collection, after removal) and `schema_set`, recorded before the change and unchanged after it.
+- Tests (each fails without its change, checked):
+  - The filter suggests a declared field that no document has, next to the documents' fields, and asks for
+    the current collection's schema.
+  - A schema that cannot be read shows the error and keeps the sampled fields.
+  - Units: nested objects, array items and `anyOf` / `allOf` branches; a schema without `properties`;
+    nesting beyond the limit stops there.
+
 ### Fixed — Tuti TUI: sorted document pages break ties by `_id`, and the page count is right or unknown (tuti-tui 0.3.515, mcp-server 1.0.703 — version only, for the release tag)
 
 - **Sorted paging.** The list read sorted pages with skip/limit on the chosen sort alone. Documents with equal
