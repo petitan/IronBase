@@ -1059,6 +1059,9 @@ async fn test_database_switch_keeps_collection_list_error_visible() {
     assert!(error.contains("list failed"), "{}", error);
     // The success status must not replace the error
     assert_eq!(app.status_message, None);
+    // The old database's collections are not shown as the new one's
+    assert!(app.collections.is_empty());
+    assert!(app.collection_indexes.is_empty());
     // The status bar shows the error (cut short by the key hints at this
     // width; `e` opens the full text)
     let screen = render_to_string(&app, 120, 36);

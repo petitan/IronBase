@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server serves to every connected client, not only to this TUI. Now a confirm dialog names the server host and
   the path and says the switch applies to every client; it defaults to Cancel, and Cancel returns to the
   database modal with the path kept. A failed `db_open` shows its error in the database modal again.
+- **Bug:** after a database switch (HTTP or stdio) whose collection list failed to load, the previous
+  database's collections and index names stayed on screen as the new database's. Now the switch clears them
+  first; a failed load leaves the list empty, with the error in the status bar.
 - **Bug:** in stdio mode the database switch restarted the server from the config's `mcp_server_path`, ignoring
   `--server` (the first start used it). Now `--server` is applied to the effective config (not saved), so every
   start of the session uses the same server binary.

@@ -1294,6 +1294,10 @@ impl App {
     /// Reset UI state for database switch (clear documents, filters, selections)
     pub fn reset_for_new_database(&mut self) {
         self.tasks.cancel(Slot::Documents);
+        // The old database's lists go too: a failed refresh must not leave
+        // them on screen as the new database's
+        self.collections.clear();
+        self.collection_indexes.clear();
         self.documents.clear();
         self.selected_collection = 0;
         self.selected_document = 0;
