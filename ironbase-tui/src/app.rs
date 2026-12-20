@@ -15,19 +15,20 @@ use crate::state::insert::managed_fields;
 use crate::state::open_state;
 use crate::theme::{Theme, ThemeName};
 use ironbase_mcp_types::params::{
-    AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams,
-    CollectionRenameParams, DbOpenParams, DeleteParams, ExplainParams, FindParams, IndexCreateArgs,
-    IndexCreateParams, IndexDropParams, IndexListParams, InsertOneParams, JobCancelParams,
-    JobListParams, NoParams, SchemaGetParams, SchemaSetParams, ScriptExecParams,
-    ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams, ScriptVersionParams,
-    UpdateOneParams,
+    AggregateParams, AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams,
+    CollectionDropParams, CollectionRenameParams, DbOpenParams, DeleteParams, ExplainParams,
+    FindParams, IndexCreateArgs, IndexCreateParams, IndexDropParams, IndexListParams,
+    InsertOneParams, JobCancelParams, JobListParams, NoParams, SchemaGetParams, SchemaSetParams,
+    ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams,
+    ScriptVersionParams, UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
-    AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop, CollectionRename, DbOpen,
-    DbStats, DeleteOne, EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, IndexCreate,
-    IndexDrop, IndexStatsRefresh, InsertOne, SchemaGet, SchemaSet, ScriptDelete, ScriptExec,
-    ScriptGet, ScriptHistory, ScriptList, ScriptRollback, ScriptSave, UpdateOne,
+    Aggregate, AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop,
+    CollectionRename, DbOpen, DbStats, DeleteOne, EmbedCacheClear, EmbedJobCancel, EmbedJobList,
+    Explain, Find, IndexCreate, IndexDrop, IndexStatsRefresh, InsertOne, SchemaGet, SchemaSet,
+    ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList, ScriptRollback, ScriptSave,
+    UpdateOne,
 };
 use serde_json::Value;
 use std::cell::Cell;
@@ -2698,6 +2699,42 @@ impl App {
                 } else {
                     self.set_status(t().query_found(count, None));
                 }
+            }
+            Err(e) => {
+                open_state!(self, Query).error = Some(t().failed(Op::Query, &e));
+            }
+        }
+    }
+
+    /// Run the aggregate pipeline of the query modal (async)
+    pub async fn execute_aggregate_async(&mut self) {
+        let pipeline = match open_state!(self, Query).parse_pipeline() {
+            Ok(p) => p,
+            Err(message) => {
+                open_state!(self, Query).error = Some(message);
+                return;
+            }
+        };
+
+        let collection = open_state!(self, Query).collection.clone();
+
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+
+        let args = AggregateParams {
+            collection,
+            pipeline,
+        };
+        match db.call::<Aggregate>(&args).await {
+            Ok(response) => {
+                let count = response.count;
+                open_state!(self, Query).total_count = count;
+                open_state!(self, Query).result_index = 0;
+                open_state!(self, Query).results = Some(response.results);
+                open_state!(self, Query).error = None;
+                self.set_status(t().query_found(count, None));
             }
             Err(e) => {
                 open_state!(self, Query).error = Some(t().failed(Op::Query, &e));

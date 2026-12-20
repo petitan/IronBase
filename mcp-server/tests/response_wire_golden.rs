@@ -1,6 +1,6 @@
 //! Wire-format safety net for MCP tool responses.
 //!
-//! Read-side group (`collection_list`, `find`, `count`, `index_list`,
+//! Read-side group (`collection_list`, `find`, `count`, `aggregate`, `index_list`,
 //! `index_stats`, `explain`, `db_stats`) against a seeded temporary database, then
 //! the write/admin group (`insert_one`, `insert_many`, `update_one`,
 //! `update_many`, `delete_one`, `delete_many`, `collection_create`,
@@ -19,7 +19,7 @@
 //!   the `storage_wastage` file and live sizes (byte counts of the file on disk)
 //!   and `server.version` (the crate version, bumped on every
 //!   release)
-//! - the key order inside `find` documents (the engine stores document fields in
+//! - the key order inside `find` documents and `aggregate` results (the engine stores document fields in
 //!   hash-map order, different in every process): keys sorted, recursively
 //! - the order of `collection_list.collections` and `db_stats.collections` (the
 //!   server lists collections in hash-map order): sorted by name
@@ -191,6 +191,7 @@ fn normalize(tool: &str, args: &Value, out: &mut Value) {
     match tool {
         "collection_list" => sort_by_name(&mut out["collections"]),
         "find" => sort_keys(&mut out["documents"]),
+        "aggregate" => sort_keys(&mut out["results"]),
         "index_list" | "index_stats" => {
             let index_type = args.get("type").and_then(Value::as_str);
             let list = match (tool, index_type) {
@@ -403,6 +404,19 @@ fn render() -> String {
         "filtered" => {"collection": "users", "query": {"city": "Győr"}},
         "empty collection" => {"collection": "empty"},
         "missing collection" => {"collection": "nope"},
+    );
+    golden!(out, adapter, "aggregate",
+        "match project sort" => {"collection": "users", "pipeline": [
+            {"$match": {"city": "Győr"}}, {"$project": {"name": 1, "_id": 0}}, {"$sort": {"name": 1}}]},
+        "group count sorted" => {"collection": "users", "pipeline": [
+            {"$group": {"_id": "$city", "n": {"$sum": 1}}}, {"$sort": {"_id": 1}}]},
+        "sort limit" => {"collection": "users", "pipeline": [
+            {"$sort": {"age": -1}}, {"$limit": 2}, {"$project": {"name": 1}}]},
+        "empty pipeline" => {"collection": "users", "pipeline": []},
+        "empty collection" => {"collection": "empty", "pipeline": [{"$match": {}}]},
+        "unknown stage" => {"collection": "users", "pipeline": [{"$foo": {}}]},
+        "pipeline not an array" => {"collection": "users", "pipeline": {"$match": {}}},
+        "missing collection" => {"collection": "nope", "pipeline": []},
     );
     golden!(out, adapter, "index_list",
         "all types" => {"collection": "users"},

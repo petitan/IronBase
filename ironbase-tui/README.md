@@ -166,7 +166,7 @@ The document editor (insert / edit), the query editor, the IronRhai script code 
 | `Ctrl+Home` / `Ctrl+End` | Start / end of the text |
 | `Ctrl+S` | Save (document), run (query), save and run (script) |
 
-Query editor: `Ctrl+E` explain, `Ctrl+T` templates, `Ctrl+J` / `Ctrl+K` move in the results. Backspace at a line start and Delete at a line end join the lines; a long line scrolls sideways.
+Query editor: `Ctrl+G` switches between a `find` filter and an aggregation pipeline (`aggregate`, its own templates; Enter is a newline there and explain is off), `Ctrl+E` explain, `Ctrl+T` templates, `Ctrl+J` / `Ctrl+K` move in the results. Backspace at a line start and Delete at a line end join the lines; a long line scrolls sideways.
 
 ### Pasting
 

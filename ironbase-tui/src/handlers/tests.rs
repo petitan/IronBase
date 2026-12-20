@@ -2274,6 +2274,120 @@ async fn test_schema_editor_errors() {
     assert!(error.contains("boom"), "{error}");
 }
 
+/// Ctrl+G turns the query builder into a pipeline editor: Ctrl+S runs
+/// `aggregate`, Enter stays a newline, Ctrl+E (explain) is off, and each mode
+/// keeps its own text
+#[tokio::test]
+async fn test_query_builder_runs_an_aggregate_pipeline() {
+    let server = two_collections();
+    // The server's shape (mcp-server/tests/golden/response_wire.txt)
+    server.respond(
+        "aggregate",
+        wire(r#"{"results":[{"_id":null,"n":1},{"_id":"Győr","n":2}],"count":2}"#),
+    );
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('r')).await;
+    let find_text = app.query_state_mut().unwrap().editor.text();
+
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().aggregate_title()), "{screen}");
+    assert!(!screen.contains("^E"), "{screen}");
+
+    let pipeline = r#"[{"$group": {"_id": "$city", "n": {"$sum": 1}}}]"#;
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new(pipeline);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("aggregate"),
+        vec![
+            json!({"collection": "users", "pipeline": [{"$group": {"_id": "$city", "n": {"$sum": 1}}}]})
+        ]
+    );
+    let state = app.query_state_mut().unwrap();
+    assert_eq!(state.total_count, 2);
+    assert_eq!(state.results.as_ref().map(Vec::len), Some(2));
+    assert_eq!(state.error, None);
+    assert!(render_to_string(&app, 120, 36).contains("Győr"));
+
+    // Enter edits the pipeline, it does not become the browser's filter
+    server.clear_calls();
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Query));
+    assert_eq!(
+        app.query_state_mut().unwrap().editor.text().lines().count(),
+        2
+    );
+    press_with(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("explain").is_empty());
+
+    // Back to find: its text is still there, the pipeline waits
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.query_state_mut().unwrap().editor.text(), find_text);
+    assert!(render_to_string(&app, 120, 36).contains(t().query_title()));
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    assert!(app
+        .query_state_mut()
+        .unwrap()
+        .editor
+        .text()
+        .contains("$group"));
+}
+
+/// A pipeline that is not JSON or not an array is not sent; a server refusal
+/// stays in the modal
+#[tokio::test]
+async fn test_query_builder_aggregate_errors() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('r')).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new("[");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let error = app.query_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.starts_with("Hibás JSON"), "{error}");
+
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new(r#"{"$match": {}}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.query_state_mut().unwrap().error.as_deref(),
+        Some(t().pipeline_must_be_array())
+    );
+    assert!(server.calls_to("aggregate").is_empty());
+
+    server.fail("aggregate", "Unknown aggregation stage: $nope");
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new(r#"[{"$nope": 1}]"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(server.calls_to("aggregate").len(), 1);
+    assert_eq!(app.modal(), Some(Modal::Query));
+    let error = app.query_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.contains("Unknown aggregation stage"), "{error}");
+    assert_eq!(app.query_state_mut().unwrap().results, None);
+}
+
+/// The template list follows the mode
+#[tokio::test]
+async fn test_query_templates_follow_the_mode() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('r')).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains(crate::state::QueryTemplate::GroupCount.name()),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.query_state_mut().unwrap();
+    assert_eq!(state.editor.text(), crate::state::AGGREGATE_TEMPLATES[1].1);
+    assert!(state.parse_pipeline().is_ok());
+}
+
 // === Search tool group: the server's real shapes (mcp-server/tests/golden/response_wire.txt) ===
 
 /// "docs": three documents with a `bio`, a `name`, a `title`, a `content` and

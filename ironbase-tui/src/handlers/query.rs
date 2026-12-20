@@ -1,7 +1,7 @@
 //! Key handlers: query
 
 use crate::app::App;
-use crate::state::open_state;
+use crate::state::{open_state, QueryMode};
 use crate::widgets::Input;
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -22,12 +22,19 @@ pub(crate) async fn handle_query_key_async(app: &mut App, key: KeyCode, modifier
 
     match (key, modifiers) {
         (KeyCode::Esc, _) => app.close_modal(),
-        // Ctrl+S = Run query
-        (KeyCode::Char('s'), KeyModifiers::CONTROL) => {
-            app.execute_query_async().await;
+        // Ctrl+S = Run the query or the pipeline
+        (KeyCode::Char('s'), KeyModifiers::CONTROL) => match open_state!(app, Query).mode {
+            QueryMode::Find => app.execute_query_async().await,
+            QueryMode::Aggregate => app.execute_aggregate_async().await,
+        },
+        // Ctrl+G = Switch between find and aggregate
+        (KeyCode::Char('g'), KeyModifiers::CONTROL) => {
+            open_state!(app, Query).toggle_mode();
         }
-        // Ctrl+E = Explain query OR toggle explain view
-        (KeyCode::Char('e'), KeyModifiers::CONTROL) => {
+        // Ctrl+E = Explain query OR toggle explain view (find only)
+        (KeyCode::Char('e'), KeyModifiers::CONTROL)
+            if open_state!(app, Query).mode == QueryMode::Find =>
+        {
             if open_state!(app, Query).explain_result.is_some() {
                 // Toggle between results and explain view
                 open_state!(app, Query).toggle_explain_view();
@@ -36,9 +43,11 @@ pub(crate) async fn handle_query_key_async(app: &mut App, key: KeyCode, modifier
                 app.execute_explain_async().await;
             }
         }
-        // Enter = Apply filter (ha van eredmény) VAGY newline (ha nincs)
+        // Enter = Apply filter (ha van eredmény) VAGY newline (ha nincs);
+        // a pipeline nem szűrő, ott mindig newline
         (KeyCode::Enter, KeyModifiers::NONE) => {
-            if open_state!(app, Query).has_results() {
+            let state = open_state!(app, Query);
+            if state.mode == QueryMode::Find && state.has_results() {
                 app.apply_query_as_filter().await;
             } else {
                 open_state!(app, Query).handle_input(Input::Key(key, modifiers));
