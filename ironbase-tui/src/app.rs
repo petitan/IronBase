@@ -2701,7 +2701,10 @@ impl App {
                 }
             }
             Err(e) => {
-                open_state!(self, Query).error = Some(t().failed(Op::Query, &e));
+                // The previous run's results are not this run's
+                let state = open_state!(self, Query);
+                state.clear_results();
+                state.error = Some(t().failed(Op::Query, &e));
             }
         }
     }
@@ -2737,7 +2740,10 @@ impl App {
                 self.set_status(t().query_found(count, None));
             }
             Err(e) => {
-                open_state!(self, Query).error = Some(t().failed(Op::Query, &e));
+                // The previous run's results are not this run's
+                let state = open_state!(self, Query);
+                state.clear_results();
+                state.error = Some(t().failed(Op::Query, &e));
             }
         }
     }

@@ -2357,14 +2357,42 @@ async fn test_query_builder_aggregate_errors() {
     );
     assert!(server.calls_to("aggregate").is_empty());
 
+    // A rerun that fails does not leave the previous results on screen
+    server.respond("aggregate", wire(r#"{"results":[{"_id":1}],"count":1}"#));
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new("[]");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.query_state_mut().unwrap().total_count, 1);
     server.fail("aggregate", "Unknown aggregation stage: $nope");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let state = app.query_state_mut().unwrap();
+    assert_eq!((state.results.clone(), state.total_count), (None, 0));
+    assert!(state.error.is_some());
+
     app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new(r#"[{"$nope": 1}]"#);
     press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
-    assert_eq!(server.calls_to("aggregate").len(), 1);
+    assert_eq!(server.calls_to("aggregate").len(), 3);
     assert_eq!(app.modal(), Some(Modal::Query));
     let error = app.query_state_mut().unwrap().error.clone().unwrap();
     assert!(error.contains("Unknown aggregation stage"), "{error}");
     assert_eq!(app.query_state_mut().unwrap().results, None);
+}
+
+/// A find rerun that fails does not leave the previous results on screen
+#[tokio::test]
+async fn test_failed_find_rerun_drops_the_old_results() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('r')).await;
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new("{}");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert!(app.query_state_mut().unwrap().total_count > 0);
+
+    server.fail("find", "boom");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let state = app.query_state_mut().unwrap();
+    assert_eq!((state.results.clone(), state.total_count), (None, 0));
+    assert!(state.error.clone().unwrap().contains("boom"));
 }
 
 /// The template list follows the mode
@@ -2381,10 +2409,18 @@ async fn test_query_templates_follow_the_mode() {
         screen.contains(crate::state::QueryTemplate::GroupCount.name()),
         "{screen}"
     );
+    press(&mut app, KeyCode::Esc).await;
+
+    // A template replaces the pipeline, so the previous results go
+    server.respond("aggregate", wire(r#"{"results":[{"_id":1}],"count":1}"#));
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.query_state_mut().unwrap().total_count, 1);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
     press(&mut app, KeyCode::Down).await;
     press(&mut app, KeyCode::Enter).await;
     let state = app.query_state_mut().unwrap();
     assert_eq!(state.editor.text(), crate::state::AGGREGATE_TEMPLATES[1].1);
+    assert_eq!((state.results.clone(), state.total_count), (None, 0));
     assert!(state.parse_pipeline().is_ok());
 }
 

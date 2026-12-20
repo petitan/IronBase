@@ -226,6 +226,8 @@ impl QueryState {
         if let Some((_, template)) = self.templates().get(self.template_index) {
             self.editor = TextArea::with_cursor(template, 0, usize::MAX);
             self.show_templates = false;
+            // A new text, like an edit, drops the previous run's results
+            self.clear_results();
             self.error = None;
         }
     }

@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`$match` + `$group`, group and count, `$sort` + `$limit`, `$project`). Each mode keeps its own text. In pipeline
   mode Enter is a newline (a pipeline is not a filter) and explain is off. A text that is not JSON or not an array is
   not sent; a server refusal (an unknown stage) stays in the modal.
+- Fixed: a failed rerun (find or pipeline) and an applied template no longer leave the previous run's results
+  under the new text.
 - `aggregate` has a typed response (`AggregateResponse` in `ironbase-mcp-types`); the server builds its answer from
   it, the wire format is unchanged. New golden cases pin `$match`/`$project`/`$sort`, `$group` with a missing field
   (`_id: null`), `$sort` + `$limit`, an empty collection, and the errors: an unknown stage, a pipeline that is not an
