@@ -425,6 +425,18 @@ impl Messages for Hu {
     fn rename_collection_title(&self, name: &str) -> String {
         format!("Kollekció átnevezése: {name}")
     }
+    fn distinct_title(&self, collection: &str) -> String {
+        format!("Egyedi értékek: {collection}")
+    }
+    fn distinct_filter(&self, filter: &str) -> String {
+        format!("Szűrő: {filter}")
+    }
+    fn distinct_no_filter(&self) -> &'static str {
+        "Szűrő nélkül: minden dokumentum"
+    }
+    fn distinct_hint(&self) -> &'static str {
+        "Pontozott mezőnév is megadható (cím.város)"
+    }
     fn schema_title(&self, collection: &str) -> String {
         format!("Séma: {collection}")
     }
@@ -1817,6 +1829,7 @@ impl Messages for Hu {
             Action::NewCollection => "Kollekció létrehozása",
             Action::RenameCollection => "Kollekció átnevezése",
             Action::Schema => "Séma (JSON Schema) szerkesztése",
+            Action::Distinct => "Egy mező egyedi értékei (distinct)",
             Action::Indexes => "Indexkezelés",
             Action::Query => "Lekérdezés (JSON)",
             Action::Export => "Kollekció exportálása",

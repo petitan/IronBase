@@ -261,6 +261,16 @@ fn aggregate() {
 }
 
 #[test]
+fn distinct() {
+    let resp = same_bytes::<<tools::Distinct as Tool>::Resp>(
+        r#"{"values":[["rust","db"],[],["go"]],"count":3}"#,
+    );
+    assert_eq!(resp.count, resp.values.len());
+    same_bytes::<DistinctResponse>(r#"{"values":[null,"B"],"count":2}"#);
+    requires::<DistinctResponse>(r#"{"values":[],"count":0}"#, "values");
+}
+
+#[test]
 fn collection_management() {
     same_bytes::<<tools::CollectionCreate as Tool>::Resp>(r#"{"success":true,"collection":"c1"}"#);
     let drop = same_bytes::<<tools::CollectionDrop as Tool>::Resp>(

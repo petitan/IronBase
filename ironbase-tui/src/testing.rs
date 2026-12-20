@@ -16,16 +16,17 @@ use ironbase_mcp_types::params::{
 use ironbase_mcp_types::responses::{
     AutoEmbedStatusResponse, BTreeIndexCreated, CollectionCreateResponse, CollectionDropResponse,
     CollectionListResponse, CollectionRenameResponse, CompoundIndexCreated, CountResponse,
-    DeleteResponse, EmbedModelsListResponse, FindResponse, Flag, FulltextHit, FulltextIndexCreated,
-    FulltextSearchResponse, FuzzyIndexCreated, HnswParams, IndexCreateResponse, IndexDropResponse,
-    IndexListAll, IndexListResponse, IndexStatsRefreshResponse, InsertOneResponse, MatchScope,
-    ModelInfo, SchemaGetResponse, SchemaSetResponse, ScorePosition, SearchBody, SearchDocument,
-    SearchPassage, SearchResponse, SearchVerdict, TypedIndexList, UpdateOneResponse,
-    VectorIndexCreated, VectorSearchHit, VectorSearchResponse,
+    DeleteResponse, DistinctResponse, EmbedModelsListResponse, FindResponse, Flag, FulltextHit,
+    FulltextIndexCreated, FulltextSearchResponse, FuzzyIndexCreated, HnswParams,
+    IndexCreateResponse, IndexDropResponse, IndexListAll, IndexListResponse,
+    IndexStatsRefreshResponse, InsertOneResponse, MatchScope, ModelInfo, SchemaGetResponse,
+    SchemaSetResponse, ScorePosition, SearchBody, SearchDocument, SearchPassage, SearchResponse,
+    SearchVerdict, TypedIndexList, UpdateOneResponse, VectorIndexCreated, VectorSearchHit,
+    VectorSearchResponse,
 };
 use ironbase_mcp_types::tools::{
     AutoEmbedStatus, CollectionCreate, CollectionDrop, CollectionList, CollectionRename, Count,
-    DeleteOne, EmbedModelsList, Find, FulltextSearch, IndexCreate, IndexDrop, IndexList,
+    DeleteOne, Distinct, EmbedModelsList, Find, FulltextSearch, IndexCreate, IndexDrop, IndexList,
     IndexStatsRefresh, InsertOne, SchemaGet, SchemaSet, Search, UpdateOne, VectorSearch,
 };
 use ironbase_mcp_types::Tool;
@@ -423,6 +424,26 @@ impl FakeServer {
             Count::NAME => to_result(CountResponse {
                 count: self.matching(args).len() as u64,
             }),
+            // The top-level field's values in document order, first seen
+            // first, at most `limit` (as the server's scan)
+            Distinct::NAME => {
+                let field = args["field"].as_str().unwrap_or_default();
+                let mut values: Vec<Value> = Vec::new();
+                for doc in self.matching(args) {
+                    if let Some(value) = doc.get(field) {
+                        if !values.contains(value) {
+                            values.push(value.clone());
+                        }
+                    }
+                }
+                if let Some(limit) = args["limit"].as_u64() {
+                    values.truncate(limit as usize);
+                }
+                to_result(DistinctResponse {
+                    count: values.len(),
+                    values,
+                })
+            }
             // No indexes: every subtype empty, or the asked one
             IndexList::NAME => match args["type"].as_str() {
                 None => to_result(IndexListResponse::All(IndexListAll::new(

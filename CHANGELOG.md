@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: distinct values of a field (tuti-tui 0.3.524, mcp-server 1.0.712)
+
+- Actions menu `a`, then `u`: the distinct values of a field (`distinct`) in the selected collection, under the
+  browser's active filter (shown in the modal). Enter runs it; a dotted field name works too. Up to 1000 values are
+  shown, and `+` marks a field that has more (one more value is asked for). Editing the field drops the previous
+  values; an empty field is not sent; a server error replaces the previous values.
+- `distinct` has a typed response (`DistinctResponse` in `ironbase-mcp-types`); the server builds its answer from
+  it, the wire format is unchanged. New golden cases pin its values for an indexed field, a nested field, mixed
+  numbers, `null` (a missing field gives no value), the `query` filter and its `filter` alias, `limit` (and `0`),
+  an unknown field, an empty and a missing collection, and the missing `field` parameter. On an array field it
+  returns the whole arrays, where MongoDB returns their elements: unchanged here, see petitan/IronBase#322.
+
 ### Added — Tuti TUI: aggregation pipelines in the query builder (tuti-tui 0.3.523, mcp-server 1.0.711)
 
 - In the query builder (actions menu `a`, then `r`), Ctrl+G switches between a `find` filter and an aggregation

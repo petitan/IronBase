@@ -429,6 +429,18 @@ impl Messages for En {
     fn rename_collection_title(&self, name: &str) -> String {
         format!("Rename collection: {name}")
     }
+    fn distinct_title(&self, collection: &str) -> String {
+        format!("Distinct values: {collection}")
+    }
+    fn distinct_filter(&self, filter: &str) -> String {
+        format!("Filter: {filter}")
+    }
+    fn distinct_no_filter(&self) -> &'static str {
+        "No filter: every document"
+    }
+    fn distinct_hint(&self) -> &'static str {
+        "A dotted field name works too (address.city)"
+    }
     fn schema_title(&self, collection: &str) -> String {
         format!("Schema: {collection}")
     }
@@ -1872,6 +1884,7 @@ impl Messages for En {
             Action::NewCollection => "Create a collection",
             Action::RenameCollection => "Rename the collection",
             Action::Schema => "Edit the schema (JSON Schema)",
+            Action::Distinct => "Distinct values of a field",
             Action::Indexes => "Index management",
             Action::Query => "Query (JSON)",
             Action::Export => "Export the collection",

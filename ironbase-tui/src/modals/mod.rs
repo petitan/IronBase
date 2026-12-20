@@ -6,6 +6,7 @@ pub mod api_key;
 pub mod confirm;
 pub mod connect;
 pub mod database;
+pub mod distinct;
 pub mod error;
 pub mod export;
 pub mod filter;
