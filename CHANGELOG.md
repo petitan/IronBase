@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — Tuti TUI: sorted document pages break ties by `_id`, and the page count is right or unknown (tuti-tui 0.3.515, mcp-server 1.0.703 — version only, for the release tag)
+
+- **Sorted paging.** The list read sorted pages with skip/limit on the chosen sort alone. Documents with equal
+  sort values have no fixed order between requests, so a page could repeat a document of the page before and
+  miss another. Every page request now adds `_id: 1` as the last sort key (`sort_with_id_tiebreak`, which the
+  export already used inline). A sort that names `_id` keeps its direction.
+- **Filtered totals.** A filtered list read the page with `find` and the number of matches with a separate
+  `count`. A write between the two made the page count disagree with the page. Both now come from one `find`
+  with `include_total: true`; the reload and applying the filter use it, and a response without `total` is an
+  error, not 0.
+- **Unknown, not stale.** While another collection or filter loads, the old count still stood in the title
+  ("oldal: 1/2" for a collection of five). The title now shows "oldal: 1/?" until the new page arrives, and an
+  empty list that is loading says "Betöltés..." instead of "Nincs dokumentum".
+- Tests (each fails without its change, checked):
+  - A sorted reload sends `{"even": 1, "_id": 1}`.
+  - A filtered reload makes one `find` with `include_total`, no `count`, and takes its total.
+  - The title shows `1/?` while the next collection loads, and the known count after.
+  - An empty list that is reloading shows the loading message.
+
 ### Fixed — auto-embed: dotted source and target fields are paths on every write (#296) (mcp-server 1.0.702, ironbase 0.3.514)
 
 - **Bug:** a dotted auto-embed field name was handled two ways, e.g. `target_field: "meta.emb"`.

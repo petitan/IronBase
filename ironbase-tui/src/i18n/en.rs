@@ -83,12 +83,13 @@ impl Messages for En {
     fn no_indexes(&self) -> &'static str {
         "No indexes"
     }
-    fn documents_title(&self, page: usize, pages: usize, filtered: bool) -> String {
+    fn documents_title(&self, page: usize, pages: Option<usize>, filtered: bool) -> String {
         let filter = if filtered {
             " [FILTERED – Esc: clear filter]"
         } else {
             ""
         };
+        let pages = pages.map_or("?".to_string(), |p| p.to_string());
         format!(" Documents (page {page}/{pages}){filter} ")
     }
     fn no_documents(&self) -> &'static str {

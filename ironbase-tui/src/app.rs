@@ -3,7 +3,7 @@
 //! State types are defined in the `state` module and re-exported here for convenience.
 
 use crate::config::Config;
-use crate::db::{CollectionInfo, DbWrapper};
+use crate::db::{sort_with_id_tiebreak, CollectionInfo, DbWrapper};
 use crate::export::{export_temp_path, ExportJob, TempFile};
 use crate::i18n::{t, Op};
 use crate::modals::confirm::{ConfirmAction, ConfirmOption, ConfirmState};
@@ -16,14 +16,14 @@ use crate::state::open_state;
 use crate::theme::{Theme, ThemeName};
 use ironbase_mcp_types::params::{
     AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams,
-    CountParams, DeleteParams, ExplainParams, FindParams, IndexCreateArgs, IndexCreateParams,
-    IndexDropParams, IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams,
-    ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams,
-    ScriptVersionParams, UpdateOneParams,
+    DeleteParams, ExplainParams, FindParams, IndexCreateArgs, IndexCreateParams, IndexDropParams,
+    IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams, ScriptExecParams,
+    ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams, ScriptVersionParams,
+    UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
-    AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop, Count, DbStats, DeleteOne,
+    AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop, DbStats, DeleteOne,
     EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, IndexCreate, IndexDrop,
     IndexStatsRefresh, InsertOne, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList,
     ScriptRollback, ScriptSave, UpdateOne,
@@ -139,6 +139,8 @@ pub struct App {
     pub doc_scroll_offset: usize,
     pub page_size: usize,
     pub total_docs: usize,
+    /// The collection and filter `total_docs` counts (`None`: nothing counted)
+    total_docs_of: Option<(String, Option<Value>)>,
     pub active_filter: Option<Value>, // Active filter query for pagination
     pub active_sort: Option<Value>,   // Active sort for pagination
 
@@ -203,6 +205,7 @@ impl App {
             doc_scroll_offset: 0,
             page_size: 20,
             total_docs: 0,
+            total_docs_of: None,
             active_filter: None,
             active_sort: None,
             detail_scroll: 0,
@@ -1407,6 +1410,7 @@ impl App {
         self.selected_document = 0;
         self.doc_scroll_offset = 0;
         self.total_docs = 0;
+        self.total_docs_of = None;
     }
 
     /// Reload the document list in the background: the screen keeps
@@ -1446,6 +1450,20 @@ impl App {
     /// Whether the document list is being reloaded (its rows are the old page)
     pub fn documents_loading(&self) -> bool {
         self.tasks.is_running(Slot::Documents)
+    }
+
+    /// Whether `total_docs` counts what the list shows now: not while a
+    /// reload for another collection or filter runs (the old count stays
+    /// until the new page arrives)
+    pub fn total_docs_known(&self) -> bool {
+        !self.documents_loading()
+            || self
+                .total_docs_of
+                .as_ref()
+                .is_some_and(|(collection, filter)| {
+                    self.current_collection_name() == Some(collection.as_str())
+                        && *filter == self.active_filter
+                })
     }
 
     /// Refresh collections + documents and surface a failure
@@ -1507,6 +1525,7 @@ impl App {
         };
         self.documents = page.documents;
         self.total_docs = page.total;
+        self.total_docs_of = Some(page.counted);
         if let Some((doc_count, index_names)) = page.details {
             // Update cached collection info
             if let Some(coll) = self.collections.get_mut(self.selected_collection) {
@@ -2496,27 +2515,16 @@ impl App {
             return;
         };
 
-        // First get the total count matching the query
-        let total_count = match count_matching(db, &collection, &query).await {
-            Ok(c) => c,
-            Err(e) => {
-                self.filter_state.error = Some(t().failed(Op::Count, &e));
-                return;
+        // The first page and the number of matches, from one request
+        match find_page_counted(db, &collection, &query, 0, self.page_size, sort.as_ref()).await {
+            Ok((_, 0)) => {
+                // 0 eredmény - maradjon nyitva a modal, mutassa a query-t
+                self.filter_state.result_count = 0;
+                self.filter_state.results = Some(vec![]);
+                self.filter_state.error =
+                    Some(t().filter_no_matches(&serde_json::to_string(&query).unwrap_or_default()));
             }
-        };
-
-        if total_count == 0 {
-            // 0 eredmény - maradjon nyitva a modal, mutassa a query-t
-            self.filter_state.result_count = 0;
-            self.filter_state.results = Some(vec![]);
-            self.filter_state.error =
-                Some(t().filter_no_matches(&serde_json::to_string(&query).unwrap_or_default()));
-            return;
-        }
-
-        // Load first page of results
-        match find_page(db, &collection, &query, 0, self.page_size, sort.as_ref()).await {
-            Ok(docs) => {
+            Ok((docs, total_count)) => {
                 self.filter_state.result_count = total_count;
                 self.filter_state.results = Some(docs.clone());
                 self.filter_state.error = None;
@@ -2527,6 +2535,7 @@ impl App {
                 self.selected_document = 0;
                 self.doc_scroll_offset = 0;
                 self.total_docs = total_count; // Use actual total, not loaded count!
+                self.total_docs_of = Some((collection.clone(), Some(query.clone())));
                 self.active_filter = Some(query.clone()); // Store filter for pagination
                 self.active_sort = sort; // Store sort for pagination
 
@@ -2642,6 +2651,8 @@ struct DocumentsPage {
     total: usize,
     /// Without a filter: the collection's count and index names
     details: Option<(usize, Vec<String>)>,
+    /// The collection and filter `total` counts
+    counted: (String, Option<Value>),
 }
 
 /// Load a page of the document list and its counts
@@ -2649,31 +2660,41 @@ async fn fetch_documents(
     db: &DbWrapper,
     request: &DocumentsRequest,
 ) -> anyhow::Result<DocumentsPage> {
-    let query = request.filter.clone().unwrap_or(serde_json::json!({}));
-    let documents = find_page(
-        db,
-        &request.collection,
-        &query,
-        request.skip,
-        request.limit,
-        request.sort.as_ref(),
-    )
-    .await?;
     if let Some(filter) = &request.filter {
-        // When filter is active, count matching documents
-        let total = count_matching(db, &request.collection, filter).await?;
+        // The page and the number of matches come from one request, so the
+        // count is the one the page was read against
+        let (documents, total) = find_page_counted(
+            db,
+            &request.collection,
+            filter,
+            request.skip,
+            request.limit,
+            request.sort.as_ref(),
+        )
+        .await?;
         Ok(DocumentsPage {
             documents,
             total,
             details: None,
+            counted: (request.collection.clone(), request.filter.clone()),
         })
     } else {
+        let documents = find_page(
+            db,
+            &request.collection,
+            &serde_json::json!({}),
+            request.skip,
+            request.limit,
+            request.sort.as_ref(),
+        )
+        .await?;
         // No filter - get total collection count
         let (doc_count, index_names) = db.load_collection_details(&request.collection).await?;
         Ok(DocumentsPage {
             documents,
             total: doc_count,
             details: Some((doc_count, index_names)),
+            counted: (request.collection.clone(), None),
         })
     }
 }
@@ -2684,6 +2705,8 @@ async fn find_by_id(db: &DbWrapper, collection: &str, id: &Value) -> anyhow::Res
     Ok(docs.into_iter().next())
 }
 
+/// `limit` documents of `collection` matching `query` after `skip`; with a
+/// sort, `_id` breaks its ties (pages of equal keys keep one order)
 async fn find_page(
     db: &DbWrapper,
     collection: &str,
@@ -2692,25 +2715,44 @@ async fn find_page(
     limit: usize,
     sort: Option<&Value>,
 ) -> anyhow::Result<Vec<Value>> {
-    let args = FindParams {
-        collection: collection.to_string(),
-        query: query.clone(),
-        projection: None,
-        sort: sort.cloned(),
-        limit: Some(limit),
-        skip: Some(skip),
-        include_total: false,
-    };
+    let args = page_params(collection, query, skip, limit, sort, false);
     Ok(db.call::<Find>(&args).await?.documents)
 }
 
-/// Number of documents of `collection` matching `query`
-async fn count_matching(db: &DbWrapper, collection: &str, query: &Value) -> anyhow::Result<usize> {
-    let args = CountParams {
+/// [`find_page`] and the number of all matching documents, from one request
+async fn find_page_counted(
+    db: &DbWrapper,
+    collection: &str,
+    query: &Value,
+    skip: usize,
+    limit: usize,
+    sort: Option<&Value>,
+) -> anyhow::Result<(Vec<Value>, usize)> {
+    let args = page_params(collection, query, skip, limit, sort, true);
+    let found = db.call::<Find>(&args).await?;
+    let total = found
+        .total
+        .ok_or_else(|| anyhow::anyhow!("find: no total in the response"))?;
+    Ok((found.documents, total))
+}
+
+fn page_params(
+    collection: &str,
+    query: &Value,
+    skip: usize,
+    limit: usize,
+    sort: Option<&Value>,
+    include_total: bool,
+) -> FindParams {
+    FindParams {
         collection: collection.to_string(),
         query: query.clone(),
-    };
-    Ok(db.call::<Count>(&args).await?.count as usize)
+        projection: None,
+        sort: sort.map(sort_with_id_tiebreak),
+        limit: Some(limit),
+        skip: Some(skip),
+        include_total,
+    }
 }
 
 #[cfg(test)]

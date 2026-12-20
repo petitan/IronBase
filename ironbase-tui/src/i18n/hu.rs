@@ -83,12 +83,13 @@ impl Messages for Hu {
     fn no_indexes(&self) -> &'static str {
         "Nincs index"
     }
-    fn documents_title(&self, page: usize, pages: usize, filtered: bool) -> String {
+    fn documents_title(&self, page: usize, pages: Option<usize>, filtered: bool) -> String {
         let filter = if filtered {
             " [SZŰRT – Esc: szűrő törlése]"
         } else {
             ""
         };
+        let pages = pages.map_or("?".to_string(), |p| p.to_string());
         format!(" Dokumentumok (oldal: {page}/{pages}){filter} ")
     }
     fn no_documents(&self) -> &'static str {
