@@ -5,6 +5,7 @@
 
 pub mod connect;
 pub mod database;
+pub mod distinct;
 pub mod export;
 pub mod filter;
 pub mod fulltext;
@@ -21,6 +22,7 @@ pub mod vector;
 // Re-export all types for convenience
 pub use connect::*;
 pub use database::*;
+pub use distinct::*;
 pub use export::*;
 pub use filter::*;
 pub use fulltext::*;

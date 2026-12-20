@@ -1,6 +1,6 @@
 //! Wire-format safety net for MCP tool responses.
 //!
-//! Read-side group (`collection_list`, `find`, `count`, `aggregate`, `index_list`,
+//! Read-side group (`collection_list`, `find`, `count`, `aggregate`, `distinct`, `index_list`,
 //! `index_stats`, `explain`, `db_stats`) against a seeded temporary database, then
 //! the write/admin group (`insert_one`, `insert_many`, `update_one`,
 //! `update_many`, `delete_one`, `delete_many`, `collection_create`,
@@ -417,6 +417,21 @@ fn render() -> String {
         "unknown stage" => {"collection": "users", "pipeline": [{"$foo": {}}]},
         "pipeline not an array" => {"collection": "users", "pipeline": {"$match": {}}},
         "missing collection" => {"collection": "nope", "pipeline": []},
+    );
+    golden!(out, adapter, "distinct",
+        "indexed field" => {"collection": "users", "field": "city"},
+        "array elements" => {"collection": "users", "field": "tags"},
+        "nested field" => {"collection": "users", "field": "address.zip"},
+        "mixed numbers" => {"collection": "users", "field": "age"},
+        "null and missing" => {"collection": "users", "field": "nick"},
+        "filtered" => {"collection": "users", "field": "name", "query": {"city": "Győr"}},
+        "filter alias" => {"collection": "users", "field": "name", "filter": {"age": 25}},
+        "limit" => {"collection": "users", "field": "name", "limit": 2},
+        "limit zero" => {"collection": "users", "field": "name", "limit": 0},
+        "unknown field" => {"collection": "users", "field": "nope"},
+        "empty collection" => {"collection": "empty", "field": "x"},
+        "missing collection" => {"collection": "nope", "field": "x"},
+        "missing field param" => {"collection": "users"},
     );
     golden!(out, adapter, "index_list",
         "all types" => {"collection": "users"},

@@ -254,6 +254,7 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
         Action::NewCollection => app.open_new_collection(),
         Action::RenameCollection => app.open_rename_collection(),
         Action::Schema => app.open_schema_async().await,
+        Action::Distinct => app.open_distinct(),
         Action::Indexes => {
             app.open_index_modal();
             app.load_indexes_async().await;

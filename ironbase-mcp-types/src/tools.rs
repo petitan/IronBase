@@ -70,7 +70,7 @@ tools! {
     DeleteOne => "delete_one", DeleteParams => DeleteResponse;
     DeleteMany => "delete_many", DeleteParams => DeleteResponse;
     Count => "count", CountParams => CountResponse;
-    Distinct => "distinct", DistinctParams;
+    Distinct => "distinct", DistinctParams => DistinctResponse;
     Aggregate => "aggregate", AggregateParams => AggregateResponse;
 
     // Index management & search

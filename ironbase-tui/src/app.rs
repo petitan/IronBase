@@ -16,19 +16,19 @@ use crate::state::open_state;
 use crate::theme::{Theme, ThemeName};
 use ironbase_mcp_types::params::{
     AggregateParams, AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams,
-    CollectionDropParams, CollectionRenameParams, DbOpenParams, DeleteParams, ExplainParams,
-    FindParams, IndexCreateArgs, IndexCreateParams, IndexDropParams, IndexListParams,
-    InsertOneParams, JobCancelParams, JobListParams, NoParams, SchemaGetParams, SchemaSetParams,
-    ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams,
-    ScriptVersionParams, UpdateOneParams,
+    CollectionDropParams, CollectionRenameParams, DbOpenParams, DeleteParams, DistinctParams,
+    ExplainParams, FindParams, IndexCreateArgs, IndexCreateParams, IndexDropParams,
+    IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams, SchemaGetParams,
+    SchemaSetParams, ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams,
+    ScriptSaveParams, ScriptVersionParams, UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
     Aggregate, AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop,
-    CollectionRename, DbOpen, DbStats, DeleteOne, EmbedCacheClear, EmbedJobCancel, EmbedJobList,
-    Explain, Find, IndexCreate, IndexDrop, IndexStatsRefresh, InsertOne, SchemaGet, SchemaSet,
-    ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList, ScriptRollback, ScriptSave,
-    UpdateOne,
+    CollectionRename, DbOpen, DbStats, DeleteOne, Distinct, EmbedCacheClear, EmbedJobCancel,
+    EmbedJobList, Explain, Find, IndexCreate, IndexDrop, IndexStatsRefresh, InsertOne, SchemaGet,
+    SchemaSet, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList, ScriptRollback,
+    ScriptSave, UpdateOne,
 };
 use serde_json::Value;
 use std::cell::Cell;
@@ -603,6 +603,12 @@ impl App {
         schema_state_mut,
         Schema,
         crate::state::SchemaState
+    );
+    modal_state!(
+        distinct_state,
+        distinct_state_mut,
+        Distinct,
+        crate::state::DistinctState
     );
     modal_state!(
         listener_state,
@@ -1329,6 +1335,54 @@ impl App {
         self.reload_collections_async().await;
         if let Some(e) = error {
             self.set_error(t().failed(Op::Rename, &e));
+        }
+    }
+
+    /// Open the distinct values of the selected collection, under the
+    /// browser's active filter
+    pub fn open_distinct(&mut self) {
+        let Some(collection) = self.current_collection_name().map(String::from) else {
+            self.set_error(t().no_collection_selected());
+            return;
+        };
+        self.open_modal = Some(OpenModal::Distinct(crate::state::DistinctState::new(
+            collection,
+            self.active_filter.clone(),
+        )));
+    }
+
+    /// The distinct values of the modal's field (`distinct`), one more than
+    /// shown asked for to tell whether there are more
+    pub async fn run_distinct_async(&mut self) {
+        let state = open_state!(self, Distinct);
+        // A field name may start or end with a space: only an all-space
+        // name is refused, the rest is sent as typed
+        let field = state.field.value().to_string();
+        if field.trim().is_empty() {
+            state.error = Some(t().field_name_required().to_string());
+            return;
+        }
+        let args = DistinctParams {
+            collection: state.collection.clone(),
+            field,
+            query: state
+                .filter
+                .clone()
+                .unwrap_or_else(|| serde_json::json!({})),
+            limit: Some(crate::state::DISTINCT_LIMIT + 1),
+        };
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+        let result = db.call::<Distinct>(&args).await;
+        let state = open_state!(self, Distinct);
+        match result {
+            Ok(response) => state.set_values(response.values),
+            Err(e) => {
+                state.clear_values();
+                state.error = Some(t().failed(Op::Query, &e));
+            }
         }
     }
 

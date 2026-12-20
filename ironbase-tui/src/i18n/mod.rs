@@ -254,6 +254,10 @@ pub trait Messages: Sync + sealed::Sealed {
     fn esc_to_close(&self) -> &'static str;
     fn new_collection_title(&self) -> &'static str;
     fn rename_collection_title(&self, name: &str) -> String;
+    fn distinct_title(&self, collection: &str) -> String;
+    fn distinct_filter(&self, filter: &str) -> String;
+    fn distinct_no_filter(&self) -> &'static str;
+    fn distinct_hint(&self) -> &'static str;
     fn schema_title(&self, collection: &str) -> String;
     fn schema_hint(&self) -> &'static str;
     fn schema_conflict(&self) -> &'static str;
@@ -951,7 +955,9 @@ mod tests {
     #[test]
     fn test_modal_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 79] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 81] = [
+            |m| m.distinct_no_filter(),
+            |m| m.distinct_hint(),
             |m| m.schema_hint(),
             |m| m.schema_conflict(),
             |m| m.key_rename(),

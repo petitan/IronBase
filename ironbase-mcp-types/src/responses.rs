@@ -74,6 +74,15 @@ pub struct AggregateResponse {
     pub count: usize,
 }
 
+/// `distinct` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DistinctResponse {
+    /// The field's distinct values, at most `limit` of them
+    pub values: Vec<Value>,
+    /// Number of returned values (`values.len()`)
+    pub count: usize,
+}
+
 /// `count` response
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CountResponse {

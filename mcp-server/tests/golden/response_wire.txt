@@ -90,6 +90,58 @@ err: InvalidParams invalid type: map, expected a sequence
 in:  {"collection":"nope","pipeline":[]}
 err: CollectionNotFound Collection 'nope' not found
 
+## distinct / indexed field
+in:  {"collection":"users","field":"city"}
+out: {"values":["Győr","Pécs"],"count":2}
+
+## distinct / array elements
+in:  {"collection":"users","field":"tags"}
+out: {"values":[["rust","db"],[],["go"]],"count":3}
+
+## distinct / nested field
+in:  {"collection":"users","field":"address.zip"}
+out: {"values":["9021","7621"],"count":2}
+
+## distinct / mixed numbers
+in:  {"collection":"users","field":"age"}
+out: {"values":[25,30,41,25.5],"count":4}
+
+## distinct / null and missing
+in:  {"collection":"users","field":"nick"}
+out: {"values":[null,"B"],"count":2}
+
+## distinct / filtered
+in:  {"collection":"users","field":"name","query":{"city":"Győr"}}
+out: {"values":["Álmos","Csaba"],"count":2}
+
+## distinct / filter alias
+in:  {"collection":"users","field":"name","filter":{"age":25}}
+out: {"values":["Bea"],"count":1}
+
+## distinct / limit
+in:  {"collection":"users","field":"name","limit":2}
+out: {"values":["Álmos","Bea"],"count":2}
+
+## distinct / limit zero
+in:  {"collection":"users","field":"name","limit":0}
+out: {"values":[],"count":0}
+
+## distinct / unknown field
+in:  {"collection":"users","field":"nope"}
+out: {"values":[],"count":0}
+
+## distinct / empty collection
+in:  {"collection":"empty","field":"x"}
+out: {"values":[],"count":0}
+
+## distinct / missing collection
+in:  {"collection":"nope","field":"x"}
+err: CollectionNotFound Collection 'nope' not found
+
+## distinct / missing field param
+in:  {"collection":"users"}
+err: InvalidParams missing field `field`
+
 ## index_list / all types
 in:  {"collection":"users"}
 out: {"btree_indexes":["users_age","users_bio_fts","users_city_age","users_email","users_id","users_name_fuzzy","users_vec_emb"],"fulltext_indexes":[{"name":"users_bio_fts","field":"bio","language":"hungarian","min_word_length":2,"accent_folding":true,"num_documents":3,"num_tokens":6}],"fuzzy_indexes":[{"name":"users_name_fuzzy","field":"name","algorithm":"jarowinkler","threshold":0.8,"num_entries":4}],"vector_indexes":[{"name":"users_vec_emb","field":"emb","dim":3,"metric":"dotproduct","max_vectors":100000,"vector_count":3,"cache_file":"<cache_file>","created_at":"<created_at>","hnsw_params":{"m":16,"ef_construction":200,"ef_search":50}}],"summary":{"btree_count":7,"fulltext_count":1,"fuzzy_count":1,"vector_count":1,"total":10}}

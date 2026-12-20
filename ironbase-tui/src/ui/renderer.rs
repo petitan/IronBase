@@ -173,6 +173,11 @@ pub fn render_ui(frame: &mut Frame, app: &App) {
                     modals::connect::render(frame, frame.area(), state, &theme);
                 }
             }
+            Modal::Distinct => {
+                if let Some(state) = app.distinct_state() {
+                    modals::distinct::render(frame, frame.area(), state, &theme);
+                }
+            }
             Modal::Schema => {
                 if let Some(state) = app.schema_state() {
                     modals::schema::render(frame, frame.area(), state, &theme);

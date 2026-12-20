@@ -1357,7 +1357,8 @@ async fn test_uppercase_j_and_c_go_into_export_path() {
 
 // === Rendering smoke test ===
 
-const ALL_MODALS: [Modal; 23] = [
+const ALL_MODALS: [Modal; 24] = [
+    Modal::Distinct,
     Modal::Search,
     Modal::Actions,
     Modal::Help,
@@ -2422,6 +2423,99 @@ async fn test_query_templates_follow_the_mode() {
     assert_eq!(state.editor.text(), crate::state::AGGREGATE_TEMPLATES[1].1);
     assert_eq!((state.results.clone(), state.total_count), (None, 0));
     assert!(state.parse_pipeline().is_ok());
+}
+
+/// Actions menu `u`: the distinct values of a field under the browser's
+/// filter; one more than shown is asked for
+#[tokio::test]
+async fn test_distinct_values_follow_the_filter() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.active_filter = Some(json!({"even": true}));
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('u')).await;
+    assert_eq!(app.modal(), Some(Modal::Distinct));
+    let screen = render_to_string(&app, 100, 30);
+    assert!(screen.contains("Egyedi értékek: users"), "{screen}");
+    assert!(screen.contains(r#"Szűrő: {"even":true}"#), "{screen}");
+
+    type_text(&mut app, "n").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("distinct"),
+        vec![
+            json!({"collection": "users", "field": "n", "query": {"even": true},
+                    "limit": crate::state::DISTINCT_LIMIT + 1})
+        ]
+    );
+    let state = app.distinct_state_mut().unwrap();
+    let expected: Vec<_> = (0..30).step_by(2).map(|n| json!(n)).collect();
+    assert_eq!(state.values, Some(expected));
+    assert!(!state.more);
+    let screen = render_to_string(&app, 100, 30);
+    assert!(screen.contains("Találatok (15)"), "{screen}");
+    assert!(screen.contains("28"), "{screen}");
+
+    press(&mut app, KeyCode::Down).await;
+    assert_eq!(app.distinct_state_mut().unwrap().selected, 1);
+
+    // Another field drops the previous field's values
+    press(&mut app, KeyCode::Backspace).await;
+    assert_eq!(app.distinct_state_mut().unwrap().values, None);
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), None);
+
+    // Without a filter: every document
+    app.active_filter = None;
+    app.open_distinct();
+    assert!(render_to_string(&app, 100, 30).contains(t().distinct_no_filter()));
+    type_text(&mut app, "n").await;
+    server.clear_calls();
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(server.calls_to("distinct")[0]["query"], json!({}));
+    assert_eq!(
+        app.distinct_state_mut()
+            .unwrap()
+            .values
+            .as_ref()
+            .map(Vec::len),
+        Some(30)
+    );
+}
+
+/// An empty field is not sent; a server error replaces the previous values
+#[tokio::test]
+async fn test_distinct_errors() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.open_distinct();
+
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("distinct").is_empty());
+    assert_eq!(
+        app.distinct_state_mut().unwrap().error.as_deref(),
+        Some(t().field_name_required())
+    );
+
+    type_text(&mut app, "  ").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("distinct").is_empty());
+
+    // Spaces around a name are part of it
+    app.distinct_state_mut().unwrap().field = crate::widgets::TextInput::new(" n ");
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(server.calls_to("distinct")[0]["field"], " n ");
+
+    app.distinct_state_mut().unwrap().field = crate::widgets::TextInput::new("n");
+    press(&mut app, KeyCode::Enter).await;
+    assert!(app.distinct_state_mut().unwrap().values.is_some());
+    server.fail("distinct", "Distinct values exceed the response limit");
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.distinct_state_mut().unwrap();
+    assert_eq!(state.values, None);
+    assert!(state.error.clone().unwrap().contains("response limit"));
+    assert_eq!(app.modal(), Some(Modal::Distinct));
 }
 
 // === Search tool group: the server's real shapes (mcp-server/tests/golden/response_wire.txt) ===
