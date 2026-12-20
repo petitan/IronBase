@@ -2498,7 +2498,16 @@ async fn test_distinct_errors() {
         Some(t().field_name_required())
     );
 
-    type_text(&mut app, "n").await;
+    type_text(&mut app, "  ").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("distinct").is_empty());
+
+    // Spaces around a name are part of it
+    app.distinct_state_mut().unwrap().field = crate::widgets::TextInput::new(" n ");
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(server.calls_to("distinct")[0]["field"], " n ");
+
+    app.distinct_state_mut().unwrap().field = crate::widgets::TextInput::new("n");
     press(&mut app, KeyCode::Enter).await;
     assert!(app.distinct_state_mut().unwrap().values.is_some());
     server.fail("distinct", "Distinct values exceed the response limit");

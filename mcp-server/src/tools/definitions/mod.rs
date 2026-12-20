@@ -121,6 +121,33 @@ mod tests {
         }
     }
 
+    /// `distinct` declares every argument the server accepts (`limit` was
+    /// accepted but missing from the schema)
+    #[test]
+    fn test_distinct_schema_declares_its_params() {
+        let params = serde_json::to_value(ironbase_mcp_types::params::DistinctParams {
+            collection: "c".into(),
+            field: "f".into(),
+            query: serde_json::json!({}),
+            limit: Some(1),
+        })
+        .unwrap();
+        let tools_json = get_all_tools_json();
+        let distinct = tools_json["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "distinct")
+            .unwrap();
+        let properties = distinct["inputSchema"]["properties"].as_object().unwrap();
+        for key in params.as_object().unwrap().keys() {
+            assert!(
+                properties.contains_key(key),
+                "distinct schema lacks `{key}`"
+            );
+        }
+    }
+
     #[test]
     fn test_tool_count() {
         let tools_json = get_all_tools_json();

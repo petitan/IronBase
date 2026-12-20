@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   numbers, `null` (a missing field gives no value), the `query` filter and its `filter` alias, `limit` (and `0`),
   an unknown field, an empty and a missing collection, and the missing `field` parameter. On an array field it
   returns the whole arrays, where MongoDB returns their elements: unchanged here, see petitan/IronBase#322.
+- Fixed: the `distinct` tool schema (`tools/list`) now declares `limit`, which the server already accepted. The TUI
+  sends a field name as typed (spaces around it are part of the name); only an all-space name is refused.
 
 ### Added — Tuti TUI: aggregation pipelines in the query builder (tuti-tui 0.3.523, mcp-server 1.0.711)
 

@@ -1355,8 +1355,10 @@ impl App {
     /// shown asked for to tell whether there are more
     pub async fn run_distinct_async(&mut self) {
         let state = open_state!(self, Distinct);
-        let field = state.field.value().trim().to_string();
-        if field.is_empty() {
+        // A field name may start or end with a space: only an all-space
+        // name is refused, the rest is sent as typed
+        let field = state.field.value().to_string();
+        if field.trim().is_empty() {
             state.error = Some(t().field_name_required().to_string());
             return;
         }
