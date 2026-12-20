@@ -178,6 +178,8 @@ pub trait Messages: Sync + sealed::Sealed {
     // Collections and documents
     fn collection_exists(&self) -> &'static str;
     fn collection_created(&self, name: &str) -> String;
+    fn collection_renamed(&self, from: &str, to: &str) -> String;
+    fn name_unchanged(&self) -> &'static str;
     fn collection_dropped(&self, name: &str) -> String;
     fn document_deleted(&self) -> &'static str;
     fn document_not_found(&self) -> &'static str;
@@ -230,6 +232,7 @@ pub trait Messages: Sync + sealed::Sealed {
     fn key_cancel(&self) -> &'static str;
     fn key_close(&self) -> &'static str;
     fn key_create(&self) -> &'static str;
+    fn key_rename(&self) -> &'static str;
     fn key_search(&self) -> &'static str;
     fn key_search_or_jump(&self) -> &'static str;
     fn key_format(&self) -> &'static str;
@@ -250,6 +253,7 @@ pub trait Messages: Sync + sealed::Sealed {
     fn error_scroll_hint(&self, current: usize, total: usize) -> String;
     fn esc_to_close(&self) -> &'static str;
     fn new_collection_title(&self) -> &'static str;
+    fn rename_collection_title(&self, name: &str) -> String;
     fn collection_name_hint(&self) -> &'static str;
     fn edit_document_title(&self) -> &'static str;
     fn new_document_title(&self) -> &'static str;
@@ -783,6 +787,7 @@ pub enum Op {
     ReloadList,
     Connect,
     CheckUpdate,
+    Rename,
 }
 
 #[cfg(test)]
@@ -821,7 +826,8 @@ mod tests {
     #[test]
     fn test_status_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 25] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 26] = [
+            |m| m.name_unchanged(),
             |m| m.unexpected_search_response(),
             |m| m.no_database(),
             |m| m.no_collection_selected(),
@@ -887,6 +893,7 @@ mod tests {
             Op::ReloadList,
             Op::Connect,
             Op::CheckUpdate,
+            Op::Rename,
         ];
         let mut seen = std::collections::HashSet::new();
         for op in ops {
@@ -937,7 +944,8 @@ mod tests {
     #[test]
     fn test_modal_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 76] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 77] = [
+            |m| m.key_rename(),
             |m| m.key_save(),
             |m| m.key_cancel(),
             |m| m.key_close(),

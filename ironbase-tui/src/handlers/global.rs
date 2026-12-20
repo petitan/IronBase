@@ -252,6 +252,7 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
 
         // The actions menu's own actions
         Action::NewCollection => app.open_new_collection(),
+        Action::RenameCollection => app.open_rename_collection(),
         Action::Indexes => {
             app.open_index_modal();
             app.load_indexes_async().await;

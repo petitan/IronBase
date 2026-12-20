@@ -495,6 +495,19 @@ pub struct CollectionDropResponse {
     pub acl_deleted: bool,
 }
 
+/// `collection_rename` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CollectionRenameResponse {
+    /// Always `true` (a failure, e.g. an existing target, is a tool error)
+    pub success: bool,
+    pub old_collection: String,
+    pub new_collection: String,
+    /// ACL entries moved to the new name
+    pub acl_entries_migrated: u64,
+    /// RAG configurations moved to the new name
+    pub rag_config_migrated: u64,
+}
+
 // ============================================================================
 // Index management
 // ============================================================================

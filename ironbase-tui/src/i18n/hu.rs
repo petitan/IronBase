@@ -163,6 +163,7 @@ impl Messages for Hu {
             Op::ReloadList => "A lista újratöltése",
             Op::Connect => "Csatlakozás",
             Op::CheckUpdate => "A frissítés ellenőrzése",
+            Op::Rename => "Átnevezés",
         };
         format!("{op} sikertelen: {error}")
     }
@@ -218,6 +219,12 @@ impl Messages for Hu {
     }
     fn collection_created(&self, name: &str) -> String {
         format!("Kollekció létrehozva: {name}")
+    }
+    fn collection_renamed(&self, from: &str, to: &str) -> String {
+        format!("Kollekció átnevezve: {from} → {to}")
+    }
+    fn name_unchanged(&self) -> &'static str {
+        "Az új név megegyezik a régivel"
     }
     fn collection_dropped(&self, name: &str) -> String {
         format!("Kollekció törölve: {name}")
@@ -352,6 +359,9 @@ impl Messages for Hu {
     fn key_create(&self) -> &'static str {
         "Létrehozás"
     }
+    fn key_rename(&self) -> &'static str {
+        "Átnevezés"
+    }
     fn key_search(&self) -> &'static str {
         "Keresés"
     }
@@ -411,6 +421,9 @@ impl Messages for Hu {
     }
     fn new_collection_title(&self) -> &'static str {
         "Új kollekció"
+    }
+    fn rename_collection_title(&self, name: &str) -> String {
+        format!("Kollekció átnevezése: {name}")
     }
     fn collection_name_hint(&self) -> &'static str {
         "Adj meg egy nevet (a-z, 0-9, _, -)"
@@ -1777,6 +1790,7 @@ impl Messages for Hu {
             Action::DeleteCollection => "Kollekció törlése",
             Action::EditAcl => "A kollekció ACL-jének szerkesztése",
             Action::NewCollection => "Kollekció létrehozása",
+            Action::RenameCollection => "Kollekció átnevezése",
             Action::Indexes => "Indexkezelés",
             Action::Query => "Lekérdezés (JSON)",
             Action::Export => "Kollekció exportálása",

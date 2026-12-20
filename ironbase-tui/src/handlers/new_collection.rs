@@ -13,7 +13,15 @@ pub(crate) async fn handle_new_collection_key_async(
     match key {
         KeyCode::Esc => app.close_modal(),
         KeyCode::Enter => {
-            app.create_collection_async().await;
+            let renaming = matches!(
+                app.open_modal(),
+                Some(OpenModal::NewCollection(state)) if state.rename_from.is_some()
+            );
+            if renaming {
+                app.rename_collection_async().await;
+            } else {
+                app.create_collection_async().await;
+            }
         }
         _ => {
             if let Some(OpenModal::NewCollection(state)) = app.open_modal_mut() {

@@ -45,16 +45,28 @@ impl DatabaseState {
     }
 }
 
-/// New collection state
+/// New collection state; also the rename dialog (`rename_from` set), which
+/// takes the same name
 #[derive(Debug, Clone, Default)]
 pub struct NewCollectionState {
     pub name: TextInput,
     pub error: Option<String>,
+    /// The collection being renamed; `None` creates a new one
+    pub rename_from: Option<String>,
 }
 
 impl NewCollectionState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Rename `from`: the name starts as the current one
+    pub fn rename(from: &str) -> Self {
+        Self {
+            name: TextInput::new(from),
+            error: None,
+            rename_from: Some(from.to_string()),
+        }
     }
 
     /// An editing key for the name: only the characters of a valid

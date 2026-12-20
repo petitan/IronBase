@@ -105,6 +105,7 @@ pub enum Action {
     EditAcl,
     // Only in the actions menu
     NewCollection,
+    RenameCollection,
     Indexes,
     Query,
     Export,
@@ -224,6 +225,7 @@ pub const ACTIONS_MENU: &[(char, Action)] = &[
     ('d', Action::DeleteDocument),
     ('y', Action::CopyDocument),
     ('c', Action::NewCollection),
+    ('n', Action::RenameCollection),
     ('D', Action::DeleteCollection),
     ('x', Action::Indexes),
     ('r', Action::Query),
