@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: projection, sort, index hint and total in the query builder (tuti-tui 0.3.525, mcp-server 1.0.713)
+
+- The query builder's `find` mode has three option fields under the editor: projection and sort (JSON objects) and
+  an index hint (an index name, as the index list shows it). `Ctrl+O` walks query → projection → sort → hint; in
+  the option fields Tab / Shift+Tab move and Enter runs the query (in the editor Tab still indents). An empty field
+  is not sent; a field that is not a JSON object is an error in the modal and nothing is sent. The aggregate mode
+  has no options.
+- Without a hint the query runs with `find` and `include_total`, so the results header shows every match
+  (`1000/5432`) — before, it showed the page size as the total. With a hint it runs with `find_with_hint`, which
+  has no total (the page limit is shown when it is reached).
+- `find_with_hint` has a typed response (`FindResponse`, the same as `find`, never with `total`); the server
+  builds its answer from it, the wire format is unchanged. New golden cases: a single and a compound index hint,
+  sort/skip/limit, projection, no match, an unknown index, an empty and a missing collection, the missing `hint`
+  parameter. A hint whose field the filter does not use is an error (MongoDB scans the whole index), and `filter`
+  is not an alias of `query` there: unchanged, see petitan/IronBase#325.
+
 ### Added — Tuti TUI: distinct values of a field (tuti-tui 0.3.524, mcp-server 1.0.712)
 
 - Actions menu `a`, then `u`: the distinct values of a field (`distinct`) in the selected collection, under the

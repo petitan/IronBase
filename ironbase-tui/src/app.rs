@@ -17,18 +17,18 @@ use crate::theme::{Theme, ThemeName};
 use ironbase_mcp_types::params::{
     AggregateParams, AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams,
     CollectionDropParams, CollectionRenameParams, DbOpenParams, DeleteParams, DistinctParams,
-    ExplainParams, FindParams, IndexCreateArgs, IndexCreateParams, IndexDropParams,
-    IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams, SchemaGetParams,
-    SchemaSetParams, ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams,
-    ScriptSaveParams, ScriptVersionParams, UpdateOneParams,
+    ExplainParams, FindParams, FindWithHintParams, IndexCreateArgs, IndexCreateParams,
+    IndexDropParams, IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams,
+    SchemaGetParams, SchemaSetParams, ScriptExecParams, ScriptHistoryParams, ScriptListParams,
+    ScriptNameParams, ScriptSaveParams, ScriptVersionParams, UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
     Aggregate, AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop,
     CollectionRename, DbOpen, DbStats, DeleteOne, Distinct, EmbedCacheClear, EmbedJobCancel,
-    EmbedJobList, Explain, Find, IndexCreate, IndexDrop, IndexStatsRefresh, InsertOne, SchemaGet,
-    SchemaSet, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList, ScriptRollback,
-    ScriptSave, UpdateOne,
+    EmbedJobList, Explain, Find, FindWithHint, IndexCreate, IndexDrop, IndexStatsRefresh,
+    InsertOne, SchemaGet, SchemaSet, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory,
+    ScriptList, ScriptRollback, ScriptSave, UpdateOne,
 };
 use serde_json::Value;
 use std::cell::Cell;
@@ -2733,6 +2733,14 @@ impl App {
             }
         };
 
+        let options = match open_state!(self, Query).parse_options() {
+            Ok(options) => options,
+            Err(message) => {
+                open_state!(self, Query).error = Some(message);
+                return;
+            }
+        };
+
         let collection = open_state!(self, Query).collection.clone();
 
         let Some(db) = &self.db else {
@@ -2740,18 +2748,50 @@ impl App {
             return;
         };
 
-        match find_page(db, &collection, &query, 0, QUERY_LIMIT, None).await {
-            Ok(docs) => {
-                let count = docs.len();
-                // Store total_count (may be more than returned if limit hit)
-                open_state!(self, Query).total_count = count;
-                open_state!(self, Query).result_index = 0;
-                open_state!(self, Query).results = Some(docs);
-                open_state!(self, Query).error = None;
-                if count >= QUERY_LIMIT {
-                    self.set_status(t().query_found(count, Some(QUERY_LIMIT)));
-                } else {
-                    self.set_status(t().query_found(count, None));
+        // A hinted query runs with `find_with_hint`, which has no total; the
+        // planner's own runs with `find`, which counts every match
+        let found = match options.hint {
+            Some(hint) => {
+                let args = FindWithHintParams {
+                    collection,
+                    query,
+                    hint,
+                    projection: options.projection,
+                    sort: options.sort,
+                    limit: Some(QUERY_LIMIT),
+                    skip: None,
+                };
+                db.call::<FindWithHint>(&args).await
+            }
+            None => {
+                let args = FindParams {
+                    collection,
+                    query,
+                    projection: options.projection,
+                    sort: options.sort,
+                    limit: Some(QUERY_LIMIT),
+                    skip: None,
+                    include_total: true,
+                };
+                db.call::<Find>(&args).await
+            }
+        };
+
+        match found {
+            Ok(found) => {
+                let count = found.documents.len();
+                let total = found.total.unwrap_or(count);
+                let state = open_state!(self, Query);
+                state.total_count = total;
+                state.result_index = 0;
+                state.results = Some(found.documents);
+                state.error = None;
+                match found.total {
+                    Some(total) => self.set_status(t().query_found(total, None)),
+                    None if count >= QUERY_LIMIT => {
+                        self.set_status(t().query_found(count, Some(QUERY_LIMIT)))
+                    }
+                    None => self.set_status(t().query_found(count, None)),
                 }
             }
             Err(e) => {

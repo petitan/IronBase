@@ -747,6 +747,18 @@ impl Messages for Hu {
     fn pipeline_must_be_array(&self) -> &'static str {
         "A pipeline JSON tömb legyen: [{\"$match\": ...}, ...]"
     }
+    fn label_projection(&self) -> &'static str {
+        "Projekció"
+    }
+    fn label_hint(&self) -> &'static str {
+        "Index (hint)"
+    }
+    fn option_must_be_object(&self, label: &str) -> String {
+        format!("{label}: JSON objektum legyen, pl. {{\"mező\": 1}}")
+    }
+    fn key_options(&self) -> &'static str {
+        "Opciók"
+    }
     fn key_run(&self) -> &'static str {
         "Futtatás"
     }

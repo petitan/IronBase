@@ -1,6 +1,6 @@
 //! Query builder state
 
-use crate::widgets::{Input, InputOutcome, TextArea};
+use crate::widgets::{Input, InputOutcome, TextArea, TextInput};
 use ironbase_mcp_types::responses::QueryPlanSummary;
 use serde_json::Value;
 
@@ -30,6 +30,44 @@ pub enum QueryMode {
     #[default]
     Find,
     Aggregate,
+}
+
+/// The focused field of the query builder; the option fields are `find` only
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QueryField {
+    #[default]
+    Editor,
+    Projection,
+    Sort,
+    Hint,
+}
+
+impl QueryField {
+    const ORDER: [QueryField; 4] = [
+        QueryField::Editor,
+        QueryField::Projection,
+        QueryField::Sort,
+        QueryField::Hint,
+    ];
+
+    fn step(self, forward: bool) -> Self {
+        let n = Self::ORDER.len();
+        let i = Self::ORDER.iter().position(|f| *f == self).unwrap_or(0);
+        Self::ORDER[if forward {
+            (i + 1) % n
+        } else {
+            (i + n - 1) % n
+        }]
+    }
+}
+
+/// The `find` options of the query builder, parsed
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FindOptionsInput {
+    pub projection: Option<Value>,
+    pub sort: Option<Value>,
+    /// An index name: the query runs with `find_with_hint`
+    pub hint: Option<String>,
 }
 
 /// The pipeline a new aggregation starts with
@@ -101,6 +139,13 @@ pub struct QueryState {
     pub mode: QueryMode,
     /// The other mode's text, kept while this one is edited
     pub other_editor: TextArea,
+    /// `find` projection, a JSON object (empty: whole documents)
+    pub projection: TextInput,
+    /// `find` sort, a JSON object (empty: no sort)
+    pub sort: TextInput,
+    /// Index name to force (empty: the planner chooses)
+    pub hint: TextInput,
+    pub focus: QueryField,
 }
 
 impl Default for QueryState {
@@ -118,6 +163,10 @@ impl Default for QueryState {
             show_explain: false,
             mode: QueryMode::Find,
             other_editor: TextArea::with_cursor(NEW_PIPELINE, 1, 2),
+            projection: TextInput::default(),
+            sort: TextInput::default(),
+            hint: TextInput::default(),
+            focus: QueryField::Editor,
         }
     }
 }
@@ -137,6 +186,10 @@ impl QueryState {
             show_explain: false,
             mode: QueryMode::Find,
             other_editor: TextArea::with_cursor(NEW_PIPELINE, 1, 2),
+            projection: TextInput::default(),
+            sort: TextInput::default(),
+            hint: TextInput::default(),
+            focus: QueryField::Editor,
         }
     }
 
@@ -191,6 +244,15 @@ impl QueryState {
         self.clear_results();
         self.error = None;
         self.show_templates = false;
+        self.focus = QueryField::Editor;
+    }
+
+    /// Move the focus to the next (or previous) field; the aggregate
+    /// pipeline has no options
+    pub fn step_focus(&mut self, forward: bool) {
+        if self.mode == QueryMode::Find {
+            self.focus = self.focus.step(forward);
+        }
     }
 
     /// The templates of the current mode
@@ -238,7 +300,12 @@ impl QueryState {
         if self.show_templates {
             return InputOutcome::Ignored;
         }
-        let outcome = self.editor.apply(input);
+        let outcome = match self.focus {
+            QueryField::Editor => self.editor.apply(input),
+            QueryField::Projection => self.projection.apply(input),
+            QueryField::Sort => self.sort.apply(input),
+            QueryField::Hint => self.hint.apply(input),
+        };
         if outcome == InputOutcome::Changed {
             self.clear_results();
             self.error = None;
@@ -253,6 +320,29 @@ impl QueryState {
     pub fn parse_query(&self) -> Result<Value, String> {
         let text = self.get_query_text();
         serde_json::from_str(&text).map_err(|e| e.to_string())
+    }
+
+    /// The projection, sort and hint of the `find` mode; an empty field is
+    /// not sent. The error is the message to show.
+    pub fn parse_options(&self) -> Result<FindOptionsInput, String> {
+        let t = crate::i18n::t();
+        let object = |input: &TextInput, label: &str| -> Result<Option<Value>, String> {
+            let text = input.value().trim();
+            if text.is_empty() {
+                return Ok(None);
+            }
+            match serde_json::from_str(text) {
+                Ok(value @ Value::Object(_)) => Ok(Some(value)),
+                Ok(_) => Err(t.option_must_be_object(label)),
+                Err(e) => Err(format!("{label}: {}", t.invalid_json(&e.to_string()))),
+            }
+        };
+        let hint = self.hint.value().trim();
+        Ok(FindOptionsInput {
+            projection: object(&self.projection, t.label_projection())?,
+            sort: object(&self.sort, t.label_sort())?,
+            hint: (!hint.is_empty()).then(|| hint.to_string()),
+        })
     }
 
     /// The pipeline of the aggregate mode: a JSON array of stages.

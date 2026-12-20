@@ -1,6 +1,6 @@
 //! Wire-format safety net for MCP tool responses.
 //!
-//! Read-side group (`collection_list`, `find`, `count`, `aggregate`, `distinct`, `index_list`,
+//! Read-side group (`collection_list`, `find`, `find_with_hint`, `count`, `aggregate`, `distinct`, `index_list`,
 //! `index_stats`, `explain`, `db_stats`) against a seeded temporary database, then
 //! the write/admin group (`insert_one`, `insert_many`, `update_one`,
 //! `update_many`, `delete_one`, `delete_many`, `collection_create`,
@@ -190,7 +190,7 @@ fn sort_by_name(list: &mut Value) {
 fn normalize(tool: &str, args: &Value, out: &mut Value) {
     match tool {
         "collection_list" => sort_by_name(&mut out["collections"]),
-        "find" => sort_keys(&mut out["documents"]),
+        "find" | "find_with_hint" => sort_keys(&mut out["documents"]),
         "aggregate" => sort_keys(&mut out["results"]),
         "index_list" | "index_stats" => {
             let index_type = args.get("type").and_then(Value::as_str);
@@ -398,6 +398,18 @@ fn render() -> String {
         "include_total" => {"collection": "users", "query": {"city": "Győr"}, "limit": 1, "include_total": true},
         "include_total empty" => {"collection": "empty", "include_total": true},
         "missing collection" => {"collection": "nope"},
+    );
+    golden!(out, adapter, "find_with_hint",
+        "index hint" => {"collection": "users", "query": {"age": {"$gte": 25}}, "hint": "users_age"},
+        "compound hint" => {"collection": "users", "query": {"city": "Győr"}, "hint": "users_city_age"},
+        "sort skip limit" => {"collection": "users", "query": {}, "hint": "users_age", "sort": {"age": -1}, "skip": 1, "limit": 2},
+        "projection" => {"collection": "users", "query": {"age": 30}, "hint": "users_age", "projection": {"name": 1, "_id": 0}},
+        "filter alias" => {"collection": "users", "filter": {"age": 25}, "hint": "users_age"},
+        "no match" => {"collection": "users", "query": {"age": {"$gt": 100}}, "hint": "users_age"},
+        "unknown index" => {"collection": "users", "query": {}, "hint": "users_nope"},
+        "empty collection" => {"collection": "empty", "query": {}, "hint": "empty_id"},
+        "missing collection" => {"collection": "nope", "query": {}, "hint": "users_age"},
+        "missing hint param" => {"collection": "users", "query": {}},
     );
     golden!(out, adapter, "count",
         "all" => {"collection": "users"},

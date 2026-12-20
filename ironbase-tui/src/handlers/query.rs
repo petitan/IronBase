@@ -1,7 +1,7 @@
 //! Key handlers: query
 
 use crate::app::App;
-use crate::state::{open_state, QueryMode};
+use crate::state::{open_state, QueryField, QueryMode};
 use crate::widgets::Input;
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -27,6 +27,25 @@ pub(crate) async fn handle_query_key_async(app: &mut App, key: KeyCode, modifier
             QueryMode::Find => app.execute_query_async().await,
             QueryMode::Aggregate => app.execute_aggregate_async().await,
         },
+        // Ctrl+O = Next field: query, projection, sort, hint (find only)
+        (KeyCode::Char('o'), KeyModifiers::CONTROL) => {
+            open_state!(app, Query).step_focus(true);
+        }
+        // In the one-line option fields Tab moves on and Enter runs; in the
+        // editor Tab indents and Enter is a new line
+        (KeyCode::Tab, KeyModifiers::NONE)
+            if open_state!(app, Query).focus != QueryField::Editor =>
+        {
+            open_state!(app, Query).step_focus(true);
+        }
+        (KeyCode::BackTab, _) if open_state!(app, Query).focus != QueryField::Editor => {
+            open_state!(app, Query).step_focus(false);
+        }
+        (KeyCode::Enter, KeyModifiers::NONE)
+            if open_state!(app, Query).focus != QueryField::Editor =>
+        {
+            app.execute_query_async().await;
+        }
         // Ctrl+G = Switch between find and aggregate
         (KeyCode::Char('g'), KeyModifiers::CONTROL) => {
             open_state!(app, Query).toggle_mode();

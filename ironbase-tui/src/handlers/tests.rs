@@ -7,7 +7,7 @@ use crate::i18n::{t, Op};
 use crate::modals::confirm::ConfirmOption;
 use crate::state::rag::RagTab;
 use crate::state::vector::VectorTab;
-use crate::state::{ConnectionType, ScriptConfirmAction, ScriptMode};
+use crate::state::{ConnectionType, QueryField, ScriptConfirmAction, ScriptMode};
 use crate::testing::{
     app_with_server, dead_url, model_info, numbered_docs, press, press_with, render_to_string,
     serve_http, type_text, FakeServer,
@@ -4890,4 +4890,109 @@ async fn test_filter_shows_a_failed_schema_and_keeps_the_sampled_fields() {
     assert_eq!(app.filter_state.all_fields, ["_id", "even", "n"]);
     let error = app.filter_state.error.clone().unwrap_or_default();
     assert!(error.contains("access denied"), "{error}");
+}
+
+/// The find options: Ctrl+O walks query → projection → sort → hint, Tab and
+/// Shift+Tab move between the option fields, Enter there runs the query;
+/// the options are sent, and the header shows every match, not only the page
+#[tokio::test]
+async fn test_query_builder_find_options() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('r')).await;
+    server.clear_calls();
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new(r#"{"even": true}"#);
+
+    press_with(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, r#"{"n": 1}"#).await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, r#"{"n": -1}"#).await;
+    press(&mut app, KeyCode::BackTab).await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.query_state_mut().unwrap().focus, QueryField::Hint);
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().label_projection()), "{screen}");
+    assert!(screen.contains("^O"), "{screen}");
+    // Back to the editor; there Tab indents
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.query_state_mut().unwrap().focus, QueryField::Editor);
+
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("find"),
+        vec![json!({"collection": "users", "query": {"even": true},
+            "projection": {"n": 1}, "sort": {"n": -1}, "limit": 1000, "include_total": true})]
+    );
+    let state = app.query_state_mut().unwrap();
+    assert_eq!(state.total_count, 15);
+    let results = state.results.clone().unwrap();
+    assert_eq!(results[0]["n"], 28);
+    assert_eq!(results[0].get("even"), None);
+
+    // More matches than the page: the header shows both
+    server.respond(
+        "find",
+        wire(r#"{"documents":[{"_id":1}],"count":1,"total":5432}"#),
+    );
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.query_state_mut().unwrap().total_count, 5432);
+    assert!(render_to_string(&app, 120, 36).contains("1/5432"));
+
+    // A hint runs `find_with_hint`; Enter in an option field runs too
+    server.clear_calls();
+    app.query_state_mut().unwrap().focus = QueryField::Hint;
+    type_text(&mut app, " users_n ").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("find").is_empty());
+    assert_eq!(
+        server.calls_to("find_with_hint"),
+        vec![
+            json!({"collection": "users", "query": {"even": true}, "hint": "users_n",
+            "projection": {"n": 1}, "sort": {"n": -1}, "limit": 1000})
+        ]
+    );
+    assert_eq!(app.modal(), Some(Modal::Query));
+    assert_eq!(app.query_state_mut().unwrap().total_count, 15);
+}
+
+/// An option that is not a JSON object is not sent; the aggregate mode has
+/// no options
+#[tokio::test]
+async fn test_query_builder_find_option_errors() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('r')).await;
+    server.clear_calls();
+
+    app.query_state_mut().unwrap().projection = crate::widgets::TextInput::new("[1]");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.query_state_mut().unwrap().error,
+        Some(t().option_must_be_object(t().label_projection()))
+    );
+    app.query_state_mut().unwrap().projection = crate::widgets::TextInput::new(" ");
+    app.query_state_mut().unwrap().sort = crate::widgets::TextInput::new("{");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let error = app.query_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.starts_with(t().label_sort()), "{error}");
+    assert!(server.calls_to("find").is_empty());
+
+    // A refused hint stays in the modal
+    app.query_state_mut().unwrap().sort = crate::widgets::TextInput::default();
+    app.query_state_mut().unwrap().hint = crate::widgets::TextInput::new("users_nope");
+    server.fail("find_with_hint", "Index 'users_nope' not found (hint)");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let state = app.query_state_mut().unwrap();
+    assert!(state.error.clone().unwrap().contains("users_nope"));
+    assert_eq!(state.results, None);
+
+    // Ctrl+O does nothing in the pipeline editor, and the options are hidden
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.query_state_mut().unwrap().focus, QueryField::Editor);
+    let screen = render_to_string(&app, 120, 36);
+    assert!(!screen.contains(t().label_projection()), "{screen}");
 }
