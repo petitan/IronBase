@@ -429,6 +429,21 @@ impl Messages for En {
     fn rename_collection_title(&self, name: &str) -> String {
         format!("Rename collection: {name}")
     }
+    fn schema_title(&self, collection: &str) -> String {
+        format!("Schema: {collection}")
+    }
+    fn schema_hint(&self) -> &'static str {
+        "Empty text or null: remove the schema"
+    }
+    fn schema_conflict(&self) -> &'static str {
+        "The schema was changed meanwhile by another client – Ctrl+S again: overwrite"
+    }
+    fn schema_saved(&self, collection: &str) -> String {
+        format!("Schema saved: {collection}")
+    }
+    fn schema_removed(&self, collection: &str) -> String {
+        format!("Schema removed: {collection}")
+    }
     fn collection_name_hint(&self) -> &'static str {
         "Enter a name (a-z, 0-9, _, -)"
     }
@@ -1846,6 +1861,7 @@ impl Messages for En {
             Action::EditAcl => "Edit the collection's ACL",
             Action::NewCollection => "Create a collection",
             Action::RenameCollection => "Rename the collection",
+            Action::Schema => "Edit the schema (JSON Schema)",
             Action::Indexes => "Index management",
             Action::Query => "Query (JSON)",
             Action::Export => "Export the collection",
