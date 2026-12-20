@@ -54,6 +54,9 @@ pub(crate) struct FakeServer {
     pub(crate) collections: Mutex<Vec<(String, Vec<Value>)>>,
     /// `find` on this collection fails
     pub(crate) failing_find: Mutex<Option<String>>,
+    /// A `find` page longer than this many bytes (its documents' JSON)
+    /// fails with the server's response byte limit
+    pub(crate) max_find_bytes: Mutex<Option<usize>>,
     /// tool name -> canned result (`Ok`) or tool error (`Err`)
     scripted: Mutex<HashMap<String, Result<Value, String>>>,
     /// (tool name, arguments) of every call, in order
@@ -381,6 +384,15 @@ impl FakeServer {
                     .take(limit)
                     .map(|doc| project(doc, &args["projection"]))
                     .collect();
+                if let Some(max) = *self.max_find_bytes.lock().unwrap() {
+                    let bytes: usize = documents.iter().map(|d| d.to_string().len()).sum();
+                    if bytes > max {
+                        return Err(format!(
+                            "[Error 2] Invalid query: Response size limit exceeded: \
+                             {bytes} bytes, more than the {max} byte limit"
+                        ));
+                    }
+                }
                 to_result(FindResponse {
                     count: documents.len(),
                     documents,

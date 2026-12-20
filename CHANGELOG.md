@@ -16,8 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Fix:** the order comes from pages of keys only: the same `find` with the sort (and `_id` breaking ties),
   projected to `_id` and the sort fields. The server applies the projection before its heap, so the heap holds
   keys, not documents (for large documents, such as RAG chunks with vectors, a fraction of the size). Each key
-  page's documents come with one `find` by `_id` (`$in`), written in the key order; a document deleted between
-  the two is left out. The export without a sort still reads `_id` ranges.
+  page's documents come by `_id` (`$in`, with the view's filter applied again), written in the key order; a
+  document deleted or changed out of the view between the two is left out. The export without a sort still
+  reads `_id` ranges.
+- **Fix:** a page over the server's response byte limit (`Response size limit exceeded`, e.g. 1000 documents
+  with large vectors) stopped every export, sorted or not. Now the page is asked again at half the size, and
+  the smaller size stays for the rest of the export; the fetch by `_id` halves its batch the same way.
 - **Still open:** the key pages are still `skip` pages, so a very deep sort still reaches the limit and the
   reads still grow with depth. A range on the last key cannot follow the server's order (a filter reaches into
   arrays, the sort does not); the exact fix is a server-side cursor: petitan/IronBase#312.
