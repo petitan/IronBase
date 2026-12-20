@@ -8,7 +8,7 @@
 | Fázis | Állapot |
 |---|---|
 | 0–5. | kész |
-| 6. | kész: 6a (#293), 6b (#294), 6c (#295), 6d (#297), 6e (#298), 6f (#299), 6h dokumentumlista rendezett lapozása és összesítők (#308); folyamatban: 6g ACL/listener/script/RAG (#300), 6i `schema_get` a szűrőhöz (PR-ban); hátra: rendezett export kulcsalapú lapozása, kapcsolat és CLI-konvenciók |
+| 6. | kész: 6a (#293), 6b (#294), 6c (#295), 6d (#297), 6e (#298), 6f (#299), 6h dokumentumlista rendezett lapozása és összesítők (#308), 6i `schema_get` a szűrőhöz (#310); folyamatban: 6g ACL/listener/script/RAG (#300), 6j rendezett export kulcslapokkal (PR-ban; a pontos megoldás szerveroldali kurzor: #312); hátra: kapcsolat és CLI-konvenciók |
 | 7. | hátra |
 | 8. | hátra |
 

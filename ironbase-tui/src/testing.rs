@@ -54,6 +54,9 @@ pub(crate) struct FakeServer {
     pub(crate) collections: Mutex<Vec<(String, Vec<Value>)>>,
     /// `find` on this collection fails
     pub(crate) failing_find: Mutex<Option<String>>,
+    /// A `find` page longer than this many bytes (its documents' JSON)
+    /// fails with the server's response byte limit
+    pub(crate) max_find_bytes: Mutex<Option<usize>>,
     /// tool name -> canned result (`Ok`) or tool error (`Err`)
     scripted: Mutex<HashMap<String, Result<Value, String>>>,
     /// (tool name, arguments) of every call, in order
@@ -375,7 +378,21 @@ impl FakeServer {
                 let total = docs.len();
                 let skip = args["skip"].as_u64().unwrap_or(0) as usize;
                 let limit = args["limit"].as_u64().unwrap_or(u64::MAX) as usize;
-                let documents: Vec<Value> = docs.into_iter().skip(skip).take(limit).collect();
+                let documents: Vec<Value> = docs
+                    .into_iter()
+                    .skip(skip)
+                    .take(limit)
+                    .map(|doc| project(doc, &args["projection"]))
+                    .collect();
+                if let Some(max) = *self.max_find_bytes.lock().unwrap() {
+                    let bytes: usize = documents.iter().map(|d| d.to_string().len()).sum();
+                    if bytes > max {
+                        return Err(format!(
+                            "[Error 2] Invalid query: Response size limit exceeded: \
+                             {bytes} bytes, more than the {max} byte limit"
+                        ));
+                    }
+                }
                 to_result(FindResponse {
                     count: documents.len(),
                     documents,
@@ -500,8 +517,8 @@ fn parse<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, String> {
 
 /// `doc` matches a filter of top-level equalities (no filter: everything)
 /// Whether `doc` matches `filter`: top-level equalities, `$and`, and the
-/// field operators `$type` ("number" / "string") and `$gt` (one type only,
-/// as the engine compares)
+/// field operators `$type` ("number" / "string"), `$gt` (one type only,
+/// as the engine compares) and `$in`
 fn matches(doc: &Value, filter: &Value) -> bool {
     filter.as_object().is_none_or(|f| {
         f.iter().all(|(k, v)| match (k.as_str(), v) {
@@ -517,6 +534,9 @@ fn matches(doc: &Value, filter: &Value) -> bool {
                     "$gt" => value.is_some_and(|value| {
                         compare_same_type(value, arg) == Some(std::cmp::Ordering::Greater)
                     }),
+                    "$in" => value.is_some_and(|value| {
+                        arg.as_array().is_some_and(|items| items.contains(value))
+                    }),
                     _ => false,
                 })
             }
@@ -525,11 +545,27 @@ fn matches(doc: &Value, filter: &Value) -> bool {
     })
 }
 
-/// Numbers with numbers, strings with strings; other pairs do not compare
+/// An inclusion projection of top-level fields (`_id` always kept); no
+/// projection: the whole document
+fn project(doc: Value, projection: &Value) -> Value {
+    let (Some(fields), Value::Object(doc)) = (projection.as_object(), &doc) else {
+        return doc;
+    };
+    Value::Object(
+        doc.iter()
+            .filter(|(key, _)| *key == "_id" || fields.contains_key(*key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    )
+}
+
+/// Numbers with numbers, strings with strings, booleans with booleans
+/// (`false` first); other pairs do not compare
 fn compare_same_type(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => a.as_f64()?.partial_cmp(&b.as_f64()?),
         (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
+        (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
         _ => None,
     }
 }

@@ -3271,7 +3271,16 @@ mod tests {
         sort: Option<Value>,
         csv: bool,
     ) -> (String, Vec<Value>) {
-        let server = FakeServer::new(vec![("docs", docs)]);
+        export_from(name, FakeServer::new(vec![("docs", docs)]), sort, csv).await
+    }
+
+    /// [`export_of`] from `server` (its collection `docs`)
+    async fn export_from(
+        name: &str,
+        server: Arc<FakeServer>,
+        sort: Option<Value>,
+        csv: bool,
+    ) -> (String, Vec<Value>) {
         let mut app = app_with_server(&server).await;
         app.active_sort = sort;
         app.open_export_modal();
@@ -3359,24 +3368,179 @@ mod tests {
     }
 
     /// With the list's sort the pages follow it, `_id` breaking ties (so a
-    /// page boundary inside equal values neither repeats nor skips one)
+    /// page boundary inside equal values neither repeats nor skips one).
+    /// The order comes from pages of keys only (`_id` and the sort field:
+    /// the server's sort holds those, not whole documents); each key page's
+    /// documents come by `_id`, in the key order.
     #[tokio::test]
     async fn test_sorted_export_breaks_ties_by_id() {
         let docs = numbered_docs(1200);
         let (json, finds) =
             export_of("sorted", docs, Some(serde_json::json!({"even": -1})), false).await;
         let exported: Vec<Value> = serde_json::from_str(&json).unwrap();
-        assert_eq!(exported.len(), 1200);
-        let mut ids: Vec<i64> = exported
+        let ids: Vec<i64> = exported
             .iter()
             .map(|d| d["_id"].as_i64().unwrap())
             .collect();
-        assert!(exported[0]["even"] == true && exported[1199]["even"] == false);
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), 1200, "every document once");
-        assert_eq!(finds[0]["sort"], serde_json::json!({"even": -1, "_id": 1}));
-        assert_eq!(finds[1]["skip"], 1000);
+        // Evens first (`even: true` sorts after `false`, descending), each
+        // group by `_id`; whole documents
+        let want: Vec<i64> = (0..1200).step_by(2).chain((1..1200).step_by(2)).collect();
+        assert_eq!(ids, want);
+        assert_eq!(
+            exported[0],
+            serde_json::json!({"_id": 0, "n": 0, "even": true})
+        );
+
+        let (keys, by_id): (Vec<&Value>, Vec<&Value>) =
+            finds.iter().partition(|f| f["projection"].is_object());
+        assert_eq!(keys.len(), 2);
+        for (page, skip) in keys.iter().zip([0, 1000]) {
+            assert_eq!(page["sort"], serde_json::json!({"even": -1, "_id": 1}));
+            assert_eq!(page["projection"], serde_json::json!({"even": 1, "_id": 1}));
+            assert_eq!(page["skip"], skip);
+        }
+        assert_eq!(fetched_ids(&by_id), [1000, 200]);
+        // The fetch by `_id` applies the view's filter again
+        assert!(by_id
+            .iter()
+            .all(|f| f["query"]["$and"][0] == serde_json::json!({})));
+    }
+
+    /// The `_id` counts of the fetches by `_id` of a sorted export
+    fn fetched_ids(finds: &[&Value]) -> Vec<usize> {
+        finds
+            .iter()
+            .map(|f| {
+                f["query"]["$and"][1]["_id"]["$in"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            })
+            .collect()
+    }
+
+    /// A page over the server's response byte limit is asked again at half
+    /// the size, and the smaller size stays for the pages after: the sorted
+    /// export is complete and in order (it stopped with the error before)
+    #[tokio::test]
+    async fn test_sorted_export_halves_pages_over_the_byte_limit() {
+        let docs = numbered_docs(1200);
+        // 250 whole documents fit, 500 keys do not
+        let largest = docs.iter().map(|d| d.to_string().len()).max().unwrap();
+        let server = FakeServer::new(vec![("docs", docs)]);
+        *server.max_find_bytes.lock().unwrap() = Some(largest * 250);
+        let (json, finds) = export_from(
+            "sorted-limit",
+            server,
+            Some(serde_json::json!({"even": -1})),
+            false,
+        )
+        .await;
+        let exported: Vec<Value> = serde_json::from_str(&json).unwrap();
+        let ids: Vec<i64> = exported
+            .iter()
+            .map(|d| d["_id"].as_i64().unwrap())
+            .collect();
+        let want: Vec<i64> = (0..1200).step_by(2).chain((1..1200).step_by(2)).collect();
+        assert_eq!(ids, want);
+        let (keys, by_id): (Vec<&Value>, Vec<&Value>) =
+            finds.iter().partition(|f| f["projection"].is_object());
+        let limits: Vec<&Value> = keys.iter().map(|f| &f["limit"]).collect();
+        // 1000 and 500 keys are over the limit; then 250 per page
+        assert_eq!(limits, [1000, 500, 250, 250, 250, 250, 250]);
+        assert_eq!(fetched_ids(&by_id), [250, 250, 250, 250, 200]);
+    }
+
+    /// Without a sort an `_id` range page over the byte limit is halved too
+    #[tokio::test]
+    async fn test_export_by_id_halves_pages_over_the_byte_limit() {
+        let docs = numbered_docs(1200);
+        let largest = docs.iter().map(|d| d.to_string().len()).max().unwrap();
+        let server = FakeServer::new(vec![("docs", docs)]);
+        *server.max_find_bytes.lock().unwrap() = Some(largest * 300);
+        let (json, finds) = export_from("by-id-limit", server, None, false).await;
+        let exported: Vec<Value> = serde_json::from_str(&json).unwrap();
+        let ids: Vec<i64> = exported
+            .iter()
+            .map(|d| d["_id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, (0..1200).collect::<Vec<i64>>());
+        let limits: Vec<&Value> = finds.iter().map(|f| &f["limit"]).collect();
+        // 1000 and 500 over; 250 per page after (the last page is short,
+        // then the string `_id`s)
+        assert_eq!(limits, [1000, 500, 250, 250, 250, 250, 250, 250]);
+    }
+
+    /// The fetch by `_id` halves its `_id` batch while the documents are
+    /// over the byte limit (their keys fitted), keeping the key order; and
+    /// a document changed out of the view's filter is left out
+    #[tokio::test]
+    async fn test_documents_of_halves_the_batch_and_applies_the_filter() {
+        let docs: Vec<Value> = (0..8)
+            .map(|i| serde_json::json!({"_id": i, "even": i % 2 == 0, "big": "x".repeat(100)}))
+            .collect();
+        let largest = docs.iter().map(|d| d.to_string().len()).max().unwrap();
+        let server = FakeServer::new(vec![("docs", docs)]);
+        *server.max_find_bytes.lock().unwrap() = Some(largest * 3);
+        let db = crate::db::DbWrapper::with_transport(server.clone());
+        let keys: Vec<Value> = [7, 6, 5, 4, 3, 2, 1, 0]
+            .iter()
+            .map(|id| serde_json::json!({"_id": id}))
+            .collect();
+        let written = std::sync::atomic::AtomicUsize::new(0);
+        let sort = serde_json::json!({"_id": -1});
+        let query = serde_json::json!({"even": true});
+        let job = crate::export::ExportJob {
+            db: &db,
+            collection: "docs",
+            query: &query,
+            sort: Some(&sort),
+            written: &written,
+        };
+        let mut batch = 8;
+        let docs = job.documents_of(&keys, &mut batch).await.unwrap();
+        let ids: Vec<i64> = docs.iter().map(|d| d["_id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, [6, 4, 2, 0]);
+        // Of 8 `_id`s the 4 even documents come back: over the limit; of 4
+        // `_id`s 2 documents: under it
+        let finds = server.calls_to("find");
+        let fetched: Vec<usize> = finds
+            .iter()
+            .map(|f| {
+                f["query"]["$and"][1]["_id"]["$in"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            })
+            .collect();
+        assert_eq!(fetched, [8, 4, 4]);
+        assert_eq!(batch, 4);
+    }
+
+    /// A document deleted between its key page and the fetch by `_id` is
+    /// left out; the others keep their order
+    #[tokio::test]
+    async fn test_sorted_export_skips_a_document_deleted_after_its_key() {
+        let server = FakeServer::new(vec![("docs", numbered_docs(5))]);
+        let db = crate::db::DbWrapper::with_transport(server.clone());
+        // The fetch by `_id` sees the collection without `_id` 2
+        server.with_docs_mut("docs", |docs| docs.retain(|d| d["_id"] != 2));
+        let keys: Vec<Value> = [4, 2, 0]
+            .iter()
+            .map(|id| serde_json::json!({"_id": id}))
+            .collect();
+        let written = std::sync::atomic::AtomicUsize::new(0);
+        let sort = serde_json::json!({"n": -1});
+        let job = crate::export::ExportJob {
+            db: &db,
+            collection: "docs",
+            query: &serde_json::json!({}),
+            sort: Some(&sort),
+            written: &written,
+        };
+        let docs = job.documents_of(&keys, &mut 1000).await.unwrap();
+        let ids: Vec<&Value> = docs.iter().map(|d| &d["_id"]).collect();
+        assert_eq!(ids, [&serde_json::json!(4), &serde_json::json!(0)]);
     }
 
     #[test]
