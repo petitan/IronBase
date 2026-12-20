@@ -1,8 +1,9 @@
 //! Query builder modal - build and execute queries
 
 use super::render_modal_frame;
-use crate::app::{QueryState, QUERY_TEMPLATES};
+use crate::app::QueryState;
 use crate::i18n::t;
+use crate::state::QueryMode;
 use crate::theme::Theme;
 use crate::widgets::text_area::plain;
 use ratatui::prelude::*;
@@ -10,7 +11,11 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph};
 
 /// Render the query builder modal
 pub fn render(frame: &mut Frame, area: Rect, state: &QueryState, theme: &Theme) {
-    let inner = render_modal_frame(frame, area, t().query_title(), theme, 75, 70);
+    let title = match state.mode {
+        QueryMode::Find => t().query_title(),
+        QueryMode::Aggregate => t().aggregate_title(),
+    };
+    let inner = render_modal_frame(frame, area, title, theme, 75, 70);
 
     // Split into sections
     let chunks = Layout::vertical([
@@ -22,19 +27,25 @@ pub fn render(frame: &mut Frame, area: Rect, state: &QueryState, theme: &Theme) 
     .split(inner);
 
     // Help text - include Explain button
-    let help = Paragraph::new(Line::from(vec![
+    let mut help_spans = vec![
         Span::styled("^S", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_run())),
-        Span::styled("^E", Style::default().fg(theme.accent)),
-        Span::raw(format!(" {}  ", t().key_plan())),
+    ];
+    if state.mode == QueryMode::Find {
+        help_spans.push(Span::styled("^E", Style::default().fg(theme.accent)));
+        help_spans.push(Span::raw(format!(" {}  ", t().key_plan())));
+    }
+    help_spans.extend([
+        Span::styled("^G", Style::default().fg(theme.accent)),
+        Span::raw(format!(" {}  ", t().key_switch_mode())),
         Span::styled("^j/k", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_navigate())),
         Span::styled("^T", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_templates())),
         Span::styled("Esc", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}", t().key_close())),
-    ]))
-    .style(Style::default().fg(theme.muted));
+    ]);
+    let help = Paragraph::new(Line::from(help_spans)).style(Style::default().fg(theme.muted));
     frame.render_widget(help, chunks[0]);
 
     // Query editor area
@@ -60,7 +71,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &QueryState, theme: &Theme) 
 fn render_templates(frame: &mut Frame, area: Rect, state: &QueryState, theme: &Theme) {
     // Calculate popup size
     let popup_width = 50u16;
-    let popup_height = (QUERY_TEMPLATES.len() + 2) as u16;
+    let popup_height = (state.templates().len() + 2) as u16;
 
     let popup_area = Rect {
         x: area.x + (area.width.saturating_sub(popup_width)) / 2,
@@ -73,7 +84,8 @@ fn render_templates(frame: &mut Frame, area: Rect, state: &QueryState, theme: &T
     frame.render_widget(Clear, popup_area);
 
     // Build list items
-    let items: Vec<ListItem> = QUERY_TEMPLATES
+    let items: Vec<ListItem> = state
+        .templates()
         .iter()
         .enumerate()
         .map(|(idx, (kind, template))| {

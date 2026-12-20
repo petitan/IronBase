@@ -58,6 +58,38 @@ out: {"count":0}
 in:  {"collection":"nope"}
 err: CollectionNotFound Collection 'nope' not found
 
+## aggregate / match project sort
+in:  {"collection":"users","pipeline":[{"$match":{"city":"Győr"}},{"$project":{"name":1,"_id":0}},{"$sort":{"name":1}}]}
+out: {"results":[{"name":"Csaba"},{"name":"Álmos"}],"count":2}
+
+## aggregate / group count sorted
+in:  {"collection":"users","pipeline":[{"$group":{"_id":"$city","n":{"$sum":1}}},{"$sort":{"_id":1}}]}
+out: {"results":[{"_id":null,"n":1},{"_id":"Győr","n":2},{"_id":"Pécs","n":1}],"count":3}
+
+## aggregate / sort limit
+in:  {"collection":"users","pipeline":[{"$sort":{"age":-1}},{"$limit":2},{"$project":{"name":1}}]}
+out: {"results":[{"_id":3,"name":"Csaba"},{"_id":1,"name":"Álmos"}],"count":2}
+
+## aggregate / empty pipeline
+in:  {"collection":"users","pipeline":[]}
+err: AggregationError Pipeline cannot be empty
+
+## aggregate / empty collection
+in:  {"collection":"empty","pipeline":[{"$match":{}}]}
+out: {"results":[],"count":0}
+
+## aggregate / unknown stage
+in:  {"collection":"users","pipeline":[{"$foo":{}}]}
+err: AggregationError Unknown pipeline stage: $foo
+
+## aggregate / pipeline not an array
+in:  {"collection":"users","pipeline":{"$match":{}}}
+err: InvalidParams invalid type: map, expected a sequence
+
+## aggregate / missing collection
+in:  {"collection":"nope","pipeline":[]}
+err: CollectionNotFound Collection 'nope' not found
+
 ## index_list / all types
 in:  {"collection":"users"}
 out: {"btree_indexes":["users_age","users_bio_fts","users_city_age","users_email","users_id","users_name_fuzzy","users_vec_emb"],"fulltext_indexes":[{"name":"users_bio_fts","field":"bio","language":"hungarian","min_word_length":2,"accent_folding":true,"num_documents":3,"num_tokens":6}],"fuzzy_indexes":[{"name":"users_name_fuzzy","field":"name","algorithm":"jarowinkler","threshold":0.8,"num_entries":4}],"vector_indexes":[{"name":"users_vec_emb","field":"emb","dim":3,"metric":"dotproduct","max_vectors":100000,"vector_count":3,"cache_file":"<cache_file>","created_at":"<created_at>","hnsw_params":{"m":16,"ef_construction":200,"ef_search":50}}],"summary":{"btree_count":7,"fulltext_count":1,"fuzzy_count":1,"vector_count":1,"total":10}}

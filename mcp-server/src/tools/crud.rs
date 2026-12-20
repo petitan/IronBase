@@ -9,8 +9,8 @@ use crate::embedding::EmbeddingManager;
 use crate::error::{McpError, Result};
 use crate::scripting::ScriptLimits;
 use ironbase_mcp_types::responses::{
-    CountResponse, DeleteResponse, FindResponse, InsertManyResponse, InsertOneResponse,
-    UpdateManyResponse, UpdateOneResponse,
+    AggregateResponse, CountResponse, DeleteResponse, FindResponse, InsertManyResponse,
+    InsertOneResponse, UpdateManyResponse, UpdateOneResponse,
 };
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
@@ -715,7 +715,10 @@ fn handle_aggregate(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Val
     validate_collection_name(&p.collection)?;
 
     let results = adapter.aggregate(&p.collection, p.pipeline)?;
-    Ok(json!({"results": results, "count": results.len()}))
+    Ok(serde_json::to_value(AggregateResponse {
+        count: results.len(),
+        results,
+    })?)
 }
 
 #[cfg(test)]

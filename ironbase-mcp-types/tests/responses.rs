@@ -251,6 +251,16 @@ fn document_writes() {
 }
 
 #[test]
+fn aggregate() {
+    let resp = same_bytes::<<tools::Aggregate as Tool>::Resp>(
+        r#"{"results":[{"_id":null,"n":1},{"_id":"Győr","n":2},{"_id":"Pécs","n":1}],"count":3}"#,
+    );
+    assert_eq!(resp.count, resp.results.len());
+    same_bytes::<AggregateResponse>(r#"{"results":[],"count":0}"#);
+    requires::<AggregateResponse>(r#"{"results":[],"count":0}"#, "results");
+}
+
+#[test]
 fn collection_management() {
     same_bytes::<<tools::CollectionCreate as Tool>::Resp>(r#"{"success":true,"collection":"c1"}"#);
     let drop = same_bytes::<<tools::CollectionDrop as Tool>::Resp>(

@@ -729,6 +729,12 @@ impl Messages for Hu {
     fn query_title(&self) -> &'static str {
         "Lekérdezés-építő"
     }
+    fn aggregate_title(&self) -> &'static str {
+        "Aggregáció (pipeline)"
+    }
+    fn pipeline_must_be_array(&self) -> &'static str {
+        "A pipeline JSON tömb legyen: [{\"$match\": ...}, ...]"
+    }
     fn key_run(&self) -> &'static str {
         "Futtatás"
     }
@@ -905,6 +911,10 @@ impl Messages for Hu {
             QueryTemplate::Regex => "Regex",
             QueryTemplate::And => "ÉS",
             QueryTemplate::Or => "VAGY",
+            QueryTemplate::MatchGroup => "$match + $group",
+            QueryTemplate::GroupCount => "Csoportosítás és darabszám",
+            QueryTemplate::SortLimit => "Rendezés és korlát",
+            QueryTemplate::Project => "Mezők kiválasztása ($project)",
         }
     }
     fn tool_category(&self, category: ToolCategory) -> &'static str {

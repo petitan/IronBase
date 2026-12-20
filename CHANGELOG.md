@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: aggregation pipelines in the query builder (tuti-tui 0.3.523, mcp-server 1.0.711)
+
+- In the query builder (actions menu `a`, then `r`), Ctrl+G switches between a `find` filter and an aggregation
+  pipeline. Ctrl+S runs the pipeline with `aggregate` and lists its results; Ctrl+T offers pipeline templates
+  (`$match` + `$group`, group and count, `$sort` + `$limit`, `$project`). Each mode keeps its own text. In pipeline
+  mode Enter is a newline (a pipeline is not a filter) and explain is off. A text that is not JSON or not an array is
+  not sent; a server refusal (an unknown stage) stays in the modal.
+- Fixed: a failed rerun (find or pipeline) and an applied template no longer leave the previous run's results
+  under the new text.
+- `aggregate` has a typed response (`AggregateResponse` in `ironbase-mcp-types`); the server builds its answer from
+  it, the wire format is unchanged. New golden cases pin `$match`/`$project`/`$sort`, `$group` with a missing field
+  (`_id: null`), `$sort` + `$limit`, an empty collection, and the errors: an unknown stage, a pipeline that is not an
+  array, a missing collection, and an empty pipeline (an `AggregationError`, where MongoDB returns every document;
+  unchanged here).
+
 ### Fixed — `mcp-server/config.example.toml` described an old server (documentation and test only)
 
 The example config was left over from the old "MCP DOCJL" server. The current server ignores all of these keys:

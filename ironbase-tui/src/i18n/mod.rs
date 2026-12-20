@@ -353,6 +353,8 @@ pub trait Messages: Sync + sealed::Sealed {
     fn press_ctrl_s_to_search(&self) -> &'static str;
     fn add_filters(&self) -> &'static str;
     fn query_title(&self) -> &'static str;
+    fn aggregate_title(&self) -> &'static str;
+    fn pipeline_must_be_array(&self) -> &'static str;
     fn key_run(&self) -> &'static str;
     fn key_plan(&self) -> &'static str;
     fn key_templates(&self) -> &'static str;
@@ -1058,7 +1060,9 @@ mod tests {
         use crate::state::filter::{FilterOperator, SortDirection, ValueType};
         use crate::state::query::QueryTemplate;
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 50] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 52] = [
+            |m| m.aggregate_title(),
+            |m| m.pipeline_must_be_array(),
             |m| m.filter_title(),
             |m| m.key_choose_field(),
             |m| m.key_next(),

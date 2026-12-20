@@ -71,7 +71,7 @@ tools! {
     DeleteMany => "delete_many", DeleteParams => DeleteResponse;
     Count => "count", CountParams => CountResponse;
     Distinct => "distinct", DistinctParams;
-    Aggregate => "aggregate", AggregateParams;
+    Aggregate => "aggregate", AggregateParams => AggregateResponse;
 
     // Index management & search
     IndexCreate => "index_create", IndexCreateArgs => IndexCreateResponse;

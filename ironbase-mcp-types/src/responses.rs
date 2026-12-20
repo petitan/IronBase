@@ -65,6 +65,15 @@ pub struct FindResponse {
     pub total: Option<usize>,
 }
 
+/// `aggregate` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AggregateResponse {
+    /// The pipeline's output documents
+    pub results: Vec<Value>,
+    /// Number of output documents (`results.len()`)
+    pub count: usize,
+}
+
 /// `count` response
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CountResponse {

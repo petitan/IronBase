@@ -748,6 +748,12 @@ impl Messages for En {
     fn query_title(&self) -> &'static str {
         "Query builder"
     }
+    fn aggregate_title(&self) -> &'static str {
+        "Aggregation (pipeline)"
+    }
+    fn pipeline_must_be_array(&self) -> &'static str {
+        "The pipeline must be a JSON array: [{\"$match\": ...}, ...]"
+    }
     fn key_run(&self) -> &'static str {
         "Run"
     }
@@ -927,6 +933,10 @@ impl Messages for En {
             QueryTemplate::Regex => "Regex",
             QueryTemplate::And => "AND",
             QueryTemplate::Or => "OR",
+            QueryTemplate::MatchGroup => "$match + $group",
+            QueryTemplate::GroupCount => "Group and count",
+            QueryTemplate::SortLimit => "Sort and limit",
+            QueryTemplate::Project => "Select fields ($project)",
         }
     }
     fn tool_category(&self, category: ToolCategory) -> &'static str {
