@@ -1510,9 +1510,6 @@ impl Messages for Hu {
     fn principal_value_empty(&self) -> &'static str {
         "A jogosult értéke nem lehet üres"
     }
-    fn select_a_permission(&self) -> &'static str {
-        "Válassz legalább egy jogosultságot"
-    }
     fn add_a_rule(&self) -> &'static str {
         "Adj hozzá legalább egy szabályt"
     }
@@ -1640,6 +1637,63 @@ impl Messages for Hu {
     }
     fn listener_not_found(&self) -> &'static str {
         "A listener nem található"
+    }
+    fn json_object_required(&self) -> &'static str {
+        "JSON-objektumot adj meg, pl. {\"év\": 2026}"
+    }
+    fn label_doc_id(&self) -> &'static str {
+        "Dokumentum-azonosító"
+    }
+    fn label_if_exists(&self) -> &'static str {
+        "Ha már létezik"
+    }
+    fn label_metadata_json(&self) -> &'static str {
+        "Metaadat (JSON-objektum)"
+    }
+    fn label_text_fields(&self) -> &'static str {
+        "További keresett mezők (vesszővel)"
+    }
+    fn label_context_fields(&self) -> &'static str {
+        "Kontextusmezők a vektorhoz (vesszővel)"
+    }
+    fn label_search_filter(&self) -> &'static str {
+        "Szűrő (JSON-objektum)"
+    }
+    fn label_dependencies(&self) -> &'static str {
+        "Függőségek (vesszővel)"
+    }
+    fn key_acl_cleanup(&self) -> &'static str {
+        "Árvák takarítása"
+    }
+    fn confirm_acl_cleanup(&self) -> &'static str {
+        "Törlöd a már nem létező kollekciók ACL-jeit?"
+    }
+    fn acl_cleaned_up(&self, deleted: usize, found: usize, collections: &str) -> String {
+        if found == 0 {
+            "Nincs árva ACL".to_string()
+        } else if deleted == found {
+            format!("{deleted} árva ACL törölve: {collections}")
+        } else {
+            format!("{found} árva ACL-ből {deleted} törölve: {collections}")
+        }
+    }
+    fn label_cert_path(&self) -> &'static str {
+        "TLS-tanúsítvány (PEM)"
+    }
+    fn label_key_path(&self) -> &'static str {
+        "TLS privát kulcs (PEM)"
+    }
+    fn cert_path_required(&self) -> &'static str {
+        "TLS-hez meg kell adni a tanúsítvány elérési útját"
+    }
+    fn key_path_required(&self) -> &'static str {
+        "TLS-hez meg kell adni a privát kulcs elérési útját"
+    }
+    fn edit_listener_details(&self, id: &str) -> String {
+        format!("A(z) „{}” listener módosítása (Tab: mezőváltás):", id)
+    }
+    fn listener_kept_disabled(&self) -> &'static str {
+        "Letiltva maradt, ahogy korábban."
     }
     fn query_empty(&self) -> &'static str {
         "Üres a lekérdezés"

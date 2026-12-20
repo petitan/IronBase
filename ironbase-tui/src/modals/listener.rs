@@ -4,6 +4,7 @@ use super::render_modal_frame;
 use crate::i18n::t;
 use crate::theme::Theme;
 use crate::widgets::{marked, Input, InputOutcome, TextInput};
+use ironbase_mcp_types::params::ListenerAddParams;
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
 
@@ -15,7 +16,7 @@ pub use ironbase_mcp_types::responses::ListenerInfo;
 pub enum ListenerModalMode {
     /// Listing all listeners
     List,
-    /// Adding a new listener
+    /// Adding a new listener, or replacing the one in `editing`
     Add,
     /// Confirm action (delete/enable/disable)
     Confirm,
@@ -35,6 +36,11 @@ pub enum AddField {
     Id,
     Bind,
     Tls,
+    /// TLS certificate (PEM); only with TLS on
+    CertPath,
+    /// TLS private key (PEM); only with TLS on
+    KeyPath,
+    Description,
 }
 
 /// Listener modal state
@@ -54,6 +60,14 @@ pub struct ListenerState {
     pub add_bind: TextInput,
     /// Add form: TLS enabled
     pub add_tls: bool,
+    /// Add form: TLS certificate path
+    pub add_cert_path: TextInput,
+    /// Add form: TLS private key path
+    pub add_key_path: TextInput,
+    /// Add form: description
+    pub add_description: TextInput,
+    /// The listener the form replaces (its id is fixed); None = a new one
+    pub editing: Option<ListenerInfo>,
     /// Add form: current field
     pub add_field: AddField,
     /// Error message
@@ -78,6 +92,9 @@ impl ListenerState {
         match (self.mode, self.add_field) {
             (ListenerModalMode::Add, AddField::Id) => self.add_id.apply(input),
             (ListenerModalMode::Add, AddField::Bind) => self.add_bind.apply(input),
+            (ListenerModalMode::Add, AddField::CertPath) => self.add_cert_path.apply(input),
+            (ListenerModalMode::Add, AddField::KeyPath) => self.add_key_path.apply(input),
+            (ListenerModalMode::Add, AddField::Description) => self.add_description.apply(input),
             _ => InputOutcome::Ignored,
         }
     }
@@ -91,6 +108,10 @@ impl ListenerState {
             add_id: TextInput::default(),
             add_bind: TextInput::default(),
             add_tls: false,
+            add_cert_path: TextInput::default(),
+            add_key_path: TextInput::default(),
+            add_description: TextInput::default(),
+            editing: None,
             add_field: AddField::Id,
             error: None,
             success: None,
@@ -124,10 +145,75 @@ impl ListenerState {
             self.add_id.clear();
             self.add_bind.set_value("0.0.0.0:8080");
             self.add_tls = false;
+            self.add_cert_path.clear();
+            self.add_key_path.clear();
+            self.add_description.clear();
+            self.editing = None;
             self.add_field = AddField::Id;
             self.error = None;
             self.success = None;
         }
+    }
+
+    /// Open the selected listener in the form: saving replaces it
+    /// (`listener_create` with its id), every stored field filled in
+    pub fn start_edit(&mut self) {
+        if !self.is_localhost {
+            return;
+        }
+        let Some(listener) = self.get_selected().cloned() else {
+            return;
+        };
+        self.mode = ListenerModalMode::Add;
+        self.add_id.set_value(&listener.id);
+        self.add_bind.set_value(&listener.bind);
+        self.add_tls = listener.tls;
+        self.add_cert_path
+            .set_value(listener.cert_path.as_deref().unwrap_or(""));
+        self.add_key_path
+            .set_value(listener.key_path.as_deref().unwrap_or(""));
+        self.add_description
+            .set_value(listener.description.as_deref().unwrap_or(""));
+        // The id names the listener being replaced: it is not edited
+        self.add_field = AddField::Bind;
+        self.editing = Some(listener);
+        self.error = None;
+        self.success = None;
+    }
+
+    /// The form as `listener_create` parameters, or the message of the first
+    /// field the server would refuse (TLS needs a certificate and a key)
+    pub fn add_params(&self) -> Result<ListenerAddParams, String> {
+        let id = self.add_id.value().trim().to_string();
+        let bind = self.add_bind.value().trim().to_string();
+        if id.is_empty() {
+            return Err(t().id_required().to_string());
+        }
+        if bind.is_empty() {
+            return Err(t().bind_required().to_string());
+        }
+        let optional = |input: &TextInput| {
+            Some(input.value().trim().to_string()).filter(|value| !value.is_empty())
+        };
+        // Without TLS the paths are not sent: the server would store them
+        // unused, and a later TLS switch would pick up stale ones
+        let (cert_path, key_path) = if self.add_tls {
+            let cert_path = optional(&self.add_cert_path)
+                .ok_or_else(|| t().cert_path_required().to_string())?;
+            let key_path =
+                optional(&self.add_key_path).ok_or_else(|| t().key_path_required().to_string())?;
+            (Some(cert_path), Some(key_path))
+        } else {
+            (None, None)
+        };
+        Ok(ListenerAddParams {
+            id,
+            bind,
+            tls: self.add_tls,
+            cert_path,
+            key_path,
+            description: optional(&self.add_description),
+        })
     }
 
     pub fn start_delete(&mut self) {
@@ -158,14 +244,34 @@ impl ListenerState {
     pub fn cancel(&mut self) {
         self.mode = ListenerModalMode::List;
         self.confirm_action = None;
+        self.editing = None;
+    }
+
+    /// The form's fields in Tab order: the id only for a new listener, the
+    /// certificate and key only with TLS on
+    fn add_fields(&self) -> Vec<AddField> {
+        let mut fields = Vec::with_capacity(6);
+        if self.editing.is_none() {
+            fields.push(AddField::Id);
+        }
+        fields.extend([AddField::Bind, AddField::Tls]);
+        if self.add_tls {
+            fields.extend([AddField::CertPath, AddField::KeyPath]);
+        }
+        fields.push(AddField::Description);
+        fields
     }
 
     pub fn next_add_field(&mut self) {
-        self.add_field = match self.add_field {
-            AddField::Id => AddField::Bind,
-            AddField::Bind => AddField::Tls,
-            AddField::Tls => AddField::Id,
-        };
+        let fields = self.add_fields();
+        let at = fields.iter().position(|f| *f == self.add_field);
+        self.add_field = fields[at.map_or(0, |i| (i + 1) % fields.len())];
+    }
+
+    pub fn prev_add_field(&mut self) {
+        let fields = self.add_fields();
+        let at = fields.iter().position(|f| *f == self.add_field);
+        self.add_field = fields[at.map_or(0, |i| (i + fields.len() - 1) % fields.len())];
     }
 
     pub fn toggle_tls(&mut self) {
@@ -192,7 +298,7 @@ impl ListenerState {
 
 /// Render the Listener management modal
 pub fn render(frame: &mut Frame, area: Rect, state: &ListenerState, theme: &Theme) {
-    let inner = render_modal_frame(frame, area, t().listeners_title(), theme, 70, 60);
+    let inner = render_modal_frame(frame, area, t().listeners_title(), theme, 70, 80);
 
     match state.mode {
         ListenerModalMode::List => render_list_mode(frame, inner, state, theme),
@@ -205,6 +311,7 @@ fn render_list_mode(frame: &mut Frame, area: Rect, state: &ListenerState, theme:
     let chunks = Layout::vertical([
         Constraint::Length(2), // Help text
         Constraint::Min(8),    // Listeners list
+        Constraint::Length(3), // The selected listener's other fields
         Constraint::Length(2), // Warning
         Constraint::Length(1), // Status/error
     ])
@@ -220,6 +327,8 @@ fn render_list_mode(frame: &mut Frame, area: Rect, state: &ListenerState, theme:
         help_spans.extend([
             Span::styled("[n]", Style::default().fg(theme.accent)),
             Span::raw(format!(" {}  ", t().key_new())),
+            Span::styled("[Enter]", Style::default().fg(theme.accent)),
+            Span::raw(format!(" {}  ", t().key_edit())),
             Span::styled("[e]", Style::default().fg(theme.accent)),
             Span::raw(format!(" {}  ", t().key_enable())),
             Span::styled("[x]", Style::default().fg(theme.accent)),
@@ -234,18 +343,48 @@ fn render_list_mode(frame: &mut Frame, area: Rect, state: &ListenerState, theme:
         Span::raw(format!(" {}", t().key_close())),
     ]);
 
-    let help = Paragraph::new(Line::from(help_spans)).style(Style::default().fg(theme.muted));
+    // Two rows: the localhost keys do not fit in one on a narrow terminal
+    let help = Paragraph::new(Line::from(help_spans))
+        .style(Style::default().fg(theme.muted))
+        .wrap(ratatui::widgets::Wrap { trim: true });
     frame.render_widget(help, chunks[0]);
 
     // Listeners list
     render_listeners_list(frame, chunks[1], state, theme);
 
+    // The selected listener's certificate, key and description
+    if let Some(listener) = state.get_selected() {
+        let label = Style::default().fg(theme.muted);
+        let mut lines = Vec::new();
+        if let Some(description) = &listener.description {
+            lines.push(Line::from(vec![
+                Span::styled(format!("{}: ", t().label_description()), label),
+                Span::raw(description.clone()),
+            ]));
+        }
+        for (name, path) in [
+            (t().label_cert_path(), &listener.cert_path),
+            (t().label_key_path(), &listener.key_path),
+        ] {
+            if let Some(path) = path {
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{}: ", name), label),
+                    Span::raw(path.clone()),
+                ]));
+            }
+        }
+        frame.render_widget(
+            Paragraph::new(lines).style(Style::default().fg(theme.fg)),
+            chunks[2],
+        );
+    }
+
     // Warning
     let warning = Paragraph::new(t().restart_needed()).style(Style::default().fg(theme.warning));
-    frame.render_widget(warning, chunks[2]);
+    frame.render_widget(warning, chunks[3]);
 
     // Status/error line
-    render_status(frame, chunks[3], state, theme);
+    render_status(frame, chunks[4], state, theme);
 }
 
 fn render_listeners_list(frame: &mut Frame, area: Rect, state: &ListenerState, theme: &Theme) {
@@ -330,102 +469,129 @@ fn render_listeners_list(frame: &mut Frame, area: Rect, state: &ListenerState, t
     frame.render_widget(list, header_chunks[1]);
 }
 
+/// One bordered text field of the add form
+fn render_text_field(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    input: &TextInput,
+    focused: bool,
+    theme: &Theme,
+) {
+    let border = if focused { theme.accent } else { theme.muted };
+    let block = Block::default()
+        .title(format!(" {} ", title))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    input.render(frame, inner, Style::default().fg(theme.fg), focused);
+}
+
 fn render_add_mode(frame: &mut Frame, area: Rect, state: &ListenerState, theme: &Theme) {
-    let chunks = Layout::vertical([
-        Constraint::Length(2), // Instructions
-        Constraint::Length(3), // ID field
-        Constraint::Length(3), // Bind field
-        Constraint::Length(3), // TLS toggle
+    let fields = state.add_fields();
+    let mut constraints = vec![Constraint::Length(2)]; // Instructions
+    constraints.extend(fields.iter().map(|_| Constraint::Length(3)));
+    constraints.extend([
         Constraint::Length(2), // Buttons
-        Constraint::Min(1),    // Spacer
+        Constraint::Min(0),    // Spacer
         Constraint::Length(1), // Status
-    ])
-    .split(area);
+    ]);
+    let chunks = Layout::vertical(constraints).split(area);
 
-    // Instructions
-    let instructions =
-        Paragraph::new(t().enter_listener_details()).style(Style::default().fg(theme.fg));
-    frame.render_widget(instructions, chunks[0]);
-
-    // ID field
-    let id_style = if state.add_field == AddField::Id {
-        Style::default().fg(theme.accent)
-    } else {
-        Style::default().fg(theme.muted)
-    };
-    let id_block = Block::default()
-        .title(" ID ")
-        .borders(Borders::ALL)
-        .border_style(id_style);
-    let id_inner = id_block.inner(chunks[1]);
-    frame.render_widget(id_block, chunks[1]);
-    state.add_id.render(
-        frame,
-        id_inner,
-        Style::default().fg(theme.fg),
-        state.add_field == AddField::Id,
-    );
-
-    // Bind field
-    let bind_style = if state.add_field == AddField::Bind {
-        Style::default().fg(theme.accent)
-    } else {
-        Style::default().fg(theme.muted)
-    };
-    let bind_block = Block::default()
-        .title(format!(" {} ", t().label_bind_address()))
-        .borders(Borders::ALL)
-        .border_style(bind_style);
-    let bind_inner = bind_block.inner(chunks[2]);
-    frame.render_widget(bind_block, chunks[2]);
-    state.add_bind.render(
-        frame,
-        bind_inner,
-        Style::default().fg(theme.fg),
-        state.add_field == AddField::Bind,
-    );
-
-    // TLS toggle
-    let tls_style = if state.add_field == AddField::Tls {
-        Style::default().fg(theme.accent)
-    } else {
-        Style::default().fg(theme.muted)
-    };
-    let tls_block = Block::default()
-        .title(" TLS ")
-        .borders(Borders::ALL)
-        .border_style(tls_style);
-    let tls_inner = tls_block.inner(chunks[3]);
-    frame.render_widget(tls_block, chunks[3]);
-    let tls_text = if state.add_tls {
-        t().checkbox_enabled()
-    } else {
-        t().checkbox_disabled()
-    };
-    let tls_hint = if state.add_field == AddField::Tls {
-        format!(" {}", t().space_to_toggle())
-    } else {
-        String::new()
+    // Instructions: replacing names the listener
+    let instructions = match &state.editing {
+        Some(listener) => t().edit_listener_details(&listener.id),
+        None => t().enter_listener_details().to_string(),
     };
     frame.render_widget(
-        Paragraph::new(format!("{}{}", tls_text, tls_hint)),
-        tls_inner,
+        Paragraph::new(instructions).style(Style::default().fg(theme.fg)),
+        chunks[0],
     );
 
-    // Buttons
+    for (field, chunk) in fields.iter().zip(chunks[1..].iter()) {
+        let focused = state.add_field == *field;
+        match field {
+            AddField::Id => render_text_field(frame, *chunk, "ID", &state.add_id, focused, theme),
+            AddField::Bind => render_text_field(
+                frame,
+                *chunk,
+                t().label_bind_address(),
+                &state.add_bind,
+                focused,
+                theme,
+            ),
+            AddField::CertPath => render_text_field(
+                frame,
+                *chunk,
+                t().label_cert_path(),
+                &state.add_cert_path,
+                focused,
+                theme,
+            ),
+            AddField::KeyPath => render_text_field(
+                frame,
+                *chunk,
+                t().label_key_path(),
+                &state.add_key_path,
+                focused,
+                theme,
+            ),
+            AddField::Description => render_text_field(
+                frame,
+                *chunk,
+                t().label_description(),
+                &state.add_description,
+                focused,
+                theme,
+            ),
+            AddField::Tls => {
+                let border = if focused { theme.accent } else { theme.muted };
+                let tls_block = Block::default()
+                    .title(" TLS ")
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(border));
+                let tls_inner = tls_block.inner(*chunk);
+                frame.render_widget(tls_block, *chunk);
+                let tls_text = if state.add_tls {
+                    t().checkbox_enabled()
+                } else {
+                    t().checkbox_disabled()
+                };
+                let tls_hint = if focused {
+                    format!(" {}", t().space_to_toggle())
+                } else {
+                    String::new()
+                };
+                frame.render_widget(
+                    Paragraph::new(format!("{}{}", tls_text, tls_hint)),
+                    tls_inner,
+                );
+            }
+        }
+    }
+
+    let buttons_at = 1 + fields.len();
     let buttons = Paragraph::new(Line::from(vec![
         Span::styled("[Enter]", Style::default().fg(theme.accent)),
-        Span::raw(format!(" {}  ", t().key_create())),
+        Span::raw(format!(
+            " {}  ",
+            if state.editing.is_some() {
+                t().key_save()
+            } else {
+                t().key_create()
+            }
+        )),
         Span::styled("[Tab]", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_next_field())),
         Span::styled("[Esc]", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}", t().key_cancel())),
     ]))
     .style(Style::default().fg(theme.muted));
-    frame.render_widget(buttons, chunks[4]);
+    frame.render_widget(buttons, chunks[buttons_at]);
 
     // Status
-    render_status(frame, chunks[6], state, theme);
+    render_status(frame, chunks[buttons_at + 2], state, theme);
 }
 
 fn render_confirm_mode(frame: &mut Frame, area: Rect, state: &ListenerState, theme: &Theme) {

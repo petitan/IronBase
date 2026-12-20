@@ -488,6 +488,119 @@ async fn test_script_rollback_executes_with_captured_names() {
     assert_eq!(app.script_state_mut().unwrap().mode, ScriptMode::Edit);
 }
 
+/// A script's dependencies are loaded, shown and saved back (they were sent
+/// as missing, which `script_save` stores as none); the stored script
+/// unchanged runs as itself (`script_run`, dependencies first), an edited
+/// one as typed
+#[tokio::test]
+async fn test_script_keeps_dependencies_and_runs_saved_script_by_name() {
+    let server = two_collections();
+    server.respond(
+        "script_list",
+        json!({"scripts": [script_info("report", 2)], "count": 1}),
+    );
+    server.respond(
+        "script_get",
+        json!({
+            "name": "report", "code": "fmt(1)", "description": "napi",
+            "created_at": "2026-11-15T10:00:00Z", "updated_at": "2026-11-15T10:00:00Z",
+            "version": 2, "tags": ["etl"], "dependencies": ["helpers"]
+        }),
+    );
+    server.respond(
+        "script_save",
+        json!({"success": true, "name": "report", "version": 3}),
+    );
+    server.respond(
+        "script_run",
+        json!({"success": true, "result": 1, "logs": [], "execution_time_ms": 3}),
+    );
+    server.respond(
+        "script_exec",
+        json!({"success": true, "result": 2, "logs": [], "execution_time_ms": 3}),
+    );
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('s')).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        app.script_state_mut().unwrap().dependencies.value(),
+        "helpers"
+    );
+    let screen = render_to_string(&app, 140, 40);
+    assert!(screen.contains("helpers"), "{}", screen);
+
+    // Loaded, unchanged: runs as the stored script
+    app.run_script_async().await;
+    assert_eq!(
+        server.calls_to("script_run"),
+        vec![json!({"name": "report"})]
+    );
+    assert!(server.calls_to("script_exec").is_empty());
+
+    // Edited: saved with its dependencies, then run as saved
+    type_text(&mut app, "// x").await;
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("script_save"),
+        vec![
+            json!({"name": "report", "code": "// xfmt(1)", "description": "napi",
+            "tags": ["etl"], "dependencies": ["helpers"]})
+        ]
+    );
+    assert_eq!(
+        server.calls_to("script_run"),
+        vec![json!({"name": "report"}); 2]
+    );
+
+    // A changed description does not change what runs
+    app.script_state_mut().unwrap().description.set_value("más");
+    app.script_state_mut().unwrap().dirty = true;
+    app.run_script_async().await;
+    assert_eq!(
+        server.calls_to("script_run"),
+        vec![json!({"name": "report"}); 3]
+    );
+
+    // Unsaved code edit: runs as typed
+    type_text(&mut app, "!").await;
+    app.run_script_async().await;
+    assert_eq!(server.calls_to("script_exec").len(), 1);
+}
+
+/// After a rollback the rolled-back script is reloaded, even when the
+/// browse list selects another one (a save reloads the list at its top)
+#[tokio::test]
+async fn test_script_rollback_reloads_the_rolled_back_script() {
+    let server = two_collections();
+    server.respond(
+        "script_list",
+        json!({"scripts": [script_info("aaa", 1), script_info("cleanup", 3)], "count": 2}),
+    );
+    server.respond(
+        "script_get",
+        json!({
+            "name": "cleanup", "code": "1 + 1", "description": null,
+            "created_at": "2026-11-15T10:00:00Z", "updated_at": "2026-11-15T10:00:00Z",
+            "version": 4, "tags": [], "dependencies": []
+        }),
+    );
+    server.respond(
+        "script_rollback",
+        json!({"success": true, "name": "cleanup", "new_version": 4}),
+    );
+    let mut app = app_with_server(&server).await;
+    app.open_script_modal();
+    app.load_scripts_async().await;
+    assert_eq!(app.script_state_mut().unwrap().selected_script, 0);
+
+    app.rollback_script_async("cleanup", 2).await;
+    assert_eq!(
+        server.calls_to("script_get"),
+        vec![json!({"name": "cleanup"})]
+    );
+}
+
 /// Shift+E, then BackTab to the Models tab (Tab is text input on Search)
 async fn open_rag_models_tab(app: &mut App) {
     shift(app, 'E').await;
@@ -936,9 +1049,10 @@ async fn test_shift_p_refuses_uneditable_rule() {
         json!({
             "_id": 1,
             "collection": "users",
+            // `acl_set` would store it as read+write
             "rules": [{
                 "principal": {"type": "anyone"},
-                "permissions": {"read": true, "write": false, "admin": false}
+                "permissions": {"read": false, "write": true, "admin": false}
             }]
         }),
     );
@@ -2051,11 +2165,13 @@ async fn test_rag_search_has_no_dead_mode_or_rrf_k_controls() {
     assert!(!screen.contains("RRF K"), "{screen}");
     assert!(!screen.contains(" Mód "), "{screen}");
 
-    // Tab: query → limit → query
+    // Tab: query → limit → filter → query
     press(&mut app, KeyCode::Tab).await;
     assert_eq!(app.rag_state_mut().unwrap().search_focus, 1);
     press(&mut app, KeyCode::Up).await;
     assert_eq!(app.rag_state_mut().unwrap().search_limit, 11);
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.rag_state_mut().unwrap().search_focus, 2);
     press(&mut app, KeyCode::Tab).await;
     assert_eq!(app.rag_state_mut().unwrap().search_focus, 0);
 
@@ -2419,6 +2535,152 @@ async fn test_rag_import_reports_the_stored_chunks() {
         .is_some_and(|e| e.contains("Embedding failed")));
 }
 
+/// The search takes the server's metadata filter (a JSON object); one that
+/// is not an object is refused before the server
+#[tokio::test]
+async fn test_rag_search_sends_the_metadata_filter() {
+    let server = two_collections();
+    server.respond("search", trimmed_search_response());
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    type_text(&mut app, "rust").await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "[2026]").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("search").is_empty());
+    assert_eq!(
+        app.rag_state_mut().unwrap().error.as_deref(),
+        Some(t().json_object_required())
+    );
+
+    app.rag_state_mut()
+        .unwrap()
+        .search_filter
+        .set_value(r#"{"year": 2026}"#);
+    press(&mut app, KeyCode::Enter).await;
+    app.settle().await;
+    assert_eq!(
+        server.calls_to("search"),
+        [
+            json!({"collection": "users", "query": "rust", "filter": {"year": 2026},
+            "limit": 10, "format": "structured", "debug": false})
+        ]
+    );
+}
+
+/// The import names its document (re-importing it replaces, skips, fails or
+/// appends, as chosen) and attaches metadata to every chunk
+#[tokio::test]
+async fn test_rag_import_sends_doc_id_if_exists_and_metadata() {
+    let server = two_collections();
+    server.respond(
+        "rag_document_import",
+        to_value(RagDocumentImportResponse::Imported(RagImported {
+            success: true,
+            collection: "users".to_string(),
+            doc_id: "manual-7".to_string(),
+            chunks_created: 1,
+            chunks_replaced: 0,
+            dimension: 2,
+            provider: "length".to_string(),
+            language_ignored: false,
+        }))
+        .unwrap(),
+    );
+    let mut app = app_with_server(&server).await;
+    open_rag_tab(&mut app, 4, RagTab::Import).await;
+    type_text(&mut app, "Hello").await;
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Tab).await;
+    }
+    type_text(&mut app, "manual-7").await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, r#"{"customer": "ACME"}"#).await;
+    let screen = render_to_string(&app, 140, 45);
+    assert!(
+        screen.contains("skip") && screen.contains("manual-7"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Enter).await;
+    app.settle().await;
+    assert_eq!(
+        server.calls_to("rag_document_import"),
+        vec![json!({"collection": "users", "content": "Hello",
+            "metadata": {"customer": "ACME"}, "doc_id": "manual-7",
+            "chunk_size": 1000, "overlap": 100, "mode": "auto",
+            "if_exists": "skip", "language": "none"})]
+    );
+}
+
+/// The collection form sets the extra searched and context fields, and
+/// offers the server's embedding providers
+#[tokio::test]
+async fn test_rag_collection_create_sends_text_and_context_fields() {
+    let server = two_collections();
+    server.respond(
+        "embed_models_list",
+        to_value(EmbedModelsListResponse {
+            models: vec![model_info("length"), model_info("ollama")],
+            count: 2,
+            default_provider: "ollama".to_string(),
+        })
+        .unwrap(),
+    );
+    server.respond(
+        "rag_collection_create",
+        to_value(RagCollectionCreateResponse {
+            success: true,
+            collection: "kb".to_string(),
+            config: RagCreatedConfig {
+                embedding_field: "embedding".to_string(),
+                text_field: "content".to_string(),
+                text_fields: vec![
+                    "content".to_string(),
+                    "title".to_string(),
+                    "customer".to_string(),
+                ],
+                context_fields: vec!["customer".to_string()],
+                provider: "length".to_string(),
+                language: "hungarian".to_string(),
+                dimension: 2,
+            },
+            indexes: RagCreatedIndexes {
+                collection_created: true,
+                vector_created: true,
+                fulltext_created: 3,
+            },
+        })
+        .unwrap(),
+    );
+    let mut app = app_with_server(&server).await;
+    open_rag_tab(&mut app, 3, RagTab::Collections).await;
+    press(&mut app, KeyCode::Char('c')).await;
+    type_text(&mut app, "kb").await;
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Tab).await;
+    }
+    // ollama → the next of the server's providers (wraps to "length")
+    press(&mut app, KeyCode::Char(' ')).await;
+    assert_eq!(app.rag_state_mut().unwrap().create_provider, "length");
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "title, customer").await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "customer").await;
+    press(&mut app, KeyCode::Enter).await;
+    app.settle().await;
+    assert_eq!(
+        server.calls_to("rag_collection_create"),
+        vec![json!({"collection": "kb", "embedding_field": "embedding",
+            "text_field": "content", "text_fields": ["title", "customer"],
+            "context_fields": ["customer"], "provider": "length",
+            "language": "hungarian"})]
+    );
+}
+
 /// While a modal's request runs, no confirm dialog opens over it (the
 /// request's answer would find no modal, leaving it loading)
 #[tokio::test]
@@ -2552,10 +2814,12 @@ async fn test_rag_create_reports_existing_indexes() {
     press(&mut app, KeyCode::Char('c')).await;
     type_text(&mut app, "kb").await;
     press(&mut app, KeyCode::Enter).await;
+    // The server offers only `length`: the untouched form sends that, not an
+    // `ollama` it would refuse
     assert_eq!(
         server.calls_to("rag_collection_create"),
         vec![json!({"collection": "kb", "embedding_field": "embedding",
-            "text_field": "content", "provider": "ollama", "language": "hungarian"})]
+            "text_field": "content", "provider": "length", "language": "hungarian"})]
     );
     assert_eq!(
         app.rag_state_mut().unwrap().message.as_deref(),
@@ -2615,6 +2879,89 @@ async fn test_shift_p_without_a_stored_acl_opens_an_empty_editor() {
     assert!(app.acl_state_mut().unwrap().edit_rules.is_empty());
 }
 
+/// The editor writes the server's whole rule model: an `anyone` principal
+/// (no value field), a deny rule (no permission), and permission boxes that
+/// follow the hierarchy (admin ticks write and read)
+#[tokio::test]
+async fn test_acl_editor_saves_anyone_deny_and_implied_permissions() {
+    let server = two_collections();
+    server.respond(
+        "acl_list",
+        json!({"rules": [], "count": 0, "note": "No custom ACL rules defined."}),
+    );
+    server.respond(
+        "acl_set",
+        json!({"success": true, "collection": "users", "rules_count": 2,
+            "note": "ACL updated and live config reloaded."}),
+    );
+    let mut app = app_with_server(&server).await;
+    app.connection_type = ConnectionType::Localhost;
+    shift(&mut app, 'A').await;
+    app.acl_state_mut().unwrap().start_edit("users".to_string());
+
+    // anyone, read switched off: a deny rule
+    press(&mut app, KeyCode::Char('n')).await;
+    press(&mut app, KeyCode::Left).await;
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(
+        app.acl_state_mut().unwrap().edit_field,
+        crate::modals::acl::EditField::PermRead
+    );
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    // interface:internal with admin only ticked
+    press(&mut app, KeyCode::Char('n')).await;
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Tab).await;
+    }
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Enter).await;
+    let screen = render_to_string(&app, 120, 40);
+    assert!(screen.contains("anyone"), "{}", screen);
+
+    press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(
+        server.calls_to("acl_set"),
+        vec![json!({"collection": "users", "rules": [
+            {"principal": "anyone:", "permissions": "none"},
+            {"principal": "interface:internal", "permissions": "read,write,admin"}
+        ]})]
+    );
+}
+
+/// `c` removes the ACLs of collections that no longer exist (`acl_cleanup`),
+/// after a confirmation, and names them
+#[tokio::test]
+async fn test_acl_cleanup_removes_orphans() {
+    let server = two_collections();
+    server.respond(
+        "acl_list",
+        json!({"rules": [], "count": 0, "note": "No custom ACL rules defined."}),
+    );
+    server.respond(
+        "acl_cleanup",
+        json!({"success": true, "orphans_found": 2, "orphans_deleted": 2,
+            "collections": ["old", "gone"]}),
+    );
+    let mut app = app_with_server(&server).await;
+    app.connection_type = ConnectionType::Localhost;
+    shift(&mut app, 'A').await;
+    press(&mut app, KeyCode::Char('c')).await;
+    assert!(server.calls_to("acl_cleanup").is_empty());
+    let screen = render_to_string(&app, 120, 40);
+    assert!(screen.contains(t().confirm_acl_cleanup()), "{}", screen);
+    server.clear_calls();
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(server.calls_to("acl_cleanup"), vec![json!({})]);
+    assert_eq!(
+        app.acl_state_mut().unwrap().success.as_deref(),
+        Some(t().acl_cleaned_up(2, 2, "old, gone").as_str())
+    );
+    assert_eq!(server.calls_to("acl_list").len(), 1);
+}
+
 /// A listener created over an existing one is reported as replaced, with the
 /// server's note (a restart applies it); the list is reloaded
 #[tokio::test]
@@ -2655,6 +3002,130 @@ async fn test_listener_create_reports_replace_and_restart() {
         Some("A(z) „web” listener lecserélve. Restart server for changes to take effect")
     );
     assert_eq!(server.calls_to("listener_list").len(), 2);
+}
+
+/// A TLS listener is created with its certificate, key and description; a
+/// TLS form without a certificate is refused before the server (which would
+/// refuse it too)
+#[tokio::test]
+async fn test_listener_create_sends_tls_paths_and_description() {
+    let server = two_collections();
+    server.respond(
+        "listener_list",
+        json!({"listeners": [], "count": 0, "collection": "_system.listeners",
+            "note": "Changes require server restart to take effect"}),
+    );
+    server.respond(
+        "listener_create",
+        json!({"success": true, "id": "secure", "bind": "0.0.0.0:8443", "tls": true,
+            "action": "created", "note": "Restart server for changes to take effect"}),
+    );
+    let mut app = app_with_server(&server).await;
+    app.connection_type = ConnectionType::Localhost;
+    shift(&mut app, 'L').await;
+    press(&mut app, KeyCode::Char('n')).await;
+    type_text(&mut app, "secure").await;
+    press(&mut app, KeyCode::Tab).await;
+    app.listener_state_mut()
+        .unwrap()
+        .add_bind
+        .set_value("0.0.0.0:8443");
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+
+    // TLS on, no certificate yet: refused here
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("listener_create").is_empty());
+    assert_eq!(
+        app.listener_state_mut().unwrap().error.as_deref(),
+        Some(t().cert_path_required())
+    );
+
+    // The certificate and key fields follow the TLS switch
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "/etc/tls/cert.pem").await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "/etc/tls/key.pem").await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "LAN, TLS").await;
+    let screen = render_to_string(&app, 120, 50);
+    assert!(screen.contains(t().label_cert_path()), "{}", screen);
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("listener_create"),
+        vec![json!({"id": "secure", "bind": "0.0.0.0:8443", "tls": true,
+            "cert_path": "/etc/tls/cert.pem", "key_path": "/etc/tls/key.pem",
+            "description": "LAN, TLS"})]
+    );
+    assert!(server.calls_to("listener_disable").is_empty());
+}
+
+/// Enter opens the selected listener with every stored field; saving a
+/// disabled one keeps it disabled (`listener_create` stores it enabled)
+#[tokio::test]
+async fn test_listener_edit_keeps_fields_and_disabled_state() {
+    let server = two_collections();
+    server.respond(
+        "listener_list",
+        json!({"listeners": [{"_id": "secure", "bind": "0.0.0.0:8443", "tls": true,
+            "cert_path": "/c.pem", "key_path": "/k.pem", "enabled": false,
+            "description": "LAN"}],
+            "count": 1, "collection": "_system.listeners",
+            "note": "Changes require server restart to take effect"}),
+    );
+    server.respond(
+        "listener_create",
+        json!({"success": true, "id": "secure", "bind": "0.0.0.0:9443", "tls": true,
+            "action": "updated", "note": "Restart server for changes to take effect"}),
+    );
+    server.respond(
+        "listener_disable",
+        json!({"success": true, "id": "secure", "disabled": true,
+            "note": "Listener disabled. Restart server for changes to take effect."}),
+    );
+    let mut app = app_with_server(&server).await;
+    app.connection_type = ConnectionType::Localhost;
+    shift(&mut app, 'L').await;
+    let screen = render_to_string(&app, 120, 40);
+    assert!(
+        screen.contains("/c.pem") && screen.contains("LAN"),
+        "{}",
+        screen
+    );
+
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.listener_state_mut().unwrap();
+    assert_eq!(state.add_id.value(), "secure");
+    assert_eq!(state.add_key_path.value(), "/k.pem");
+    assert_eq!(state.add_description.value(), "LAN");
+    // The id is not a field of the edit form: it opens on the address
+    assert_eq!(state.add_field, crate::modals::listener::AddField::Bind);
+    for _ in 0.."4443".len() {
+        press(&mut app, KeyCode::Backspace).await;
+    }
+    type_text(&mut app, "9443").await;
+    assert_eq!(
+        app.listener_state_mut().unwrap().add_bind.value(),
+        "0.0.0.0:9443"
+    );
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("listener_create"),
+        vec![json!({"id": "secure", "bind": "0.0.0.0:9443", "tls": true,
+            "cert_path": "/c.pem", "key_path": "/k.pem", "description": "LAN"})]
+    );
+    assert_eq!(
+        server.calls_to("listener_disable"),
+        vec![json!({"id": "secure"})]
+    );
+    let success = app.listener_state_mut().unwrap().success.clone();
+    assert!(
+        success
+            .as_deref()
+            .is_some_and(|s| s.ends_with(t().listener_kept_disabled())),
+        "{:?}",
+        success
+    );
 }
 
 /// A failed reload after a listener change is reported, not ignored
@@ -3178,6 +3649,9 @@ async fn test_rag_inputs_are_edited_at_the_cursor() {
     );
     assert_eq!(app.rag_state_mut().unwrap().error, None);
     // Space still toggles the provider, it is not typed
+    app.rag_state_mut()
+        .unwrap()
+        .set_models(vec![model_info("length"), model_info("ollama")], "length");
     press(&mut app, KeyCode::Tab).await;
     press(&mut app, KeyCode::Tab).await;
     let provider = app.rag_state_mut().unwrap().create_provider.clone();

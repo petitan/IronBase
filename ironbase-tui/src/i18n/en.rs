@@ -1557,9 +1557,6 @@ impl Messages for En {
     fn principal_value_empty(&self) -> &'static str {
         "The principal value cannot be empty"
     }
-    fn select_a_permission(&self) -> &'static str {
-        "Select at least one permission"
-    }
     fn add_a_rule(&self) -> &'static str {
         "Add at least one rule"
     }
@@ -1690,6 +1687,63 @@ impl Messages for En {
     }
     fn listener_not_found(&self) -> &'static str {
         "Listener not found"
+    }
+    fn json_object_required(&self) -> &'static str {
+        "Enter a JSON object, e.g. {\"year\": 2026}"
+    }
+    fn label_doc_id(&self) -> &'static str {
+        "Document id"
+    }
+    fn label_if_exists(&self) -> &'static str {
+        "If it exists"
+    }
+    fn label_metadata_json(&self) -> &'static str {
+        "Metadata (JSON object)"
+    }
+    fn label_text_fields(&self) -> &'static str {
+        "More searched fields (comma-separated)"
+    }
+    fn label_context_fields(&self) -> &'static str {
+        "Context fields for the vector (comma-separated)"
+    }
+    fn label_search_filter(&self) -> &'static str {
+        "Filter (JSON object)"
+    }
+    fn label_dependencies(&self) -> &'static str {
+        "Dependencies (comma-separated)"
+    }
+    fn key_acl_cleanup(&self) -> &'static str {
+        "Clean up orphans"
+    }
+    fn confirm_acl_cleanup(&self) -> &'static str {
+        "Delete the ACLs of collections that no longer exist?"
+    }
+    fn acl_cleaned_up(&self, deleted: usize, found: usize, collections: &str) -> String {
+        if found == 0 {
+            "No orphan ACLs".to_string()
+        } else if deleted == found {
+            format!("{deleted} orphan ACL(s) deleted: {collections}")
+        } else {
+            format!("{deleted} of {found} orphan ACL(s) deleted: {collections}")
+        }
+    }
+    fn label_cert_path(&self) -> &'static str {
+        "TLS certificate (PEM)"
+    }
+    fn label_key_path(&self) -> &'static str {
+        "TLS private key (PEM)"
+    }
+    fn cert_path_required(&self) -> &'static str {
+        "TLS needs the certificate path"
+    }
+    fn key_path_required(&self) -> &'static str {
+        "TLS needs the private key path"
+    }
+    fn edit_listener_details(&self, id: &str) -> String {
+        format!("Edit listener \"{}\" (Tab: next field):", id)
+    }
+    fn listener_kept_disabled(&self) -> &'static str {
+        "It stays disabled, as it was."
     }
     fn query_empty(&self) -> &'static str {
         "The query is empty"

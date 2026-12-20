@@ -5,7 +5,7 @@ use crate::i18n::t;
 use crate::state::rag::{RagState, RagTab};
 use crate::theme::Theme;
 use crate::widgets::text_area::plain;
-use crate::widgets::{choice, marked};
+use crate::widgets::{choice, marked, TextInput};
 use ironbase_mcp_types::responses::{
     AutoEmbedStatusResponse, EmbedCacheStatsResponse, EmbedTextResponse, JobInfo, JobStatus,
     JobType, ModelInfo, RagCollectionStatsResponse, RagDocumentImportResponse,
@@ -134,6 +134,16 @@ fn render_search_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
         .style(Style::default().fg(theme.fg));
     frame.render_widget(text, opts[0]);
 
+    // The metadata filter
+    render_input_box(
+        frame,
+        opts[1],
+        t().label_search_filter(),
+        &state.search_filter,
+        state.search_focus == 2,
+        theme,
+    );
+
     // Results
     render_search_results(frame, chunks[3], state, theme);
 }
@@ -206,6 +216,7 @@ fn render_import_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
         Constraint::Length(3), // Title
         Constraint::Min(6),    // Content
         Constraint::Length(3), // Options row
+        Constraint::Length(3), // Document id, if it exists, metadata
         Constraint::Length(3), // Result
     ])
     .split(area);
@@ -307,6 +318,46 @@ fn render_import_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
         frame.render_widget(text, opts[idx]);
     }
 
+    // Document identity: id | what an existing one gets | metadata
+    let identity = Layout::horizontal([
+        Constraint::Percentage(35),
+        Constraint::Percentage(20),
+        Constraint::Percentage(45),
+    ])
+    .split(chunks[4]);
+    render_input_box(
+        frame,
+        identity[0],
+        t().label_doc_id(),
+        &state.import_doc_id,
+        state.import_form_field == 5,
+        theme,
+    );
+    let if_exists_style = if state.import_form_field == 6 {
+        Style::default().fg(theme.accent)
+    } else {
+        Style::default().fg(theme.muted)
+    };
+    frame.render_widget(
+        Paragraph::new(state.import_if_exists.as_str())
+            .block(
+                Block::default()
+                    .title(format!(" {} ", t().label_if_exists()))
+                    .borders(Borders::ALL)
+                    .border_style(if_exists_style),
+            )
+            .style(Style::default().fg(theme.fg)),
+        identity[1],
+    );
+    render_input_box(
+        frame,
+        identity[2],
+        t().label_metadata_json(),
+        &state.import_metadata,
+        state.import_form_field == 7,
+        theme,
+    );
+
     // Result
     if let Some(ref result) = state.import_result {
         let msg = import_result_text(result);
@@ -318,7 +369,7 @@ fn render_import_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(theme.success)),
             );
-        frame.render_widget(result_text, chunks[4]);
+        frame.render_widget(result_text, chunks[5]);
     } else {
         let hint = Paragraph::new(t().collection_label(&state.collection))
             .style(Style::default().fg(theme.muted))
@@ -327,7 +378,7 @@ fn render_import_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(theme.muted)),
             );
-        frame.render_widget(hint, chunks[4]);
+        frame.render_widget(hint, chunks[5]);
     }
 }
 
@@ -409,6 +460,8 @@ fn render_create_collection_form(frame: &mut Frame, area: Rect, state: &RagState
         Constraint::Length(3), // Text field
         Constraint::Length(3), // Provider
         Constraint::Length(3), // Language
+        Constraint::Length(3), // More searched fields
+        Constraint::Length(3), // Context fields
         Constraint::Min(1),    // Spacer
     ])
     .split(area);
@@ -432,6 +485,8 @@ fn render_create_collection_form(frame: &mut Frame, area: Rect, state: &RagState
         t().label_text_field(),
         t().label_provider_space(),
         t().label_language_space(),
+        t().label_text_fields(),
+        t().label_context_fields(),
     ];
     for (field_idx, label) in labels.into_iter().enumerate() {
         let focused = state.create_form_field == field_idx;
@@ -456,12 +511,35 @@ fn render_create_collection_form(frame: &mut Frame, area: Rect, state: &RagState
                 Paragraph::new(state.create_provider.as_str()).style(fg),
                 inner,
             ),
+            5 => state.create_text_fields.render(frame, inner, fg, focused),
+            6 => state
+                .create_context_fields
+                .render(frame, inner, fg, focused),
             _ => frame.render_widget(
                 Paragraph::new(state.create_language.as_str()).style(fg),
                 inner,
             ),
         }
     }
+}
+
+/// A bordered one-line input, its border showing the focus
+fn render_input_box(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    input: &TextInput,
+    focused: bool,
+    theme: &Theme,
+) {
+    let border = if focused { theme.accent } else { theme.muted };
+    let block = Block::default()
+        .title(format!(" {} ", title))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    input.render(frame, inner, Style::default().fg(theme.fg), focused);
 }
 
 // ==================== Models tab ====================
