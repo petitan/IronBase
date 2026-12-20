@@ -591,6 +591,12 @@ impl App {
     );
     modal_state!(acl_state, acl_state_mut, Acl, crate::modals::acl::AclState);
     modal_state!(
+        connect_state,
+        connect_state_mut,
+        Connect,
+        crate::state::ConnectState
+    );
+    modal_state!(
         listener_state,
         listener_state_mut,
         Listener,
@@ -1912,6 +1918,85 @@ impl App {
                 self.switch_http_database_async(&path, create).await;
             }
         }
+    }
+
+    /// Open the connection modal with the current connection's settings;
+    /// `error` says why it opened (a failed connection at startup)
+    pub fn open_connect(&mut self, error: Option<String>) {
+        // The session's key as it is (the CLI already read IRONBASE_API_KEY
+        // into it): no environment fallback, which would bring back a key
+        // the user cleared here
+        let api_key = self.config.mcp_api_key.clone();
+        self.open_modal = Some(OpenModal::Connect(crate::state::ConnectState::new(
+            &self.config.mcp_url,
+            api_key.as_deref(),
+            self.config.mcp_insecure,
+            error,
+        )));
+    }
+
+    /// The startup connection over HTTP, to the configured server: on
+    /// failure the connection modal opens with the error, prefilled, so the
+    /// URL or the key can be corrected without a restart
+    pub async fn open_http_connection_async(&mut self) {
+        let url = self.config.mcp_url.clone();
+        let api_key = self.config.mcp_api_key.clone();
+        let insecure = self.config.mcp_insecure;
+        if let Err(e) = self.connect_http_async(&url, api_key, insecure).await {
+            let message = t().failed(Op::Connect, &e);
+            // Also in the status bar: after Esc it says there is no connection
+            self.set_error(message.clone());
+            self.open_connect(Some(message));
+        }
+    }
+
+    /// Connect to the HTTP server at `url` and make it this session's
+    /// connection: the startup connection and the connection modal's.
+    ///
+    /// On failure nothing changes (the old connection, if any, stays) and the
+    /// error is returned. On success the old connection is dropped, the
+    /// settings go to the session's config (not to the file: it is saved
+    /// without them), and the collections load; a failed load is reported in
+    /// the status bar, the connection stays.
+    pub async fn connect_http_async(
+        &mut self,
+        url: &str,
+        api_key: Option<String>,
+        insecure: bool,
+    ) -> anyhow::Result<()> {
+        if let Some(key) = &api_key {
+            // Masked in the log before the first request carries it
+            crate::logging::register_secret(key);
+        }
+        let db = DbWrapper::connect_http_with_options(url, api_key.clone(), insecure).await?;
+        // `initialize` needs no key: the server checks it per tool call, so
+        // the new server is accepted only once a tool call works (a wrong
+        // key fails here, the old connection stays)
+        db.list_collections().await?;
+        // The old connection ends cleanly (a stdio server is stopped, not
+        // killed; one that does not exit in time is killed) in the
+        // background: its shutdown does not hold up the screen
+        if let Some(old) = self.db.take() {
+            tokio::spawn(async move {
+                let _ = old.close().await;
+            });
+        }
+        self.reset_for_new_database();
+        self.db = Some(db);
+        self.db_path = None;
+        self.config.transport = crate::config::TransportMode::Http;
+        self.config.mcp_url = url.to_string();
+        self.config.mcp_api_key = api_key;
+        self.config.mcp_insecure = insecure;
+        self.connection_type = ConnectionType::from_url(url);
+        // The database path is shown in the header; without it the
+        // header says so, the connection works
+        let _ = self.fetch_db_path_async().await;
+        match self.refresh_collections_async().await {
+            Ok(()) => self.set_status(t().connected_to(&crate::logging::url_host(url))),
+            Err(e) => self.set_error(t().failed(Op::LoadCollections, &e)),
+        }
+        Ok(())
     }
 
     /// Open (or create) `path` as the server's database (`db_open`, HTTP),

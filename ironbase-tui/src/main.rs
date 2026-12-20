@@ -8,7 +8,7 @@ use clap::Parser;
 use tuti_tui::app::{self, App};
 use tuti_tui::config::{Config, TransportMode};
 use tuti_tui::db::DbWrapper;
-use tuti_tui::i18n::Language;
+use tuti_tui::i18n::{t, Language, Op};
 use tuti_tui::theme::ThemeName;
 use tuti_tui::{handlers, logging, ui};
 
@@ -176,7 +176,9 @@ fn config_to_save(mut persisted: Config, effective: &Config, app: &App) -> Confi
     if app.theme_name != effective.theme {
         persisted.theme = app.theme_name;
     }
-    if let Some(path) = &app.db_path {
+    // A local database only: over HTTP the path is the server's, which a
+    // later stdio start would open as a local file
+    if let (Some(path), TransportMode::Stdio) = (&app.db_path, app.config.transport) {
         persisted.last_db_path = Some(path.clone());
     }
     persisted
@@ -386,29 +388,9 @@ async fn run_session(
     // Connect to database (with splash screen visible)
     match config.transport {
         TransportMode::Http => {
-            // HTTP transport - connect to external MCP server
-            let api_key = config.get_mcp_api_key();
-            match DbWrapper::connect_http_with_options(
-                &config.mcp_url,
-                api_key,
-                config.mcp_insecure,
-            )
-            .await
-            {
-                Ok(db) => {
-                    app.db = Some(db);
-                    // Set connection type based on URL
-                    app.connection_type = app::ConnectionType::from_url(&config.mcp_url);
-                    // Fetch database path from MCP server
-                    let _ = app.fetch_db_path_async().await;
-                    if let Err(e) = app.refresh_collections_async().await {
-                        app.set_error(format!("Nem sikerult betolteni: {}", e));
-                    }
-                }
-                Err(e) => {
-                    app.set_error(format!("MCP kapcsolat hiba ({}): {}", config.mcp_url, e));
-                }
-            }
+            // HTTP transport - connect to external MCP server (a failure
+            // opens the connection screen)
+            app.open_http_connection_async().await;
         }
         TransportMode::Stdio => {
             // Stdio transport - spawn MCP server
@@ -421,15 +403,15 @@ async fn run_session(
                         // Stdio transport is always localhost
                         app.connection_type = app::ConnectionType::Localhost;
                         if let Err(e) = app.refresh_collections_async().await {
-                            app.set_error(format!("Nem sikerult betolteni: {}", e));
+                            app.set_error(t().failed(Op::LoadCollections, &e));
                         }
                     }
                     Err(e) => {
-                        app.set_error(format!("MCP szerver inditasi hiba: {}", e));
+                        app.set_error(t().failed(Op::Connect, &e));
                     }
                 }
             } else {
-                app.set_error("Stdio modban adatbazis utvonal szukseges (pl: ./data.mlite)");
+                app.set_error(t().stdio_needs_db_path());
             }
         }
     }
@@ -522,7 +504,25 @@ mod tests {
         // What the user changed inside the TUI is saved
         assert_eq!(saved.theme, app.theme_name);
         assert_ne!(saved.theme, persisted.theme);
-        assert_eq!(saved.last_db_path, Some(PathBuf::from("/data/x.mlite")));
+        // Over HTTP the path is the server's: not remembered as a local file
+        assert_eq!(effective_copy.transport, TransportMode::Http);
+        assert_eq!(saved.last_db_path, persisted.last_db_path);
+    }
+
+    /// A local (stdio) database is remembered for the next start, also after
+    /// the session switched to it from HTTP
+    #[test]
+    fn test_only_a_local_database_path_is_remembered() {
+        let persisted = Config::default();
+        let mut app = App::new(persisted.clone());
+        app.config.transport = TransportMode::Stdio;
+        app.db_path = Some(PathBuf::from("/data/local.mlite"));
+        let saved = config_to_save(persisted.clone(), &persisted, &app);
+        assert_eq!(saved.last_db_path, Some(PathBuf::from("/data/local.mlite")));
+
+        app.config.transport = TransportMode::Http;
+        let saved = config_to_save(persisted.clone(), &persisted, &app);
+        assert_eq!(saved.last_db_path, None);
     }
 
     /// A session that never started (terminal setup failed) or never

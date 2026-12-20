@@ -308,6 +308,13 @@ pub trait Messages: Sync + sealed::Sealed {
     fn confirm_switch_database_title(&self) -> &'static str;
     fn confirm_switch_database(&self, path: &str, host: &str) -> String;
     fn switch_button(&self) -> &'static str;
+    fn connect_title(&self) -> &'static str;
+    fn key_connect(&self) -> &'static str;
+    fn label_insecure(&self) -> &'static str;
+    fn connect_hint(&self) -> &'static str;
+    fn connected_to(&self, host: &str) -> String;
+    fn url_required(&self) -> &'static str;
+    fn stdio_needs_db_path(&self) -> &'static str;
     fn confirm_cancel_job_title(&self) -> &'static str;
     fn confirm_cancel_job(&self, job_id: &str) -> String;
     fn cancel_job_button(&self) -> &'static str;
@@ -930,7 +937,7 @@ mod tests {
     #[test]
     fn test_modal_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 70] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 76] = [
             |m| m.key_save(),
             |m| m.key_cancel(),
             |m| m.key_close(),
@@ -1001,6 +1008,12 @@ mod tests {
             |m| m.switch_button(),
             |m| m.confirm_cancel_job_title(),
             |m| m.cancel_job_button(),
+            |m| m.connect_title(),
+            |m| m.key_connect(),
+            |m| m.label_insecure(),
+            |m| m.connect_hint(),
+            |m| m.url_required(),
+            |m| m.stdio_needs_db_path(),
         ];
         for text in fixed {
             assert_ne!(text(hu), text(en));

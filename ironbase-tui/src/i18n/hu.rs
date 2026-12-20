@@ -594,6 +594,27 @@ impl Messages for Hu {
     fn switch_button(&self) -> &'static str {
         "Váltás"
     }
+    fn connect_title(&self) -> &'static str {
+        "Kapcsolat a szerverhez"
+    }
+    fn key_connect(&self) -> &'static str {
+        "Csatlakozás"
+    }
+    fn label_insecure(&self) -> &'static str {
+        "TLS-tanúsítvány ellenőrzése nélkül"
+    }
+    fn connect_hint(&self) -> &'static str {
+        "Csak erre a munkamenetre szól, a konfigurációs fájl nem változik. Sikertelen csatlakozásnál a régi kapcsolat marad."
+    }
+    fn connected_to(&self, host: &str) -> String {
+        format!("Csatlakozva: {host}")
+    }
+    fn url_required(&self) -> &'static str {
+        "Add meg a szerver URL-jét"
+    }
+    fn stdio_needs_db_path(&self) -> &'static str {
+        "Stdio módban adatbázis-útvonal szükséges (pl. ./data.mlite)"
+    }
     fn confirm_cancel_job_title(&self) -> &'static str {
         "Beágyazási job megszakítása"
     }
@@ -1761,6 +1782,7 @@ impl Messages for Hu {
             Action::Export => "Kollekció exportálása",
             Action::Scripts => "IronRhai scriptek",
             Action::OpenDatabase => "Adatbázis megnyitása/létrehozása",
+            Action::Connect => "Kapcsolat: szerver URL, API-kulcs",
         }
     }
     fn section_title(&self, section: Section) -> &'static str {

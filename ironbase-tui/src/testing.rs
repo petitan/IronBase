@@ -690,3 +690,100 @@ pub(crate) fn render_to_string(app: &App, width: u16, height: u16) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+/// A [`FakeServer`] behind a real HTTP endpoint on loopback, for the code
+/// that connects by URL: `initialize` and notifications are accepted,
+/// `tools/call` goes to the fake server. One request per connection.
+pub(crate) struct HttpFront {
+    /// `http://127.0.0.1:<port>/mcp`
+    pub(crate) url: String,
+    /// The `Authorization` header of every request, in order
+    pub(crate) auth: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+pub(crate) async fn serve_http(server: Arc<FakeServer>) -> HttpFront {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let auth: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let seen = auth.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let (server, seen) = (server.clone(), seen.clone());
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let header_end = loop {
+                    let n = socket.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                let header = |name: &str| {
+                    head.lines().find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case(name)
+                            .then(|| value.trim().to_string())
+                    })
+                };
+                let length: usize = header("content-length")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                while buf.len() < header_end + length {
+                    let n = socket.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                seen.lock().unwrap().push(header("authorization"));
+                let request: Value =
+                    serde_json::from_slice(&buf[header_end..header_end + length]).unwrap();
+                let body = match (&request["id"], request["method"].as_str()) {
+                    (Value::Null, _) => String::new(),
+                    (id, Some("tools/call")) => {
+                        let params = &request["params"];
+                        let name = params["name"].as_str().unwrap_or_default();
+                        let (text, is_error) = match server.call(name, &params["arguments"]) {
+                            Ok(value) => (value.to_string(), false),
+                            Err(message) => (message, true),
+                        };
+                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {
+                            "content": [{"type": "text", "text": text}],
+                            "isError": is_error
+                        }})
+                        .to_string()
+                    }
+                    (id, _) => {
+                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string()
+                    }
+                };
+                let status = if body.is_empty() {
+                    "202 Accepted"
+                } else {
+                    "200 OK"
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    HttpFront { url, auth }
+}
+
+/// A loopback URL where nothing listens (the port was free a moment ago)
+pub(crate) async fn dead_url() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    format!("http://{addr}/mcp")
+}
