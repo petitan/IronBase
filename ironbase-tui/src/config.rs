@@ -108,7 +108,8 @@ impl Config {
         }
     }
 
-    fn load_from(path: &Path) -> anyhow::Result<Self> {
+    /// Load the config file at `path` (as [`Self::try_load`])
+    pub fn load_from(path: &Path) -> anyhow::Result<Self> {
         if !path.exists() {
             return Ok(Self::default());
         }
@@ -139,7 +140,8 @@ impl Config {
         self.save_to(&path)
     }
 
-    fn save_to(&self, path: &Path) -> anyhow::Result<()> {
+    /// Save to the config file at `path` (owner-only permissions)
+    pub fn save_to(&self, path: &Path) -> anyhow::Result<()> {
         // Create parent directory
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

@@ -50,9 +50,21 @@ Options:
       --insecure           Accept self-signed TLS certificates
       --server <SERVER>    MCP server executable (stdio transport)
       --log-file <LOG_FILE>  Log file path (see Logging)
+      --config <CONFIG>    Config file path (default: see Configuration)
+      --no-save            Do not write the config file on exit
+      --theme <THEME>      Color theme for this run (Claude, Dark, Light, Ocean); not saved
+      --lang <LANG>        UI language for this run (hu, en); not saved
   -h, --help               Print help
   -V, --version            Print version
 ```
+
+`--insecure` takes an optional value: `--insecure=false` turns off `mcp_insecure` from the config for this
+run (env: `MCP_INSECURE`). Precedence: command-line flag > environment variable > config file > default.
+Exit status: 0 on a normal exit, 1 on an error, 2 on a usage error or without a terminal.
+
+API key administration (`Shift+K`, `IRONBASE_ADMIN_KEY`) works over a local connection only (`localhost` or a
+loopback address, or stdio): the admin key is never sent to another host. A created key is shown once in
+the modal (`c` copies it) and is not written to any file.
 
 ## Keyboard Shortcuts
 

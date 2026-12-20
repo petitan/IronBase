@@ -166,7 +166,7 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
             open_state!(app, ApiKey).is_localhost = app.connection_type.is_localhost();
             // Load API keys if admin key is available and can_admin
             if open_state!(app, ApiKey).can_admin() {
-                if let Some(ref admin_key) = open_state!(app, ApiKey).admin_key.clone() {
+                if let Some(ref admin_key) = open_state!(app, ApiKey).usable_admin_key() {
                     if let Some(ref db) = app.db {
                         open_state!(app, ApiKey).loading = true;
                         match super::api_key::load_api_keys(db, admin_key).await {

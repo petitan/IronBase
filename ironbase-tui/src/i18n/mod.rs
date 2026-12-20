@@ -654,7 +654,7 @@ pub trait Messages: Sync + sealed::Sealed {
     fn acl_not_found(&self) -> &'static str;
     fn acl_saved(&self, collection: &str, rules: usize) -> String;
     fn key_copied(&self) -> &'static str;
-    fn api_key_created(&self, name: &str, saved_to: Option<&str>) -> String;
+    fn api_key_created(&self, name: &str) -> String;
     fn api_key_revoked(&self, name: &str) -> String;
     fn api_key_deleted(&self, name: &str) -> String;
     fn key_not_found(&self) -> &'static str;
@@ -1429,10 +1429,7 @@ mod tests {
             assert_ne!(text(hu), text(en));
         }
         assert_eq!(en.acl_saved("users", 1), "ACL for \"users\" saved (1 rule)");
-        assert_eq!(
-            hu.api_key_created("ci", Some("/k.txt")),
-            "A(z) „ci” API-kulcs létrehozva, mentve ide: /k.txt"
-        );
+        assert_eq!(hu.api_key_created("ci"), "A(z) „ci” API-kulcs létrehozva");
         assert_eq!(
             en.listener_created("web", true, "Restart."),
             "Listener \"web\" replaced. Restart."
