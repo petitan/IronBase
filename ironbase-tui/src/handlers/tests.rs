@@ -9,8 +9,8 @@ use crate::state::rag::RagTab;
 use crate::state::vector::VectorTab;
 use crate::state::{ConnectionType, ScriptConfirmAction, ScriptMode};
 use crate::testing::{
-    app_with_server, model_info, numbered_docs, press, press_with, render_to_string, type_text,
-    FakeServer,
+    app_with_server, dead_url, model_info, numbered_docs, press, press_with, render_to_string,
+    serve_http, type_text, FakeServer,
 };
 use crossterm::event::{KeyCode, KeyModifiers};
 use ironbase_mcp_types::responses::{
@@ -1019,6 +1019,8 @@ async fn test_database_switch_reports_success() {
     server.clear_calls();
 
     press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    press(&mut app, KeyCode::Char('y')).await;
 
     assert_eq!(app.modal(), None);
     assert_eq!(
@@ -1044,6 +1046,7 @@ async fn test_database_switch_keeps_collection_list_error_visible() {
     server.fail("collection_list", "list failed");
 
     press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Char('y')).await;
 
     assert_eq!(app.modal(), None);
     assert_eq!(server.calls_to("db_open").len(), 1);
@@ -1056,11 +1059,263 @@ async fn test_database_switch_keeps_collection_list_error_visible() {
     assert!(error.contains("list failed"), "{}", error);
     // The success status must not replace the error
     assert_eq!(app.status_message, None);
+    // The old database's collections are not shown as the new one's
+    assert!(app.collections.is_empty());
+    assert!(app.collection_indexes.is_empty());
     // The status bar shows the error (cut short by the key hints at this
     // width; `e` opens the full text)
     let screen = render_to_string(&app, 120, 36);
     assert!(screen.contains("Hiba: A kol"), "{}", screen);
     assert!(!screen.contains("Adatbázis megnyitva"), "{}", screen);
+}
+
+#[tokio::test]
+async fn test_database_switch_over_http_asks_first() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_database_modal_with_path(&mut app, "/data/New.mlite").await;
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    assert!(server.calls_to("db_open").is_empty());
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("/data/New.mlite"), "{}", screen);
+    assert!(screen.contains("minden csatlakozott"), "{}", screen);
+    assert!(screen.contains("127.0.0.1"), "{}", screen);
+
+    // Enter on the default (Cancel) button does not switch either
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Database));
+    assert!(server.calls_to("db_open").is_empty());
+    assert_eq!(
+        app.database_state_mut().unwrap().path.value(),
+        "/data/New.mlite"
+    );
+}
+
+#[tokio::test]
+async fn test_database_switch_cancel_returns_to_the_database_modal() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_database_modal_with_path(&mut app, "/data/New.mlite").await;
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Char('n')).await;
+
+    assert_eq!(app.modal(), Some(Modal::Database));
+    assert!(server.calls().is_empty());
+}
+
+#[tokio::test]
+async fn test_failed_database_switch_shows_the_error_in_the_modal() {
+    let server = two_collections();
+    server.fail("db_open", "no such file");
+    let mut app = app_with_server(&server).await;
+    open_database_modal_with_path(&mut app, "/data/Missing.mlite").await;
+
+    press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Char('y')).await;
+
+    assert_eq!(app.modal(), Some(Modal::Database));
+    assert_eq!(server.calls_to("db_open").len(), 1);
+    let state = app.database_state_mut().unwrap();
+    assert!(!state.loading);
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.contains("no such file"), "{}", error);
+    // The old collections stay
+    assert_eq!(app.collections.len(), 2);
+}
+
+// === Connection (HTTP: URL, API key) ===
+
+/// Clear the focused connection field and type `text` into it
+async fn replace_field(app: &mut App, text: &str) {
+    press_with(app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    press(app, KeyCode::End).await;
+    press_with(app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(app, text).await;
+}
+
+#[tokio::test]
+async fn test_connect_modal_switches_to_another_server() {
+    let old = two_collections();
+    let mut app = app_with_server(&old).await;
+    let new = FakeServer::new(vec![("orders", vec![json!({"_id": 1})])]);
+    let front = serve_http(new.clone()).await;
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('k')).await;
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    let state = app.connect_state().unwrap();
+    assert_eq!(state.url.value(), app.config.mcp_url);
+
+    replace_field(&mut app, &front.url).await;
+    press(&mut app, KeyCode::Tab).await;
+    replace_field(&mut app, "sk-new-key").await;
+    // The key is never drawn
+    let screen = render_to_string(&app, 120, 36);
+    assert!(!screen.contains("sk-new-key"), "{}", screen);
+    assert!(screen.contains("••••••••••"), "{}", screen);
+
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.error_message, None);
+    let names: Vec<_> = app.collections.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["orders"]);
+    assert_eq!(app.config.mcp_url, front.url);
+    assert_eq!(app.config.mcp_api_key.as_deref(), Some("sk-new-key"));
+    assert_eq!(app.connection_type, ConnectionType::Localhost);
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Csatlakozva: 127.0.0.1")
+    );
+    let auth = front.auth.lock().unwrap().clone();
+    assert!(!auth.is_empty());
+    assert!(
+        auth.iter()
+            .all(|a| a.as_deref() == Some("Bearer sk-new-key")),
+        "{:?}",
+        auth
+    );
+    assert!(!new.calls_to("collection_list").is_empty());
+}
+
+#[tokio::test]
+async fn test_failed_connect_keeps_the_old_connection() {
+    let old = two_collections();
+    let mut app = app_with_server(&old).await;
+    let url_before = app.config.mcp_url.clone();
+    let dead = dead_url().await;
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('k')).await;
+    replace_field(&mut app, &dead).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    let error = app
+        .connect_state()
+        .unwrap()
+        .error
+        .clone()
+        .unwrap_or_default();
+    assert!(error.starts_with("Csatlakozás sikertelen"), "{}", error);
+    assert_eq!(app.config.mcp_url, url_before);
+    assert_eq!(app.collections.len(), 2);
+
+    // Esc leaves the old connection working
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), None);
+    old.clear_calls();
+    press(&mut app, KeyCode::Char('R')).await;
+    assert!(!old.calls_to("collection_list").is_empty());
+}
+
+#[tokio::test]
+async fn test_connect_requires_a_url() {
+    let old = two_collections();
+    let mut app = app_with_server(&old).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('k')).await;
+    replace_field(&mut app, "  ").await;
+    old.clear_calls();
+
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    assert_eq!(
+        app.connect_state().unwrap().error.as_deref(),
+        Some(t().url_required())
+    );
+    assert!(old.calls().is_empty());
+}
+
+/// A server that accepts `initialize` but rejects the tools (a wrong key:
+/// the server checks it per tool call) is not switched to
+#[tokio::test]
+async fn test_connect_rejected_by_the_tools_keeps_the_old_connection() {
+    let old = two_collections();
+    let mut app = app_with_server(&old).await;
+    let url_before = app.config.mcp_url.clone();
+    let new = FakeServer::new(vec![]);
+    new.fail("collection_list", "Access denied: invalid API key");
+    let front = serve_http(new).await;
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('k')).await;
+    replace_field(&mut app, &front.url).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    let error = app
+        .connect_state()
+        .unwrap()
+        .error
+        .clone()
+        .unwrap_or_default();
+    assert!(error.contains("invalid API key"), "{}", error);
+    assert_eq!(app.config.mcp_url, url_before);
+    assert_eq!(app.collections.len(), 2);
+    old.clear_calls();
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Char('R')).await;
+    assert!(!old.calls_to("collection_list").is_empty());
+}
+
+/// A key cleared on the connection screen stays cleared: the screen shows
+/// the session's key, not `IRONBASE_API_KEY` behind it
+#[tokio::test]
+async fn test_connect_screen_shows_the_sessions_key_not_the_environment() {
+    // Nothing in the library reads the variable (the CLI reads it into the
+    // config), so setting it here affects no other test
+    std::env::set_var("IRONBASE_API_KEY", "sk-env-3f9a1c");
+    let mut app = App::new(Config {
+        mcp_api_key: None,
+        ..Config::default()
+    });
+    app.open_connect(None);
+    let key = app.connect_state().unwrap().api_key.value().to_string();
+    std::env::remove_var("IRONBASE_API_KEY");
+    assert_eq!(key, "");
+}
+
+/// A failed startup connection opens the connection screen, prefilled,
+/// with the error; correcting the URL there connects
+#[tokio::test]
+async fn test_failed_startup_connection_opens_the_connect_screen() {
+    let dead = dead_url().await;
+    let mut app = App::new(Config {
+        mcp_url: dead.clone(),
+        mcp_api_key: Some("sk-start".to_string()),
+        ..Config::default()
+    });
+
+    app.open_http_connection_async().await;
+
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    assert!(app.db.is_none());
+    let state = app.connect_state().unwrap();
+    assert_eq!(state.url.value(), dead);
+    assert_eq!(state.api_key.value(), "sk-start");
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.starts_with("Csatlakozás sikertelen"), "{}", error);
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("Kapcsolat a szerverhez"), "{}", screen);
+    assert!(!screen.contains("sk-start"), "{}", screen);
+    assert_eq!(app.error_message.as_ref(), Some(&error));
+
+    let server = two_collections();
+    let front = serve_http(server).await;
+    replace_field(&mut app, &front.url).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.collections.len(), 2);
+    // The startup error is gone with the connection
+    assert_eq!(app.error_message, None);
 }
 
 // === Typing ===
@@ -1102,7 +1357,7 @@ async fn test_uppercase_j_and_c_go_into_export_path() {
 
 // === Rendering smoke test ===
 
-const ALL_MODALS: [Modal; 21] = [
+const ALL_MODALS: [Modal; 22] = [
     Modal::Search,
     Modal::Actions,
     Modal::Help,
@@ -1124,6 +1379,7 @@ const ALL_MODALS: [Modal; 21] = [
     Modal::Listener,
     Modal::VectorSearch,
     Modal::Rag,
+    Modal::Connect,
 ];
 
 const SIZES: [(u16, u16); 3] = [(120, 36), (80, 24), (20, 6)];
@@ -1787,6 +2043,115 @@ async fn test_index_analyze_and_collection_create_drop_use_built_ins() {
         Some("Kollekció létrehozva: logs")
     );
     assert_eq!(app.current_collection_name(), Some("logs"));
+}
+
+/// Renaming the selected collection (actions menu `n`): the entry keeps its
+/// selection, filter and sort although its place in the sorted list changes
+#[tokio::test]
+async fn test_rename_collection_keeps_the_selection_and_filter() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    assert_eq!(app.current_collection_name(), Some("users"));
+    app.active_filter = Some(json!({"n": {"$gte": 3}}));
+    app.active_sort = Some(json!({"n": -1}));
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('n')).await;
+    let Some(crate::app::OpenModal::NewCollection(state)) = app.open_modal() else {
+        panic!("the rename dialog is not open");
+    };
+    assert_eq!(state.name.value(), "users");
+    assert!(render_to_string(&app, 100, 30).contains("Kollekció átnevezése: users"));
+
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "zusers").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("collection_rename"),
+        vec![json!({"old_collection": "users", "new_collection": "zusers"})]
+    );
+    assert_eq!(app.modal(), None);
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Kollekció átnevezve: users → zusers")
+    );
+    // "visits" now sorts first: the selection followed the renamed entry
+    let names: Vec<_> = app.collections.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["visits", "zusers"]);
+    assert_eq!(app.current_collection_name(), Some("zusers"));
+    assert_eq!(app.active_filter, Some(json!({"n": {"$gte": 3}})));
+    assert_eq!(app.active_sort, Some(json!({"n": -1})));
+}
+
+/// A rename that cannot be done keeps the dialog open with the reason, and
+/// the list as it was; the same name or an existing one is not sent
+#[tokio::test]
+async fn test_rename_collection_errors_stay_in_the_dialog() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    let rename_error = |app: &mut App| {
+        let Some(crate::app::OpenModal::NewCollection(state)) = app.open_modal() else {
+            panic!("the rename dialog is not open");
+        };
+        state.error.clone()
+    };
+
+    app.open_rename_collection();
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        rename_error(&mut app).as_deref(),
+        Some(t().name_unchanged())
+    );
+
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "visits").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        rename_error(&mut app).as_deref(),
+        Some(t().collection_exists())
+    );
+    assert!(server.calls_to("collection_rename").is_empty());
+
+    server.fail(
+        "collection_rename",
+        "Cannot rename protected collection 'users'",
+    );
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "people").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(server.calls_to("collection_rename").len(), 1);
+    let error = rename_error(&mut app).unwrap();
+    assert!(
+        error.contains("Cannot rename protected collection"),
+        "{error}"
+    );
+    assert!(error.starts_with("Átnevezés"), "{error}");
+    assert_eq!(app.modal(), Some(Modal::NewCollection));
+    assert_eq!(app.current_collection_name(), Some("users"));
+}
+
+/// A rename answered with an error that the server did carry out (a lost
+/// answer, or a failed ACL/RAG move after it) is taken from the collection
+/// list: the dialog closes on the renamed collection and the error is shown
+#[tokio::test]
+async fn test_rename_collection_error_after_a_done_rename_follows_the_server() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.open_rename_collection();
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "people").await;
+    // The server renames, then answers with an error
+    server.collections.lock().unwrap()[0].0 = "people".to_string();
+    server.fail(
+        "collection_rename",
+        "Collection 'users' was renamed to 'people', but moving its ACL entries failed: x",
+    );
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.current_collection_name(), Some("people"));
+    let error = app.error_message.clone().unwrap_or_default();
+    assert!(error.contains("moving its ACL entries failed"), "{error}");
 }
 
 // === Search tool group: the server's real shapes (mcp-server/tests/golden/response_wire.txt) ===
@@ -2979,6 +3344,100 @@ async fn test_fulltext_query_keeps_its_result_keys() {
     );
 }
 
+/// The API key modal with admin key `adm`, one listed key, local or not
+async fn api_key_modal(server: &std::sync::Arc<FakeServer>, local: bool) -> App {
+    use crate::modals::api_key::ApiKeyInfo;
+    let mut app = app_with_server(server).await;
+    app.open_modal = Some(crate::app::OpenModal::ApiKey(
+        crate::modals::api_key::ApiKeyState::new(),
+    ));
+    let state = app.api_key_state_mut().unwrap();
+    state.admin_key = Some("adm".to_string());
+    state.is_localhost = local;
+    state.set_keys(vec![ApiKeyInfo {
+        id: 7,
+        name: "ci".to_string(),
+        key_preview: "***".to_string(),
+        created_at: String::new(),
+        enabled: true,
+    }]);
+    server.clear_calls();
+    app
+}
+
+/// Over a non-loopback connection the admin key is never sent: `n`, `r`
+/// and `d` do nothing, and neither a create nor a revoke reaches the
+/// server (they only checked that an admin key was set)
+#[tokio::test]
+async fn test_admin_key_is_not_sent_to_a_remote_server() {
+    use crate::modals::api_key::{ApiKeyModalMode, ConfirmAction};
+
+    let server = two_collections();
+    let mut app = api_key_modal(&server, false).await;
+    for key in ['n', 'r', 'd'] {
+        press(&mut app, KeyCode::Char(key)).await;
+        assert_eq!(
+            app.api_key_state_mut().unwrap().mode,
+            ApiKeyModalMode::List,
+            "{key}"
+        );
+    }
+
+    app.api_key_state_mut().unwrap().mode = ApiKeyModalMode::Create;
+    type_text(&mut app, "ci").await;
+    press(&mut app, KeyCode::Enter).await;
+    app.api_key_state_mut().unwrap().mode = ApiKeyModalMode::Confirm;
+    app.api_key_state_mut().unwrap().confirm_action = Some(ConfirmAction::Revoke);
+    press(&mut app, KeyCode::Char('y')).await;
+
+    assert!(
+        server
+            .calls()
+            .iter()
+            .all(|(_, args)| args.get("admin_key").is_none()),
+        "{:?}",
+        server.calls()
+    );
+}
+
+/// Locally the new key is created with the admin key and shown once in
+/// the modal; the message names no file (it was also written to
+/// `new_key.txt`, where it outlived the session)
+#[tokio::test]
+async fn test_local_api_key_create_shows_the_key_without_a_file() {
+    use crate::modals::api_key::ApiKeyModalMode;
+
+    let server = two_collections();
+    server.respond(
+        "admin_apikey_create",
+        json!({"success": true, "id": 8, "key": "sk-new-31f0", "name": "ci2",
+               "created_at": "2026-12-20T10:00:00Z", "note": "Save this key now"}),
+    );
+    server.respond(
+        "admin_apikey_list",
+        json!({"success": true, "keys": [], "count": 0}),
+    );
+    let mut app = api_key_modal(&server, true).await;
+    press(&mut app, KeyCode::Char('n')).await;
+    assert_eq!(
+        app.api_key_state_mut().unwrap().mode,
+        ApiKeyModalMode::Create
+    );
+    type_text(&mut app, "ci2").await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("admin_apikey_create"),
+        vec![json!({"name": "ci2", "admin_key": "adm"})]
+    );
+    let state = app.api_key_state_mut().unwrap();
+    assert_eq!(state.new_key.as_deref(), Some("sk-new-31f0"));
+    assert_eq!(
+        state.success.as_deref(),
+        Some("A(z) „ci2” API-kulcs létrehozva")
+    );
+}
+
 /// The API key name is edited at the cursor (it took characters only at its end)
 #[tokio::test]
 async fn test_api_key_name_is_edited_at_the_cursor() {
@@ -3824,7 +4283,8 @@ async fn test_a_sort_without_conditions_applies() {
     assert_eq!(app.active_sort, Some(json!({"n": -1})));
     assert_eq!(app.documents[0]["n"], 29);
     let finds = server.calls_to("find");
-    assert_eq!(finds[0]["sort"], json!({"n": -1}));
+    // `_id` breaks the ties of the chosen sort
+    assert_eq!(finds[0]["sort"], json!({"n": -1, "_id": 1}));
     assert_eq!(finds[0]["query"], json!({}));
 }
 
@@ -3862,11 +4322,12 @@ async fn test_filter_keys_build_or_groups_negation_and_value_types() {
     assert!(screen.contains("── VAGY ──"), "{screen}");
     assert!(screen.contains("NEM even"), "{screen}");
 
-    // The search sends the grouped query
+    // The search sends the grouped query (one find, with the total)
     server.clear_calls();
     press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(server.calls_to("find")[0]["include_total"], true);
     assert_eq!(
-        server.calls_to("count")[0]["query"],
+        server.calls_to("find")[0]["query"],
         json!({"$or": [{"n": 1}, {"$and": [{"n": 2}, {"$nor": [{"even": true}]}]}]})
     );
 
@@ -3911,4 +4372,158 @@ async fn test_search_with_an_invalid_condition_shows_the_error() {
         Some(t().filter_size_must_be_count())
     );
     assert!(server.calls_to("find").is_empty());
+}
+
+// === Document list paging and totals ===
+
+/// A reload of a sorted list sends the sort with `_id` as the tie-break, so
+/// skip/limit pages never repeat or drop documents with equal sort values
+#[tokio::test]
+async fn test_sorted_document_reload_breaks_ties_by_id() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.active_sort = Some(json!({"even": 1}));
+    server.clear_calls();
+
+    app.reload_documents();
+    app.settle().await;
+
+    let finds = server.calls_to("find");
+    assert_eq!(finds.len(), 1);
+    assert_eq!(finds[0]["sort"], json!({"even": 1, "_id": 1}));
+}
+
+/// A filtered reload takes the page and the total from one `find` with
+/// `include_total`, so the count cannot disagree with the page
+#[tokio::test]
+async fn test_filtered_document_reload_counts_in_the_same_find() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    // More matches than one page: the total is the response's, not the page's
+    app.active_filter = Some(json!({"n": {"$gt": 1}}));
+    server.clear_calls();
+
+    app.reload_documents();
+    app.settle().await;
+
+    let finds = server.calls_to("find");
+    assert_eq!(finds.len(), 1);
+    assert_eq!(finds[0]["include_total"], true);
+    assert!(server.calls_to("count").is_empty());
+    assert!(app.documents.len() < 28, "{}", app.documents.len());
+    assert_eq!(app.total_docs, 28);
+}
+
+/// Without a filter the page and the collection's count come from one
+/// `find` too
+#[tokio::test]
+async fn test_unfiltered_document_reload_counts_in_the_same_find() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    server.clear_calls();
+
+    app.reload_documents();
+    app.settle().await;
+
+    let finds = server.calls_to("find");
+    assert_eq!(finds.len(), 1);
+    assert_eq!(finds[0]["include_total"], true);
+    assert!(app.documents.len() < 30, "{}", app.documents.len());
+    assert_eq!(app.total_docs, 30);
+}
+
+/// A load that failed counted nothing: the title does not show `1/0`
+#[tokio::test]
+async fn test_page_count_is_unknown_after_a_failed_load() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    *server.failing_find.lock().unwrap() = Some("visits".to_string());
+
+    press(&mut app, KeyCode::Down).await;
+
+    let screen = render_to_string(&app, 120, 36);
+    let title = t().documents_title(1, None, false);
+    assert!(screen.contains(title.trim()), "{screen}");
+}
+
+/// While the next collection loads, the title does not show the old
+/// collection's page count and the empty list says it is loading
+#[tokio::test]
+async fn test_page_count_is_unknown_while_another_collection_loads() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    let known = render_to_string(&app, 120, 36);
+    assert!(!known.contains("/?"), "{known}");
+
+    crate::handlers::handle_key(
+        &mut app,
+        crossterm::event::KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+    )
+    .await;
+    assert!(app.documents_loading());
+    let screen = render_to_string(&app, 120, 36);
+    let title = t().documents_title(1, None, false);
+    assert!(screen.contains(title.trim()), "{screen}");
+
+    app.settle().await;
+    // The new collection's own count: five documents, one page
+    let screen = render_to_string(&app, 120, 36);
+    let title = t().documents_title(1, Some(1), false);
+    assert!(screen.contains(title.trim()), "{screen}");
+}
+
+/// An empty list that is loading says so instead of "no documents"
+#[tokio::test]
+async fn test_empty_document_list_shows_loading_while_reloading() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    *server.failing_find.lock().unwrap() = Some("visits".to_string());
+    press(&mut app, KeyCode::Down).await;
+    assert!(app.documents.is_empty());
+    *server.failing_find.lock().unwrap() = None;
+
+    app.reload_documents();
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().loading()), "{screen}");
+    assert!(!screen.contains(t().no_documents()), "{screen}");
+
+    app.settle().await;
+    assert_eq!(app.documents.len(), 5);
+}
+
+/// The filter suggests the fields the collection's schema declares, also
+/// the ones no document has yet, next to the fields of the documents
+#[tokio::test]
+async fn test_filter_suggests_the_fields_the_schema_declares() {
+    let server = two_collections();
+    server.respond(
+        "schema_get",
+        json!({"schema": {"type": "object", "properties": {
+            "nickname": {"type": "string"},
+            "address": {"type": "object", "properties": {"city": {"type": "string"}}}
+        }}}),
+    );
+    let mut app = app_with_server(&server).await;
+    open_filter(&mut app).await;
+
+    assert_eq!(server.calls_to("schema_get")[0]["collection"], "users");
+    assert_eq!(
+        app.filter_state.all_fields,
+        ["_id", "address", "address.city", "even", "n", "nickname"]
+    );
+    assert_eq!(app.filter_state.error, None);
+}
+
+/// A schema that cannot be read is shown; the documents' fields are still
+/// suggested
+#[tokio::test]
+async fn test_filter_shows_a_failed_schema_and_keeps_the_sampled_fields() {
+    let server = two_collections();
+    server.fail("schema_get", "access denied");
+    let mut app = app_with_server(&server).await;
+    open_filter(&mut app).await;
+
+    assert_eq!(app.filter_state.all_fields, ["_id", "even", "n"]);
+    let error = app.filter_state.error.clone().unwrap_or_default();
+    assert!(error.contains("access denied"), "{error}");
 }

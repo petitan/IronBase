@@ -83,12 +83,13 @@ impl Messages for Hu {
     fn no_indexes(&self) -> &'static str {
         "Nincs index"
     }
-    fn documents_title(&self, page: usize, pages: usize, filtered: bool) -> String {
+    fn documents_title(&self, page: usize, pages: Option<usize>, filtered: bool) -> String {
         let filter = if filtered {
             " [SZŰRT – Esc: szűrő törlése]"
         } else {
             ""
         };
+        let pages = pages.map_or("?".to_string(), |p| p.to_string());
         format!(" Dokumentumok (oldal: {page}/{pages}){filter} ")
     }
     fn no_documents(&self) -> &'static str {
@@ -162,6 +163,7 @@ impl Messages for Hu {
             Op::ReloadList => "A lista újratöltése",
             Op::Connect => "Csatlakozás",
             Op::CheckUpdate => "A frissítés ellenőrzése",
+            Op::Rename => "Átnevezés",
         };
         format!("{op} sikertelen: {error}")
     }
@@ -217,6 +219,12 @@ impl Messages for Hu {
     }
     fn collection_created(&self, name: &str) -> String {
         format!("Kollekció létrehozva: {name}")
+    }
+    fn collection_renamed(&self, from: &str, to: &str) -> String {
+        format!("Kollekció átnevezve: {from} → {to}")
+    }
+    fn name_unchanged(&self) -> &'static str {
+        "Az új név megegyezik a régivel"
     }
     fn collection_dropped(&self, name: &str) -> String {
         format!("Kollekció törölve: {name}")
@@ -351,6 +359,9 @@ impl Messages for Hu {
     fn key_create(&self) -> &'static str {
         "Létrehozás"
     }
+    fn key_rename(&self) -> &'static str {
+        "Átnevezés"
+    }
     fn key_search(&self) -> &'static str {
         "Keresés"
     }
@@ -410,6 +421,9 @@ impl Messages for Hu {
     }
     fn new_collection_title(&self) -> &'static str {
         "Új kollekció"
+    }
+    fn rename_collection_title(&self, name: &str) -> String {
+        format!("Kollekció átnevezése: {name}")
     }
     fn collection_name_hint(&self) -> &'static str {
         "Adj meg egy nevet (a-z, 0-9, _, -)"
@@ -581,6 +595,38 @@ impl Messages for Hu {
     }
     fn clear_button(&self) -> &'static str {
         "Ürítés"
+    }
+    fn confirm_switch_database_title(&self) -> &'static str {
+        "Adatbázisváltás a szerveren"
+    }
+    fn confirm_switch_database(&self, path: &str, host: &str) -> String {
+        format!(
+            "A(z) {host} szerver ezután a(z) „{path}” adatbázist szolgálja ki: a váltás minden csatlakozott kliensre hat, nem csak erre a TUI-ra."
+        )
+    }
+    fn switch_button(&self) -> &'static str {
+        "Váltás"
+    }
+    fn connect_title(&self) -> &'static str {
+        "Kapcsolat a szerverhez"
+    }
+    fn key_connect(&self) -> &'static str {
+        "Csatlakozás"
+    }
+    fn label_insecure(&self) -> &'static str {
+        "TLS-tanúsítvány ellenőrzése nélkül"
+    }
+    fn connect_hint(&self) -> &'static str {
+        "Csak erre a munkamenetre szól, a konfigurációs fájl nem változik. Sikertelen csatlakozásnál a régi kapcsolat marad."
+    }
+    fn connected_to(&self, host: &str) -> String {
+        format!("Csatlakozva: {host}")
+    }
+    fn url_required(&self) -> &'static str {
+        "Add meg a szerver URL-jét"
+    }
+    fn stdio_needs_db_path(&self) -> &'static str {
+        "Stdio módban adatbázis-útvonal szükséges (pl. ./data.mlite)"
     }
     fn confirm_cancel_job_title(&self) -> &'static str {
         "Beágyazási job megszakítása"
@@ -1580,11 +1626,8 @@ impl Messages for Hu {
     fn key_copied(&self) -> &'static str {
         "A kulcs a vágólapra került"
     }
-    fn api_key_created(&self, name: &str, saved_to: Option<&str>) -> String {
-        match saved_to {
-            Some(path) => format!("A(z) „{name}” API-kulcs létrehozva, mentve ide: {path}"),
-            None => format!("A(z) „{name}” API-kulcs létrehozva"),
-        }
+    fn api_key_created(&self, name: &str) -> String {
+        format!("A(z) „{name}” API-kulcs létrehozva")
     }
     fn api_key_revoked(&self, name: &str) -> String {
         format!("A(z) „{name}” kulcs visszavonva")
@@ -1747,11 +1790,13 @@ impl Messages for Hu {
             Action::DeleteCollection => "Kollekció törlése",
             Action::EditAcl => "A kollekció ACL-jének szerkesztése",
             Action::NewCollection => "Kollekció létrehozása",
+            Action::RenameCollection => "Kollekció átnevezése",
             Action::Indexes => "Indexkezelés",
             Action::Query => "Lekérdezés (JSON)",
             Action::Export => "Kollekció exportálása",
             Action::Scripts => "IronRhai scriptek",
             Action::OpenDatabase => "Adatbázis megnyitása/létrehozása",
+            Action::Connect => "Kapcsolat: szerver URL, API-kulcs",
         }
     }
     fn section_title(&self, section: Section) -> &'static str {

@@ -158,13 +158,19 @@ impl ApiKeyState {
         self.error = None;
     }
 
-    pub fn has_admin_key(&self) -> bool {
-        self.admin_key.is_some()
-    }
-
     /// Check if admin operations are available (need both admin key and localhost)
     pub fn can_admin(&self) -> bool {
         self.admin_key.is_some() && self.is_localhost
+    }
+
+    /// The admin key to send: only to a local server (never over a
+    /// non-loopback connection)
+    pub fn usable_admin_key(&self) -> Option<String> {
+        if self.is_localhost {
+            self.admin_key.clone()
+        } else {
+            None
+        }
     }
 }
 

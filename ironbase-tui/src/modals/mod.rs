@@ -4,6 +4,7 @@ pub mod acl;
 pub mod actions;
 pub mod api_key;
 pub mod confirm;
+pub mod connect;
 pub mod database;
 pub mod error;
 pub mod export;

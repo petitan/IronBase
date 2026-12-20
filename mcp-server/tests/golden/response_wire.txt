@@ -622,6 +622,58 @@ err: CollectionNotFound Collection 'c2_missing' not found
 in:  {}
 err: InvalidParams missing field `collection`
 
+## schema_get / no schema
+in:  {"collection":"w"}
+out: {"schema":null}
+
+## schema_get / unknown collection
+in:  {"collection":"c2_missing"}
+err: CollectionNotFound Collection 'c2_missing' not found
+
+## schema_get / missing collection param
+in:  {}
+err: InvalidParams missing field `collection`
+
+## schema_set / nested schema
+in:  {"collection":"w","schema":{"type":"object","properties":{"name":{"type":"string"},"address":{"type":"object","properties":{"city":{"type":"string"}}}}}}
+out: {"success":true,"schema_set":true}
+
+## schema_get / nested schema
+in:  {"collection":"w"}
+out: {"schema":{"type":"object","properties":{"name":{"type":"string"},"address":{"type":"object","properties":{"city":{"type":"string"}}}}}}
+
+## schema_set / remove
+in:  {"collection":"w","schema":null}
+out: {"success":true,"schema_set":false}
+
+## schema_get / after remove
+in:  {"collection":"w"}
+out: {"schema":null}
+
+## collection_rename / renamed
+in:  {"old_collection":"w","new_collection":"w_renamed"}
+out: {"success":true,"old_collection":"w","new_collection":"w_renamed","acl_entries_migrated":0,"rag_config_migrated":0}
+
+## collection_rename / back
+in:  {"old_collection":"w_renamed","new_collection":"w"}
+out: {"success":true,"old_collection":"w_renamed","new_collection":"w","acl_entries_migrated":0,"rag_config_migrated":0}
+
+## collection_rename / missing source
+in:  {"old_collection":"nope","new_collection":"nope2"}
+err: CollectionNotFound Collection 'nope' not found
+
+## collection_rename / target exists
+in:  {"old_collection":"w","new_collection":"u"}
+err: ValidationError Collection 'u' already exists
+
+## collection_rename / empty new name
+in:  {"old_collection":"w","new_collection":""}
+err: InvalidParams Collection name cannot be empty
+
+## collection_rename / missing new name
+in:  {"old_collection":"w"}
+err: InvalidParams missing field `new_collection`
+
 ## insert_one / auto-embedded
 in:  {"collection":"kb","document":{"_id":10,"content":"hello"}}
 out: {"inserted_id":"10","auto_embedded":true}

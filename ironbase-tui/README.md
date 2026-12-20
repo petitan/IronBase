@@ -50,9 +50,21 @@ Options:
       --insecure           Accept self-signed TLS certificates
       --server <SERVER>    MCP server executable (stdio transport)
       --log-file <LOG_FILE>  Log file path (see Logging)
+      --config <CONFIG>    Config file path (default: see Configuration)
+      --no-save            Do not write the config file on exit
+      --theme <THEME>      Color theme for this run (Claude, Dark, Light, Ocean); not saved
+      --lang <LANG>        UI language for this run (hu, en); not saved
   -h, --help               Print help
   -V, --version            Print version
 ```
+
+`--insecure` takes an optional value: `--insecure=false` turns off `mcp_insecure` from the config for this
+run (env: `MCP_INSECURE`). Precedence: command-line flag > environment variable > config file > default.
+Exit status: 0 on a normal exit, 1 on an error, 2 on a usage error or without a terminal.
+
+API key administration (`Shift+K`, `IRONBASE_ADMIN_KEY`) works over a local connection only (`localhost` or a
+loopback address, or stdio): the admin key is never sent to another host. A created key is shown once in
+the modal (`c` copies it) and is not written to any file.
 
 ## Keyboard Shortcuts
 
@@ -105,7 +117,13 @@ Options:
 | `Shift+U` | Check for updates |
 | `Shift+K` | API Key management |
 | `Shift+D` | Drop the selected collection (Collections panel, asks for confirmation) |
-| `a` then `b` | Open / switch database (via the actions menu) |
+| `a` then `b` | Open / switch database (via the actions menu; over HTTP it asks first: the switch applies to every client of the server) |
+| `a` then `n` | Rename the selected collection (the server moves its indexes, ACL entries and RAG configuration with it) |
+| `a` then `k` | Connection: server URL, API key, TLS check (HTTP; for this session, the config file is not changed) |
+
+If the HTTP connection fails at startup, the connection screen opens with the error and the current settings
+(the key masked): correct the URL or the key and press Enter, or Esc to continue without a connection. A failed
+connection attempt keeps the old connection.
 
 ## Language
 

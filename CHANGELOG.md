@@ -23,6 +23,158 @@ A copy of the example therefore ran without authentication, while appearing to r
 - New test `config_example_matches_schema` (and the same check for the Windows default): parses the file into `TomlConfig` and fails on any key the server would ignore, using the `serde_ignored` dev-dependency. It checks the commented-out settings too, by uncommenting them first.
 - The server itself still accepts unknown keys. Rejecting them (`deny_unknown_fields`) would stop existing configs from loading: those copied from the old example, and installed Windows defaults.
 
+### Added — Tuti TUI: rename a collection (tuti-tui 0.3.521, mcp-server 1.0.709)
+
+- Actions menu `a`, then `n`: renames the selected collection with `collection_rename` (the dialog starts with the
+  current name). The renamed collection stays selected with its filter and sort, even when it moves in the sorted
+  list. The same name, an existing name, or a server refusal (e.g. a protected collection) is shown in the dialog
+  and changes nothing.
+- `collection_rename` has a typed response (`CollectionRenameResponse` in `ironbase-mcp-types`); the server builds
+  its answer from it, the wire format is unchanged (new golden cases, including the existing-target error).
+- **Bug (MCP server, access control):** `collection_rename` moves the collection's `_system.acl` entry and
+  `collection_drop` deletes it, but neither reloaded the live ACL rules: until a restart the renamed collection fell
+  back to the default rules (callers its own rules excluded could read it), and a re-created collection with the
+  dropped one's name kept the old rules. Both now reload the rules after a successful call, like `acl_set`.
+- **Bug (MCP server):** when moving the ACL entries or the RAG configuration to the new name failed after the
+  rename, `collection_rename` still answered with a clean success (`0` migrated). Now it answers with an error that
+  says the rename itself is done and which move failed; a system collection that does not exist yet still counts as
+  nothing to move.
+- An error answer to the rename is checked against the collection list: when the server did rename (a lost answer,
+  or a failed ACL/RAG move), the dialog closes on the renamed collection and the error is shown, instead of leaving
+  the old name, which a retry could no longer rename.
+
+### Added — Tuti TUI: connection screen; URL, API key and TLS check changeable in the app (tuti-tui 0.3.520, mcp-server 1.0.708 — version only, for the release tag)
+
+- A failed HTTP connection at startup left an empty screen with an unaccented one-line error in the status bar;
+  the URL or the key could only be corrected by quitting and restarting. Now the connection screen opens with the
+  error and the current settings (the API key masked); Enter connects with the corrected values, Esc continues
+  without a connection.
+- The same screen opens from the actions menu (`a`, then `k`): server URL, API key, TLS certificate check. A failed
+  attempt keeps the old connection; a successful one closes the old one cleanly (a stdio server is stopped, not
+  killed), reloads the collections, and the permission checks follow the new host (local / internal / external).
+- The settings apply to this session only: the config file is not written with them (the key never reaches it).
+  A key typed there is masked in the log from the first request.
+- A new server is accepted only once a tool call (the collection list) works: the server checks the API key per
+  tool call, not at `initialize`, so a wrong key used to look like a successful connection. The old connection is
+  closed in the background (a slow stdio server does not freeze the screen).
+- The connection screen shows the session's key, without falling back to `IRONBASE_API_KEY` (the command line
+  already reads it): a key cleared there no longer comes back on the next opening.
+- **Bug:** over HTTP, the database path the server reported was saved on exit as `last_db_path`, and a later stdio
+  start opened it as a local file. Now only a local (stdio) database path is remembered.
+- The startup and stdio messages ("Nem sikerult betolteni", "MCP szerver inditasi hiba", the stdio path hint)
+  now come from the language layer, with accents, in both languages.
+
+### Fixed — Tuti TUI: a database switch over HTTP asks first; `--server` is honored in the switch (tuti-tui 0.3.519, mcp-server 1.0.707 — version only, for the release tag)
+
+- **Bug:** over HTTP, Enter in the database modal called `db_open` at once, which switches the database the
+  server serves to every connected client, not only to this TUI. Now a confirm dialog names the server host and
+  the path and says the switch applies to every client; it defaults to Cancel, and Cancel returns to the
+  database modal with the path kept. A failed `db_open` shows its error in the database modal again.
+- **Bug:** after a database switch (HTTP or stdio) whose collection list failed to load, the previous
+  database's collections and index names stayed on screen as the new database's. Now the switch clears them
+  first; a failed load leaves the list empty, with the error in the status bar.
+- **Bug:** in stdio mode the database switch restarted the server from the config's `mcp_server_path`, ignoring
+  `--server` (the first start used it). Now `--server` is applied to the effective config (not saved), so every
+  start of the session uses the same server binary.
+
+### Fixed — Tuti TUI: the admin key goes to local servers only; CLI conventions (tuti-tui 0.3.518, mcp-server 1.0.706 — version only, for the release tag)
+
+- **Bug (security):** whether a connection was local was decided by substrings of the whole URL, so
+  `http://localhost.example.com`, a URL with `127.0.0.1` in its query or path, or any host containing `10.`
+  counted as local (or internal). Now only the URL's host decides: `localhost` or a loopback address is local,
+  a private address (IPv4 private ranges, IPv6 unique local) internal, anything else (and an unparsable or
+  non-HTTP URL) external.
+- **Bug (security):** the API key modal's `n`/`r`/`d` checked only that `IRONBASE_ADMIN_KEY` was set, not
+  that the connection was local, so a create, revoke or delete sent the admin key to a remote server (the
+  list was already local-only). Now the admin key is sent only over a local connection.
+- **Bug (security):** the HTTP transport followed redirects, and a 307/308 resends the request body (which can
+  carry the admin key) to wherever it points; and a request to a local server went through the system proxy
+  (`HTTP_PROXY` and friends), off the machine. Now a 3xx answer is an error, and a loopback server is reached
+  without a proxy (remote servers still use it).
+- **Bug:** the config was saved by truncating the file and writing it in place (a failed write, such as a full
+  disk, left it empty or partial), and from the snapshot loaded at start (a value another session or the user
+  wrote meanwhile was overwritten). Now the content goes to a temp file renamed over the target, and the exit
+  save reads the file again and applies only what this session changed in the TUI; a file that no longer
+  parses is not overwritten. The owner-only mode (0600) applies on Unix.
+- **Bug (security):** a created API key was also written to `new_key.txt` in the config directory, where it
+  outlived the session. Now it is only shown once in the modal (`c` copies it). A `new_key.txt` left by an
+  earlier version is not touched; delete it by hand.
+- **CLI:** `--config <PATH>` (config file to read and write), `--no-save` (write nothing on exit),
+  `--theme <NAME>` and `--lang <hu|en>` (this run only: the file keeps its own value; a theme switched in
+  the TUI is still saved), `--insecure=false` (turns off the config's `mcp_insecure` for this run; a bare
+  `--insecure` is on as before). Precedence everywhere: flag > environment variable > config file > default
+  (`MCP_INSECURE=0` used to lose to `mcp_insecure = true` in the file). The help names the binary `tuti-tui`
+  (it said `ironbase-tui`) and lists the exit status: 0 normal exit, 1 error, 2 usage error or no terminal.
+
+### Fixed — Tuti TUI: a sorted export reads the order from keys, so deep pages stay under the server's limit (tuti-tui 0.3.517, mcp-server 1.0.705 — version only, for the release tag)
+
+- **Bug:** a sorted export paged whole documents by `skip`. The server's sort keeps skip + limit documents in
+  a top-k heap and fails once that heap passes its byte limit (`Response size limit exceeded: the sort holds
+  skip + limit documents`), so the export of a large sorted collection stopped partway; every page also read
+  the whole result again.
+- **Fix:** the order comes from pages of keys only: the same `find` with the sort (and `_id` breaking ties),
+  projected to `_id` and the sort fields. The server applies the projection before its heap, so the heap holds
+  keys, not documents (for large documents, such as RAG chunks with vectors, a fraction of the size). Each key
+  page's documents come by `_id` (`$in`, with the view's filter applied again), written in the key order; a
+  document deleted or changed out of the view between the two is left out. The export without a sort still
+  reads `_id` ranges.
+- **Fix:** a page over the server's response byte limit (`Response size limit exceeded`, e.g. 1000 documents
+  with large vectors) stopped every export, sorted or not. Now the page is asked again at half the size, and
+  the smaller size stays for the rest of the export; the fetch by `_id` halves its batch the same way.
+- **Still open:** the key pages are still `skip` pages, so a very deep sort still reaches the limit and the
+  reads still grow with depth. A range on the last key cannot follow the server's order (a filter reaches into
+  arrays, the sort does not); the exact fix is a server-side cursor: petitan/IronBase#312.
+- **Test double:** the fake server sorted booleans as equal; it now orders them as the engine does (`false`
+  first). The sorted export test passed only by chance before; it now checks the whole order.
+- Tests (each fails without its change, checked):
+  - A sorted export of 1200 documents writes them in the sort order, whole; the key pages carry the projection
+    and the sort, the fetches by `_id` 1000 and 200 ids.
+  - A document deleted after its key was read is left out, the rest keep their order.
+
+### Added — Tuti TUI: the filter suggests the fields the collection's schema declares (tuti-tui 0.3.516, mcp-server 1.0.704)
+
+- **Fields from `schema_get`.** The filter builder suggested only the fields of the first 100 documents, so a
+  field the collection's JSON Schema (`schema_set`) declares but no sampled document has yet could not be
+  picked. It now also reads the schema: the keys of `properties`, dotted into nested objects
+  (`address.city`); array `items` and `allOf` / `anyOf` / `oneOf` branches add their fields at the same path,
+  as a filter reaches into array elements with dot notation. `$ref` is not followed, and nesting deeper than
+  32 levels is not read. The two sources are merged and sorted.
+- **A failed source is shown.** If the schema or the sample cannot be read (e.g. no permission for
+  `schema_get`), the filter shows the error and still suggests the other source's fields.
+- **Typed response:** `schema_get` answers with the shared `SchemaGetResponse` (`ironbase-mcp-types`). The wire
+  format is unchanged: the response golden file now pins `schema_get` (no schema, nested schema, unknown
+  collection, after removal) and `schema_set`, recorded before the change and unchanged after it.
+- Tests (each fails without its change, checked):
+  - The filter suggests a declared field that no document has, next to the documents' fields, and asks for
+    the current collection's schema.
+  - A schema that cannot be read shows the error and keeps the sampled fields.
+  - Units: nested objects, array items and `anyOf` / `allOf` branches; a schema without `properties`;
+    nesting beyond the limit stops there.
+
+### Fixed — Tuti TUI: sorted document pages break ties by `_id`, and the page count is right or unknown (tuti-tui 0.3.515, mcp-server 1.0.703 — version only, for the release tag)
+
+- **Sorted paging.** The list read sorted pages with skip/limit on the chosen sort alone. Documents with equal
+  sort values have no fixed order between requests, so a page could repeat a document of the page before and
+  miss another. Every page request now adds `_id: 1` as the last sort key (`sort_with_id_tiebreak`, which the
+  export already used inline). A sort that names `_id` keeps its direction.
+- **Totals.** A filtered list read the page with `find` and the number of matches with a separate `count`; an
+  unfiltered one took the collection's count from a separate `collection_list`. A write between the two made the
+  page count disagree with the page. Both now come from one `find` with `include_total: true` (the reload,
+  with or without a filter, and applying the filter), and a response without `total` is an error, not 0. The
+  server still reads the page and the total separately inside that one request, and the count does not observe
+  cancellation: petitan/IronBase#309.
+- **Unknown, not stale.** While another collection or filter loads, the old count still stood in the title
+  ("oldal: 1/2" for a collection of five). After a load that failed it showed "oldal: 1/0". The title now
+  shows "oldal: 1/?" unless the count was read for the current collection and filter, and an empty list that
+  is loading says "Betöltés..." instead of "Nincs dokumentum".
+- Tests (each fails without its change, checked):
+  - A sorted reload sends `{"even": 1, "_id": 1}`.
+  - A filtered reload with more matches than a page makes one `find` with `include_total`, no `count`, and
+    takes its total; an unfiltered reload does the same.
+  - The title shows `1/?` while the next collection loads and `1/1` (its own count) after; `1/?` after a
+    failed load.
+  - An empty list that is reloading shows the loading message.
+
 ### Fixed — auto-embed: dotted source and target fields are paths on every write (#296) (mcp-server 1.0.702, ironbase 0.3.514)
 
 - **Bug:** a dotted auto-embed field name was handled two ways, e.g. `target_field: "meta.emb"`.

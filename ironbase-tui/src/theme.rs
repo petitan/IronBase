@@ -16,6 +16,14 @@ pub enum ThemeName {
 }
 
 impl ThemeName {
+    /// Every theme, in the order `next` cycles them
+    pub const ALL: [ThemeName; 4] = [
+        ThemeName::Claude,
+        ThemeName::Dark,
+        ThemeName::Light,
+        ThemeName::Ocean,
+    ];
+
     pub fn next(self) -> Self {
         match self {
             ThemeName::Claude => ThemeName::Dark,

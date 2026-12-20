@@ -83,12 +83,13 @@ impl Messages for En {
     fn no_indexes(&self) -> &'static str {
         "No indexes"
     }
-    fn documents_title(&self, page: usize, pages: usize, filtered: bool) -> String {
+    fn documents_title(&self, page: usize, pages: Option<usize>, filtered: bool) -> String {
         let filter = if filtered {
             " [FILTERED – Esc: clear filter]"
         } else {
             ""
         };
+        let pages = pages.map_or("?".to_string(), |p| p.to_string());
         format!(" Documents (page {page}/{pages}){filter} ")
     }
     fn no_documents(&self) -> &'static str {
@@ -162,6 +163,7 @@ impl Messages for En {
             Op::ReloadList => "Reloading the list",
             Op::Connect => "Connecting",
             Op::CheckUpdate => "Checking for updates",
+            Op::Rename => "Renaming",
         };
         format!("{op} failed: {error}")
     }
@@ -220,6 +222,12 @@ impl Messages for En {
     }
     fn collection_created(&self, name: &str) -> String {
         format!("Collection created: {name}")
+    }
+    fn collection_renamed(&self, from: &str, to: &str) -> String {
+        format!("Collection renamed: {from} → {to}")
+    }
+    fn name_unchanged(&self) -> &'static str {
+        "The new name is the same as the old one"
     }
     fn collection_dropped(&self, name: &str) -> String {
         format!("Collection dropped: {name}")
@@ -355,6 +363,9 @@ impl Messages for En {
     fn key_create(&self) -> &'static str {
         "Create"
     }
+    fn key_rename(&self) -> &'static str {
+        "Rename"
+    }
     fn key_search(&self) -> &'static str {
         "Search"
     }
@@ -414,6 +425,9 @@ impl Messages for En {
     }
     fn new_collection_title(&self) -> &'static str {
         "New collection"
+    }
+    fn rename_collection_title(&self, name: &str) -> String {
+        format!("Rename collection: {name}")
     }
     fn collection_name_hint(&self) -> &'static str {
         "Enter a name (a-z, 0-9, _, -)"
@@ -600,6 +614,38 @@ impl Messages for En {
     }
     fn clear_button(&self) -> &'static str {
         "Clear"
+    }
+    fn confirm_switch_database_title(&self) -> &'static str {
+        "Switch the server's database"
+    }
+    fn confirm_switch_database(&self, path: &str, host: &str) -> String {
+        format!(
+            "The server {host} serves the database \"{path}\" from now on: the switch applies to every connected client, not only this TUI."
+        )
+    }
+    fn switch_button(&self) -> &'static str {
+        "Switch"
+    }
+    fn connect_title(&self) -> &'static str {
+        "Connect to a server"
+    }
+    fn key_connect(&self) -> &'static str {
+        "Connect"
+    }
+    fn label_insecure(&self) -> &'static str {
+        "Skip the TLS certificate check"
+    }
+    fn connect_hint(&self) -> &'static str {
+        "For this session only; the config file is not changed. If the connection fails, the old one stays."
+    }
+    fn connected_to(&self, host: &str) -> String {
+        format!("Connected: {host}")
+    }
+    fn url_required(&self) -> &'static str {
+        "Enter the server URL"
+    }
+    fn stdio_needs_db_path(&self) -> &'static str {
+        "Stdio mode needs a database path (e.g. ./data.mlite)"
     }
     fn confirm_cancel_job_title(&self) -> &'static str {
         "Cancel embed job"
@@ -1634,11 +1680,8 @@ impl Messages for En {
     fn key_copied(&self) -> &'static str {
         "Key copied to the clipboard"
     }
-    fn api_key_created(&self, name: &str, saved_to: Option<&str>) -> String {
-        match saved_to {
-            Some(path) => format!("API key \"{name}\" created, saved to {path}"),
-            None => format!("API key \"{name}\" created"),
-        }
+    fn api_key_created(&self, name: &str) -> String {
+        format!("API key \"{name}\" created")
     }
     fn api_key_revoked(&self, name: &str) -> String {
         format!("Key \"{name}\" revoked")
@@ -1802,11 +1845,13 @@ impl Messages for En {
             Action::DeleteCollection => "Drop the collection",
             Action::EditAcl => "Edit the collection's ACL",
             Action::NewCollection => "Create a collection",
+            Action::RenameCollection => "Rename the collection",
             Action::Indexes => "Index management",
             Action::Query => "Query (JSON)",
             Action::Export => "Export the collection",
             Action::Scripts => "IronRhai scripts",
             Action::OpenDatabase => "Open/create a database",
+            Action::Connect => "Connection: server URL, API key",
         }
     }
     fn section_title(&self, section: Section) -> &'static str {

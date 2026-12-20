@@ -64,6 +64,12 @@ pub enum ConfirmAction {
     CancelEmbedJob {
         job_id: String,
     },
+    /// Open (or create) the server's database over HTTP: every connected
+    /// client sees it afterwards
+    SwitchDatabase {
+        path: String,
+        create: bool,
+    },
 }
 
 impl Default for ConfirmState {
@@ -174,6 +180,17 @@ impl ConfirmState {
             cancel_text: t().key_cancel().to_string(),
             selected: ConfirmOption::Cancel,
             on_confirm: ConfirmAction::CancelEmbedJob { job_id },
+        }
+    }
+
+    pub fn switch_database(path: String, create: bool, host: &str) -> Self {
+        Self {
+            title: t().confirm_switch_database_title().to_string(),
+            message: t().confirm_switch_database(&path, host),
+            confirm_text: t().switch_button().to_string(),
+            cancel_text: t().key_cancel().to_string(),
+            selected: ConfirmOption::Cancel,
+            on_confirm: ConfirmAction::SwitchDatabase { path, create },
         }
     }
 

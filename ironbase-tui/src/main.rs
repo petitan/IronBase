@@ -8,6 +8,8 @@ use clap::Parser;
 use tuti_tui::app::{self, App};
 use tuti_tui::config::{Config, TransportMode};
 use tuti_tui::db::DbWrapper;
+use tuti_tui::i18n::{t, Language, Op};
+use tuti_tui::theme::ThemeName;
 use tuti_tui::{handlers, logging, ui};
 
 // ============================================================================
@@ -32,11 +34,31 @@ use crossterm::event::{
 use futures_util::StreamExt;
 use ratatui::DefaultTerminal;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// A theme by its name, any case (`--theme`)
+fn parse_theme(s: &str) -> Result<ThemeName, String> {
+    ThemeName::ALL
+        .into_iter()
+        .find(|theme| theme.name().eq_ignore_ascii_case(s.trim()))
+        .ok_or_else(|| {
+            let names: Vec<&str> = ThemeName::ALL.iter().map(|t| t.name()).collect();
+            format!("Unknown theme: '{}'. Use one of: {}", s, names.join(", "))
+        })
+}
+
+/// A UI language (`--lang`)
+fn parse_language(s: &str) -> Result<Language, String> {
+    Language::parse(s).ok_or_else(|| format!("Unknown language: '{}'. Use hu or en", s))
+}
 
 #[derive(Parser)]
-#[command(name = "ironbase-tui")]
+#[command(name = "tuti-tui")]
 #[command(author, version, about = "Intelligent TUI for IronBase NoSQL database")]
+#[command(
+    after_help = "Precedence: command-line flag > environment variable > config file > default.\n\
+Exit status: 0 on a normal exit, 1 on an error, 2 on a usage error or without a terminal."
+)]
 struct Cli {
     /// Database file path (.mlite) - required for stdio transport
     #[arg()]
@@ -50,9 +72,17 @@ struct Cli {
     #[arg(long, short = 'k', env = "IRONBASE_API_KEY")]
     api_key: Option<String>,
 
-    /// Accept self-signed/invalid TLS certificates (for HTTPS with self-signed certs)
-    #[arg(long, env = "MCP_INSECURE", value_parser = parse_bool_flexible, default_value = "false")]
-    insecure: bool,
+    /// Accept self-signed/invalid TLS certificates (for HTTPS with self-signed
+    /// certs); `--insecure=false` turns off the config's setting
+    #[arg(
+        long,
+        env = "MCP_INSECURE",
+        value_parser = parse_bool_flexible,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true"
+    )]
+    insecure: Option<bool>,
 
     /// MCP server executable path for stdio transport
     #[arg(long)]
@@ -61,6 +91,22 @@ struct Cli {
     /// Log file path (default: state/data dir, ironbase-tui/tuti-tui.log)
     #[arg(long)]
     log_file: Option<PathBuf>,
+
+    /// Config file path (default: config dir, ironbase-tui/config.toml)
+    #[arg(long)]
+    config: Option<PathBuf>,
+
+    /// Do not write the config file on exit (theme, last database)
+    #[arg(long)]
+    no_save: bool,
+
+    /// Color theme for this run (Claude, Dark, Light, Ocean); not saved
+    #[arg(long, value_parser = parse_theme)]
+    theme: Option<ThemeName>,
+
+    /// UI language for this run (hu, en); not saved
+    #[arg(long, value_parser = parse_language)]
+    lang: Option<Language>,
 }
 
 /// The TUI needs an interactive terminal on stdout: refuse to start
@@ -101,28 +147,65 @@ fn apply_cli_overrides(config: &mut Config, cli: &Cli) {
     if let Some(key) = &cli.api_key {
         config.mcp_api_key = Some(key.clone());
     }
-    if cli.insecure {
-        config.mcp_insecure = true;
+    if let Some(insecure) = cli.insecure {
+        config.mcp_insecure = insecure;
     }
-    if cli.server.is_some() {
+    if let Some(server) = &cli.server {
         config.transport = TransportMode::Stdio;
+        // Also the server a database switch starts (it took the config's)
+        config.mcp_server_path = Some(server.clone());
+    }
+    if let Some(theme) = cli.theme {
+        config.theme = theme;
+    }
+    if let Some(language) = cli.lang {
+        config.language = Some(language);
     }
 }
 
 /// The config to write on exit: the persisted one plus what the user changed
 /// inside the TUI (theme, last database). CLI/env overrides live only in the
-/// effective config (`app.config`), so a key or `--insecure` given on the
-/// command line never reaches the file.
+/// effective config (`effective`), so a key, `--insecure`, `--theme` or
+/// `--lang` given on the command line never reaches the file.
 ///
-/// The remembered database is replaced only by one that was opened: a
-/// session that never started (terminal setup failed) or never connected
-/// keeps the persisted value.
-fn config_to_save(mut persisted: Config, app: &App) -> Config {
-    persisted.theme = app.theme_name;
-    if let Some(path) = &app.db_path {
+/// The theme is saved only when it was switched in the TUI (it differs from
+/// the one the session started with). The remembered database is replaced
+/// only by one that was opened: a session that never started (terminal
+/// setup failed) or never connected keeps the persisted value.
+fn config_to_save(mut persisted: Config, effective: &Config, app: &App) -> Config {
+    if app.theme_name != effective.theme {
+        persisted.theme = app.theme_name;
+    }
+    // A local database only: over HTTP the path is the server's, which a
+    // later stdio start would open as a local file
+    if let (Some(path), TransportMode::Stdio) = (&app.db_path, app.config.transport) {
         persisted.last_db_path = Some(path.clone());
     }
     persisted
+}
+
+/// The config file: `--config`, else the default in the config directory
+fn config_file(cli: &Cli) -> Option<PathBuf> {
+    cli.config.clone().or_else(Config::config_path)
+}
+
+/// Write the config on exit: the file as it is now (another session or the
+/// user may have changed it since this one started; their values are kept)
+/// plus what this session changed in the TUI. A file that no longer loads
+/// is not overwritten.
+fn save_config(path: &Path, effective: &Config, app: &App) -> anyhow::Result<()> {
+    let current = Config::load_from(path)?;
+    config_to_save(current, effective, app).save_to(path)
+}
+
+/// Where the config is written on exit: nowhere with `--no-save`, after a
+/// failed load (the broken file is kept) or without a config directory
+fn save_path<'a>(cli: &Cli, path: Option<&'a Path>, load_failed: bool) -> Option<&'a Path> {
+    if cli.no_save || load_failed {
+        None
+    } else {
+        path
+    }
 }
 
 /// The key given on the command line / in the environment: known before
@@ -159,7 +242,12 @@ async fn main() -> anyhow::Result<()> {
 
     // Load the persisted config. A broken file is reported and never
     // overwritten on exit.
-    let (persisted_config, config_error) = match Config::try_load() {
+    let config_path = config_file(&cli);
+    let loaded = match &config_path {
+        Some(path) => Config::load_from(path),
+        None => Ok(Config::default()),
+    };
+    let (persisted_config, config_error) = match loaded {
         Ok(config) => {
             tracing::info!("Config loaded");
             (config, None)
@@ -199,9 +287,9 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Get db_path for later use
-    let db_path = cli.database.or_else(|| config.last_db_path.clone());
+    let db_path = cli.database.clone().or_else(|| config.last_db_path.clone());
 
-    // UI language: the config's, else the system's
+    // UI language: the flag's, else the config's, else the system's
     tuti_tui::i18n::set_language(
         config
             .language
@@ -226,7 +314,7 @@ async fn main() -> anyhow::Result<()> {
                 let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
                 restore_terminal(info);
             }));
-            let result = run_session(&mut terminal, &mut app, &config, db_path, cli.server).await;
+            let result = run_session(&mut terminal, &mut app, &config, db_path).await;
             let _ = terminal.show_cursor();
             result
         }
@@ -248,15 +336,18 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Save config (only what the user changed inside the TUI)
-    match config_error {
-        None => match config_to_save(persisted_config, &app).save() {
+    if let Some(e) = &config_error {
+        eprintln!("Config hiba: {} - a beallitasok nem lettek elmentve", e);
+    }
+    match save_path(&cli, config_path.as_deref(), config_error.is_some()) {
+        Some(path) => match save_config(path, &config, &app) {
             Ok(()) => tracing::info!("Config saved"),
             Err(e) => tracing::warn!(
                 error = %logging::sanitize_for_log(&e.to_string()),
                 "Config save failed"
             ),
         },
-        Some(e) => eprintln!("Config hiba: {} - a beallitasok nem lettek elmentve", e),
+        None => tracing::info!("Config not saved"),
     }
 
     // Close MCP connection
@@ -286,7 +377,6 @@ async fn run_session(
     app: &mut App,
     config: &Config,
     db_path: Option<PathBuf>,
-    server: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     // Set page_size based on terminal size BEFORE loading documents
     let size = terminal.size()?;
@@ -298,34 +388,14 @@ async fn run_session(
     // Connect to database (with splash screen visible)
     match config.transport {
         TransportMode::Http => {
-            // HTTP transport - connect to external MCP server
-            let api_key = config.get_mcp_api_key();
-            match DbWrapper::connect_http_with_options(
-                &config.mcp_url,
-                api_key,
-                config.mcp_insecure,
-            )
-            .await
-            {
-                Ok(db) => {
-                    app.db = Some(db);
-                    // Set connection type based on URL
-                    app.connection_type = app::ConnectionType::from_url(&config.mcp_url);
-                    // Fetch database path from MCP server
-                    let _ = app.fetch_db_path_async().await;
-                    if let Err(e) = app.refresh_collections_async().await {
-                        app.set_error(format!("Nem sikerult betolteni: {}", e));
-                    }
-                }
-                Err(e) => {
-                    app.set_error(format!("MCP kapcsolat hiba ({}): {}", config.mcp_url, e));
-                }
-            }
+            // HTTP transport - connect to external MCP server (a failure
+            // opens the connection screen)
+            app.open_http_connection_async().await;
         }
         TransportMode::Stdio => {
             // Stdio transport - spawn MCP server
             if let Some(ref path) = db_path {
-                let server_path = server.unwrap_or_else(|| config.get_mcp_server_path());
+                let server_path = config.get_mcp_server_path();
                 match DbWrapper::connect_stdio(&server_path, path).await {
                     Ok(db) => {
                         app.db = Some(db);
@@ -333,15 +403,15 @@ async fn run_session(
                         // Stdio transport is always localhost
                         app.connection_type = app::ConnectionType::Localhost;
                         if let Err(e) = app.refresh_collections_async().await {
-                            app.set_error(format!("Nem sikerult betolteni: {}", e));
+                            app.set_error(t().failed(Op::LoadCollections, &e));
                         }
                     }
                     Err(e) => {
-                        app.set_error(format!("MCP szerver inditasi hiba: {}", e));
+                        app.set_error(t().failed(Op::Connect, &e));
                     }
                 }
             } else {
-                app.set_error("Stdio modban adatbazis utvonal szukseges (pl: ./data.mlite)");
+                app.set_error(t().stdio_needs_db_path());
             }
         }
     }
@@ -421,11 +491,12 @@ mod tests {
         assert!(effective.mcp_insecure);
         assert_eq!(effective.mcp_url, "https://db.example:9000/mcp");
 
+        let effective_copy = effective.clone();
         let mut app = App::new(effective);
         app.next_theme();
         app.db_path = Some(PathBuf::from("/data/x.mlite"));
 
-        let saved = config_to_save(persisted.clone(), &app);
+        let saved = config_to_save(persisted.clone(), &effective_copy, &app);
         assert_eq!(saved.mcp_api_key, None);
         assert!(!saved.mcp_insecure);
         assert_eq!(saved.mcp_url, persisted.mcp_url);
@@ -433,7 +504,25 @@ mod tests {
         // What the user changed inside the TUI is saved
         assert_eq!(saved.theme, app.theme_name);
         assert_ne!(saved.theme, persisted.theme);
-        assert_eq!(saved.last_db_path, Some(PathBuf::from("/data/x.mlite")));
+        // Over HTTP the path is the server's: not remembered as a local file
+        assert_eq!(effective_copy.transport, TransportMode::Http);
+        assert_eq!(saved.last_db_path, persisted.last_db_path);
+    }
+
+    /// A local (stdio) database is remembered for the next start, also after
+    /// the session switched to it from HTTP
+    #[test]
+    fn test_only_a_local_database_path_is_remembered() {
+        let persisted = Config::default();
+        let mut app = App::new(persisted.clone());
+        app.config.transport = TransportMode::Stdio;
+        app.db_path = Some(PathBuf::from("/data/local.mlite"));
+        let saved = config_to_save(persisted.clone(), &persisted, &app);
+        assert_eq!(saved.last_db_path, Some(PathBuf::from("/data/local.mlite")));
+
+        app.config.transport = TransportMode::Http;
+        let saved = config_to_save(persisted.clone(), &persisted, &app);
+        assert_eq!(saved.last_db_path, None);
     }
 
     /// A session that never started (terminal setup failed) or never
@@ -447,7 +536,7 @@ mod tests {
         let app = App::new(persisted.clone());
         assert_eq!(app.db_path, None);
 
-        let saved = config_to_save(persisted.clone(), &app);
+        let saved = config_to_save(persisted.clone(), &persisted, &app);
         assert_eq!(saved.last_db_path, persisted.last_db_path);
         assert_eq!(saved.theme, persisted.theme);
     }
@@ -469,6 +558,142 @@ mod tests {
             logging::sanitize_for_log("denied: sk-cli-5b77e2 / sk-file-91ac04"),
             "denied: [REDACTED] / [REDACTED]"
         );
+    }
+
+    /// `--theme`, `--lang` and `--insecure=false` override the config for
+    /// this run only: the file keeps its own values (a theme given on the
+    /// command line used to be saved on exit)
+    #[test]
+    fn test_flags_override_the_config_for_this_run_only() {
+        let cli = Cli::parse_from([
+            "tuti-tui",
+            "--theme",
+            "ocean",
+            "--lang",
+            "en",
+            "--insecure=false",
+        ]);
+        let persisted = Config {
+            theme: ThemeName::Dark,
+            language: Some(Language::Hu),
+            mcp_insecure: true,
+            ..Config::default()
+        };
+        let mut effective = persisted.clone();
+        apply_cli_overrides(&mut effective, &cli);
+        assert_eq!(effective.theme, ThemeName::Ocean);
+        assert_eq!(effective.language, Some(Language::En));
+        assert!(!effective.mcp_insecure);
+
+        let app = App::new(effective.clone());
+        assert_eq!(app.theme_name, ThemeName::Ocean);
+        let saved = config_to_save(persisted.clone(), &effective, &app);
+        assert_eq!(saved.theme, ThemeName::Dark);
+        assert_eq!(saved.language, Some(Language::Hu));
+        assert!(saved.mcp_insecure);
+    }
+
+    /// `--server` is the server of the whole run: also the one a database
+    /// switch starts (it started the config's), and never saved
+    #[test]
+    fn test_server_flag_is_the_runs_server() {
+        let cli = Cli::parse_from(["tuti-tui", "--server", "/opt/mcp", "data.mlite"]);
+        let persisted = Config {
+            mcp_server_path: Some(PathBuf::from("/usr/local/bin/old")),
+            ..Config::default()
+        };
+        let mut effective = persisted.clone();
+        apply_cli_overrides(&mut effective, &cli);
+        assert_eq!(effective.transport, TransportMode::Stdio);
+        assert_eq!(effective.get_mcp_server_path(), PathBuf::from("/opt/mcp"));
+        let app = App::new(effective.clone());
+        assert_eq!(app.config.get_mcp_server_path(), PathBuf::from("/opt/mcp"));
+        let saved = config_to_save(persisted.clone(), &effective, &app);
+        assert_eq!(saved.mcp_server_path, persisted.mcp_server_path);
+    }
+
+    /// A bare `--insecure` is on and leaves the database argument alone;
+    /// without the flag the config decides
+    #[test]
+    fn test_insecure_flag_forms() {
+        let cli = Cli::parse_from(["tuti-tui", "--insecure", "data.mlite"]);
+        assert_eq!(cli.insecure, Some(true));
+        assert_eq!(cli.database, Some(PathBuf::from("data.mlite")));
+        if std::env::var_os("MCP_INSECURE").is_none() {
+            assert_eq!(Cli::parse_from(["tuti-tui"]).insecure, None);
+        }
+        assert_eq!(
+            Cli::parse_from(["tuti-tui", "--insecure=no"]).insecure,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn test_theme_and_language_flags_parse() {
+        assert_eq!(parse_theme("LIGHT"), Ok(ThemeName::Light));
+        assert!(parse_theme("neon")
+            .unwrap_err()
+            .contains("Claude, Dark, Light, Ocean"));
+        assert_eq!(parse_language("HU"), Ok(Language::Hu));
+        assert!(parse_language("de").is_err());
+        assert!(Cli::try_parse_from(["tuti-tui", "--theme", "neon"]).is_err());
+    }
+
+    /// `--config` picks the file; `--no-save` and a failed load write
+    /// nothing
+    #[test]
+    fn test_config_save_path() {
+        let cli = Cli::parse_from(["tuti-tui", "--config", "/tmp/my.toml"]);
+        assert_eq!(config_file(&cli), Some(PathBuf::from("/tmp/my.toml")));
+        assert_eq!(
+            config_file(&Cli::parse_from(["tuti-tui"])),
+            Config::config_path()
+        );
+        let path = Path::new("/tmp/my.toml");
+        assert_eq!(save_path(&cli, Some(path), false), Some(path));
+        assert_eq!(save_path(&cli, Some(path), true), None);
+        assert_eq!(save_path(&cli, None, false), None);
+        let no_save = Cli::parse_from(["tuti-tui", "--no-save"]);
+        assert_eq!(save_path(&no_save, Some(path), false), None);
+    }
+
+    /// The exit save starts from the file as it is now: a value another
+    /// session (or the user) wrote meanwhile is kept, and this session's
+    /// theme switch is added (the start-up snapshot overwrote it)
+    #[test]
+    fn test_save_keeps_changes_made_to_the_file_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("tuti-tui-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        let start = Config::default();
+        start.save_to(&path).unwrap();
+
+        let mut app = App::new(start.clone());
+        Config {
+            mcp_url: "http://other-session:9000".to_string(),
+            ..Config::default()
+        }
+        .save_to(&path)
+        .unwrap();
+        app.next_theme();
+        save_config(&path, &start, &app).unwrap();
+
+        let saved = Config::load_from(&path).unwrap();
+        assert_eq!(saved.mcp_url, "http://other-session:9000");
+        assert_eq!(saved.theme, app.theme_name);
+
+        // A file broken meanwhile is not overwritten
+        std::fs::write(&path, "theme = [").unwrap();
+        assert!(save_config(&path, &start, &app).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theme = [");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The help names the binary (it said `ironbase-tui`)
+    #[test]
+    fn test_command_name() {
+        use clap::CommandFactory;
+        assert_eq!(Cli::command().get_name(), "tuti-tui");
     }
 
     #[test]
