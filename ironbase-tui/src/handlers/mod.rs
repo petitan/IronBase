@@ -8,6 +8,7 @@ mod acl;
 mod actions;
 mod api_key;
 mod confirm;
+mod connect;
 mod database;
 mod error;
 mod export;
@@ -36,6 +37,7 @@ use acl::handle_acl_key_async;
 use actions::handle_actions_key_async;
 use api_key::handle_api_key_key_async;
 use confirm::handle_confirm_key_async;
+use connect::handle_connect_key_async;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use database::handle_database_key_async;
 use error::handle_error_modal_key;
@@ -123,6 +125,9 @@ pub fn handle_paste(app: &mut App, text: &str) {
         Some(Modal::Rag) => app.rag_state_mut().map_or(InputOutcome::Ignored, |state| {
             state.handle_text_input(input)
         }),
+        Some(Modal::Connect) => app
+            .connect_state_mut()
+            .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
         Some(
             Modal::Actions
             | Modal::Help
@@ -161,6 +166,7 @@ pub(crate) async fn handle_modal_key_async(app: &mut App, key: KeyCode, modifier
         Some(Modal::Listener) => handle_listener_key_async(app, key, modifiers).await,
         Some(Modal::VectorSearch) => handle_vector_key_async(app, key, modifiers).await,
         Some(Modal::Rag) => handle_rag_key_async(app, key, modifiers).await,
+        Some(Modal::Connect) => handle_connect_key_async(app, key, modifiers).await,
         None => {}
     }
 }

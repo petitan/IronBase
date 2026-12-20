@@ -53,6 +53,7 @@ pub enum Modal {
     Listener,
     VectorSearch,
     Rag,
+    Connect,
 }
 
 /// The open modal and the state it owns: it is created when the modal opens
@@ -81,6 +82,7 @@ pub enum OpenModal {
     Vector(crate::state::vector::VectorSearchState),
     Script(crate::state::script::ScriptState),
     Rag(crate::state::rag::RagState),
+    Connect(crate::state::connect::ConnectState),
     /// A confirm dialog; `previous` is the modal it was opened from, given
     /// back as it was when the dialog closes (`None`: back to the panes)
     Confirm {
@@ -109,6 +111,7 @@ impl OpenModal {
             Modal::VectorSearch => OpenModal::Vector(Default::default()),
             Modal::Script => OpenModal::Script(Default::default()),
             Modal::Rag => OpenModal::Rag(Default::default()),
+            Modal::Connect => OpenModal::Connect(Default::default()),
             Modal::Confirm => OpenModal::Confirm {
                 state: Default::default(),
                 previous: None,
@@ -137,6 +140,7 @@ impl OpenModal {
             OpenModal::Vector(_) => Modal::VectorSearch,
             OpenModal::Script(_) => Modal::Script,
             OpenModal::Rag(_) => Modal::Rag,
+            OpenModal::Connect(_) => Modal::Connect,
             OpenModal::Confirm { .. } => Modal::Confirm,
         }
     }

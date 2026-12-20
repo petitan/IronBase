@@ -264,5 +264,6 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
             app.load_scripts_async().await;
         }
         Action::OpenDatabase => handle_database_open(app),
+        Action::Connect => app.open_connect(None),
     }
 }

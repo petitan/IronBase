@@ -168,6 +168,11 @@ pub fn render_ui(frame: &mut Frame, app: &App) {
                     modals::rag::render(frame, frame.area(), state, &theme);
                 }
             }
+            Modal::Connect => {
+                if let Some(state) = app.connect_state() {
+                    modals::connect::render(frame, frame.area(), state, &theme);
+                }
+            }
         }
     }
 }

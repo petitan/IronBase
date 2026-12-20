@@ -66,7 +66,10 @@ fn get_context_actions(app: &App) -> Vec<ActionItem> {
                 Action::EditDocument | Action::DeleteDocument | Action::CopyDocument => {
                     has_document
                 }
-                Action::NewCollection | Action::Scripts | Action::OpenDatabase => true,
+                Action::NewCollection
+                | Action::Scripts
+                | Action::OpenDatabase
+                | Action::Connect => true,
                 _ => has_collection,
             },
         })

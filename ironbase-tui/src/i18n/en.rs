@@ -613,6 +613,27 @@ impl Messages for En {
     fn switch_button(&self) -> &'static str {
         "Switch"
     }
+    fn connect_title(&self) -> &'static str {
+        "Connect to a server"
+    }
+    fn key_connect(&self) -> &'static str {
+        "Connect"
+    }
+    fn label_insecure(&self) -> &'static str {
+        "Skip the TLS certificate check"
+    }
+    fn connect_hint(&self) -> &'static str {
+        "For this session only; the config file is not changed. If the connection fails, the old one stays."
+    }
+    fn connected_to(&self, host: &str) -> String {
+        format!("Connected: {host}")
+    }
+    fn url_required(&self) -> &'static str {
+        "Enter the server URL"
+    }
+    fn stdio_needs_db_path(&self) -> &'static str {
+        "Stdio mode needs a database path (e.g. ./data.mlite)"
+    }
     fn confirm_cancel_job_title(&self) -> &'static str {
         "Cancel embed job"
     }
@@ -1816,6 +1837,7 @@ impl Messages for En {
             Action::Export => "Export the collection",
             Action::Scripts => "IronRhai scripts",
             Action::OpenDatabase => "Open/create a database",
+            Action::Connect => "Connection: server URL, API key",
         }
     }
     fn section_title(&self, section: Section) -> &'static str {

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: connection screen; URL, API key and TLS check changeable in the app (tuti-tui 0.3.520, mcp-server 1.0.708 — version only, for the release tag)
+
+- A failed HTTP connection at startup left an empty screen with an unaccented one-line error in the status bar;
+  the URL or the key could only be corrected by quitting and restarting. Now the connection screen opens with the
+  error and the current settings (the API key masked); Enter connects with the corrected values, Esc continues
+  without a connection.
+- The same screen opens from the actions menu (`a`, then `k`): server URL, API key, TLS certificate check. A failed
+  attempt keeps the old connection; a successful one closes the old one cleanly (a stdio server is stopped, not
+  killed), reloads the collections, and the permission checks follow the new host (local / internal / external).
+- The settings apply to this session only: the config file is not written with them (the key never reaches it).
+  A key typed there is masked in the log from the first request.
+- The startup and stdio messages ("Nem sikerult betolteni", "MCP szerver inditasi hiba", the stdio path hint)
+  now come from the language layer, with accents, in both languages.
+
 ### Fixed — Tuti TUI: a database switch over HTTP asks first; `--server` is honored in the switch (tuti-tui 0.3.519, mcp-server 1.0.707 — version only, for the release tag)
 
 - **Bug:** over HTTP, Enter in the database modal called `db_open` at once, which switches the database the

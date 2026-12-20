@@ -9,8 +9,8 @@ use crate::state::rag::RagTab;
 use crate::state::vector::VectorTab;
 use crate::state::{ConnectionType, ScriptConfirmAction, ScriptMode};
 use crate::testing::{
-    app_with_server, model_info, numbered_docs, press, press_with, render_to_string, type_text,
-    FakeServer,
+    app_with_server, dead_url, model_info, numbered_docs, press, press_with, render_to_string,
+    serve_http, type_text, FakeServer,
 };
 use crossterm::event::{KeyCode, KeyModifiers};
 use ironbase_mcp_types::responses::{
@@ -1129,6 +1129,146 @@ async fn test_failed_database_switch_shows_the_error_in_the_modal() {
     assert_eq!(app.collections.len(), 2);
 }
 
+// === Connection (HTTP: URL, API key) ===
+
+/// Clear the focused connection field and type `text` into it
+async fn replace_field(app: &mut App, text: &str) {
+    press_with(app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    press(app, KeyCode::End).await;
+    press_with(app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(app, text).await;
+}
+
+#[tokio::test]
+async fn test_connect_modal_switches_to_another_server() {
+    let old = two_collections();
+    let mut app = app_with_server(&old).await;
+    let new = FakeServer::new(vec![("orders", vec![json!({"_id": 1})])]);
+    let front = serve_http(new.clone()).await;
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('k')).await;
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    let state = app.connect_state().unwrap();
+    assert_eq!(state.url.value(), app.config.mcp_url);
+
+    replace_field(&mut app, &front.url).await;
+    press(&mut app, KeyCode::Tab).await;
+    replace_field(&mut app, "sk-new-key").await;
+    // The key is never drawn
+    let screen = render_to_string(&app, 120, 36);
+    assert!(!screen.contains("sk-new-key"), "{}", screen);
+    assert!(screen.contains("••••••••••"), "{}", screen);
+
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.error_message, None);
+    let names: Vec<_> = app.collections.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["orders"]);
+    assert_eq!(app.config.mcp_url, front.url);
+    assert_eq!(app.config.mcp_api_key.as_deref(), Some("sk-new-key"));
+    assert_eq!(app.connection_type, ConnectionType::Localhost);
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Csatlakozva: 127.0.0.1")
+    );
+    let auth = front.auth.lock().unwrap().clone();
+    assert!(!auth.is_empty());
+    assert!(
+        auth.iter()
+            .all(|a| a.as_deref() == Some("Bearer sk-new-key")),
+        "{:?}",
+        auth
+    );
+    assert!(!new.calls_to("collection_list").is_empty());
+}
+
+#[tokio::test]
+async fn test_failed_connect_keeps_the_old_connection() {
+    let old = two_collections();
+    let mut app = app_with_server(&old).await;
+    let url_before = app.config.mcp_url.clone();
+    let dead = dead_url().await;
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('k')).await;
+    replace_field(&mut app, &dead).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    let error = app
+        .connect_state()
+        .unwrap()
+        .error
+        .clone()
+        .unwrap_or_default();
+    assert!(error.starts_with("Csatlakozás sikertelen"), "{}", error);
+    assert_eq!(app.config.mcp_url, url_before);
+    assert_eq!(app.collections.len(), 2);
+
+    // Esc leaves the old connection working
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), None);
+    old.clear_calls();
+    press(&mut app, KeyCode::Char('R')).await;
+    assert!(!old.calls_to("collection_list").is_empty());
+}
+
+#[tokio::test]
+async fn test_connect_requires_a_url() {
+    let old = two_collections();
+    let mut app = app_with_server(&old).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('k')).await;
+    replace_field(&mut app, "  ").await;
+    old.clear_calls();
+
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    assert_eq!(
+        app.connect_state().unwrap().error.as_deref(),
+        Some(t().url_required())
+    );
+    assert!(old.calls().is_empty());
+}
+
+/// A failed startup connection opens the connection screen, prefilled,
+/// with the error; correcting the URL there connects
+#[tokio::test]
+async fn test_failed_startup_connection_opens_the_connect_screen() {
+    let dead = dead_url().await;
+    let mut app = App::new(Config {
+        mcp_url: dead.clone(),
+        mcp_api_key: Some("sk-start".to_string()),
+        ..Config::default()
+    });
+
+    app.open_http_connection_async().await;
+
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    assert!(app.db.is_none());
+    let state = app.connect_state().unwrap();
+    assert_eq!(state.url.value(), dead);
+    assert_eq!(state.api_key.value(), "sk-start");
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.starts_with("Csatlakozás sikertelen"), "{}", error);
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("Kapcsolat a szerverhez"), "{}", screen);
+    assert!(!screen.contains("sk-start"), "{}", screen);
+    assert_eq!(app.error_message.as_ref(), Some(&error));
+
+    let server = two_collections();
+    let front = serve_http(server).await;
+    replace_field(&mut app, &front.url).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.collections.len(), 2);
+    // The startup error is gone with the connection
+    assert_eq!(app.error_message, None);
+}
+
 // === Typing ===
 
 #[tokio::test]
@@ -1168,7 +1308,7 @@ async fn test_uppercase_j_and_c_go_into_export_path() {
 
 // === Rendering smoke test ===
 
-const ALL_MODALS: [Modal; 21] = [
+const ALL_MODALS: [Modal; 22] = [
     Modal::Search,
     Modal::Actions,
     Modal::Help,
@@ -1190,6 +1330,7 @@ const ALL_MODALS: [Modal; 21] = [
     Modal::Listener,
     Modal::VectorSearch,
     Modal::Rag,
+    Modal::Connect,
 ];
 
 const SIZES: [(u16, u16); 3] = [(120, 36), (80, 24), (20, 6)];

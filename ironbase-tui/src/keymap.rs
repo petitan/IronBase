@@ -110,6 +110,7 @@ pub enum Action {
     Export,
     Scripts,
     OpenDatabase,
+    Connect,
 }
 
 /// A group of the help
@@ -230,6 +231,7 @@ pub const ACTIONS_MENU: &[(char, Action)] = &[
     ('o', Action::Export),
     ('s', Action::Scripts),
     ('b', Action::OpenDatabase),
+    ('k', Action::Connect),
 ];
 
 /// The main screen's action for a key, if any applies in `ctx`

@@ -117,7 +117,12 @@ the modal (`c` copies it) and is not written to any file.
 | `Shift+U` | Check for updates |
 | `Shift+K` | API Key management |
 | `Shift+D` | Drop the selected collection (Collections panel, asks for confirmation) |
-| `a` then `b` | Open / switch database (via the actions menu) |
+| `a` then `b` | Open / switch database (via the actions menu; over HTTP it asks first: the switch applies to every client of the server) |
+| `a` then `k` | Connection: server URL, API key, TLS check (HTTP; for this session, the config file is not changed) |
+
+If the HTTP connection fails at startup, the connection screen opens with the error and the current settings
+(the key masked): correct the URL or the key and press Enter, or Esc to continue without a connection. A failed
+connection attempt keeps the old connection.
 
 ## Language
 

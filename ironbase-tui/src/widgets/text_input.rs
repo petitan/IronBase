@@ -326,6 +326,16 @@ impl TextInput {
         }
     }
 
+    /// Draw the input like [`render`](Self::render), each character shown
+    /// as `•` (a secret: its length and the cursor are visible, its text is not)
+    pub fn render_masked(&self, frame: &mut Frame, area: Rect, style: Style, focused: bool) {
+        let masked = TextInput {
+            value: "•".repeat(self.value.chars().count()),
+            cursor: self.cursor,
+        };
+        masked.render(frame, area, style, focused);
+    }
+
     /// Draw the value in `area` (its first line) with `style`, scrolled so
     /// that the cursor is visible; `focused` puts the terminal cursor there
     pub fn render(&self, frame: &mut Frame, area: Rect, style: Style, focused: bool) {
@@ -480,6 +490,28 @@ mod tests {
 
     /// An empty input shows its placeholder, focused too, with the cursor
     /// at its start; a value replaces it
+    /// A masked input shows one `•` per character, never the text; the
+    /// cursor is where it is in the text
+    #[test]
+    fn test_render_masked_hides_the_text() {
+        let mut input = TextInput::new("sk-é1");
+        input.left();
+        let mut terminal = Terminal::new(TestBackend::new(8, 1)).unwrap();
+        terminal
+            .draw(|frame| input.render_masked(frame, frame.area(), Style::default(), true))
+            .unwrap();
+        let line: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(line, "•••••   ");
+        assert_eq!(terminal.get_cursor_position().unwrap(), Position::new(4, 0));
+        assert_eq!(input.value(), "sk-é1");
+    }
+
     #[test]
     fn test_render_with_placeholder() {
         let draw = |input: &TextInput| {
