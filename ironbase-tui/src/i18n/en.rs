@@ -1635,11 +1635,8 @@ impl Messages for En {
     fn key_copied(&self) -> &'static str {
         "Key copied to the clipboard"
     }
-    fn api_key_created(&self, name: &str, saved_to: Option<&str>) -> String {
-        match saved_to {
-            Some(path) => format!("API key \"{name}\" created, saved to {path}"),
-            None => format!("API key \"{name}\" created"),
-        }
+    fn api_key_created(&self, name: &str) -> String {
+        format!("API key \"{name}\" created")
     }
     fn api_key_revoked(&self, name: &str) -> String {
         format!("Key \"{name}\" revoked")

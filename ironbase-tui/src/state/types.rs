@@ -170,23 +170,34 @@ pub enum ConnectionType {
 }
 
 impl ConnectionType {
-    /// Detect connection type from URL
+    /// The connection type of a server URL, by its host: `localhost` or a
+    /// loopback address is local, a private address (IPv4 private ranges,
+    /// IPv6 unique local) internal, anything else external. Only the host
+    /// counts: `localhost` in a domain (`localhost.example.com`), a path or
+    /// a query does not make a URL local. A URL that does not parse, or
+    /// is not HTTP(S), is external.
     pub fn from_url(url: &str) -> Self {
-        let url_lower = url.to_lowercase();
-        if url_lower.contains("127.0.0.1")
-            || url_lower.contains("localhost")
-            || url_lower.contains("[::1]")
-        {
-            Self::Localhost
-        } else if url_lower.contains("192.168.")
-            || url_lower.contains("10.")
-            || url_lower.starts_with("http://172.")
-        {
-            Self::Internal
-        } else if url_lower.starts_with("http://") || url_lower.starts_with("https://") {
-            Self::External
-        } else {
-            Self::Unknown
+        let Ok(parsed) = reqwest::Url::parse(url) else {
+            return Self::External;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Self::External;
+        }
+        let host = parsed
+            .host_str()
+            .unwrap_or_default()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        if host == "localhost" {
+            return Self::Localhost;
+        }
+        match host.parse::<std::net::IpAddr>() {
+            Ok(ip) if ip.is_loopback() => Self::Localhost,
+            Ok(std::net::IpAddr::V4(ip)) if ip.is_private() => Self::Internal,
+            // fc00::/7
+            Ok(std::net::IpAddr::V6(ip)) if ip.segments()[0] & 0xfe00 == 0xfc00 => Self::Internal,
+            _ => Self::External,
         }
     }
 
@@ -218,4 +229,57 @@ pub enum DatabaseMode {
     #[default]
     Open,
     Create,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConnectionType;
+
+    /// Only the URL's host decides: a domain, path or query that merely
+    /// contains `localhost` or a loopback/private address used to count as
+    /// that (and a local connection unlocks the admin key)
+    #[test]
+    fn test_connection_type_from_url_host() {
+        for url in [
+            "http://localhost:8080/mcp",
+            "https://LOCALHOST/mcp",
+            "http://127.0.0.1:8080",
+            "http://127.1.2.3",
+            "http://[::1]:8080/mcp",
+        ] {
+            assert_eq!(
+                ConnectionType::from_url(url),
+                ConnectionType::Localhost,
+                "{url}"
+            );
+        }
+        for url in [
+            "http://192.168.2.211:8080/mcp",
+            "http://10.0.0.5",
+            "https://172.16.0.1",
+            "http://[fd00::1]/mcp",
+        ] {
+            assert_eq!(
+                ConnectionType::from_url(url),
+                ConnectionType::Internal,
+                "{url}"
+            );
+        }
+        for url in [
+            "http://localhost.example.com/mcp",
+            "https://db.example.com/mcp?via=127.0.0.1",
+            "https://db.example.com/localhost/mcp",
+            "https://api10.example.com",
+            "http://172.32.0.1",
+            "https://8.8.8.8",
+            "not a url",
+            "ftp://localhost/mcp",
+        ] {
+            assert_eq!(
+                ConnectionType::from_url(url),
+                ConnectionType::External,
+                "{url}"
+            );
+        }
+    }
 }

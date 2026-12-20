@@ -40,6 +40,11 @@ pub trait Transport: Send + Sync {
     }
 }
 
+/// Whether a server URL is reached without a proxy: a loopback one
+fn is_direct(base_url: &str) -> bool {
+    crate::state::ConnectionType::from_url(base_url) == crate::state::ConnectionType::Localhost
+}
+
 /// HTTP transport for MCP communication
 pub struct HttpTransport {
     client: reqwest::Client,
@@ -54,7 +59,19 @@ impl HttpTransport {
         api_key: Option<String>,
         insecure: bool,
     ) -> McpResult<Self> {
-        let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(120)); // Longer timeout for large collections
+        let base_url = base_url.into();
+        let mut builder = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(120)) // Longer timeout for large collections
+            // A redirect would resend the request body (which can carry the
+            // admin key) to wherever it points: the MCP endpoint is the URL
+            // given, a 3xx answer is an error
+            .redirect(reqwest::redirect::Policy::none());
+        // A local server is reached directly: through a proxy (`HTTP_PROXY`
+        // and friends) the request would leave the machine, and `localhost`
+        // would mean the proxy's own host
+        if is_direct(&base_url) {
+            builder = builder.no_proxy();
+        }
 
         // Accept self-signed certificates if insecure mode is enabled
         if insecure {
@@ -67,7 +84,7 @@ impl HttpTransport {
 
         Ok(Self {
             client,
-            base_url: base_url.into(),
+            base_url,
             api_key,
         })
     }
@@ -403,6 +420,58 @@ mod read_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A local server is reached without a proxy; any other through the
+    /// system's proxy as before
+    #[test]
+    fn test_only_local_servers_bypass_the_proxy() {
+        assert!(is_direct("http://127.0.0.1:8080/mcp"));
+        assert!(is_direct("https://localhost/mcp"));
+        assert!(!is_direct("http://192.168.2.211:8080/mcp"));
+        assert!(!is_direct("http://localhost.example.com/mcp"));
+    }
+
+    /// A 3xx answer is not followed: the request body (which can hold the
+    /// admin key) never reaches the redirect's target
+    #[tokio::test]
+    async fn test_http_transport_does_not_follow_redirects() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        // The redirect's target: notes a connection and drops it at once
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_url = format!("http://{}/mcp", target.local_addr().unwrap());
+        let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let noted = reached.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = target.accept().await {
+                noted.store(true, std::sync::atomic::Ordering::SeqCst);
+                drop(socket);
+            }
+        });
+        let redirector = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/mcp", redirector.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = redirector.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let _ = socket.read(&mut buf).await;
+            let answer = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {target_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(answer.as_bytes()).await;
+        });
+
+        let transport = HttpTransport::with_options(base, None, false).unwrap();
+        let request =
+            JsonRpcRequest::new("tools/call", Some(serde_json::json!({"admin_key": "adm"})));
+        let result = transport.send(&request).await;
+        assert!(
+            !reached.load(std::sync::atomic::Ordering::SeqCst),
+            "the redirect's target was contacted"
+        );
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains("307"), "{err}");
+    }
 
     fn marker_path(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("tuti-tui-{}-{}", name, std::process::id()))

@@ -1581,11 +1581,8 @@ impl Messages for Hu {
     fn key_copied(&self) -> &'static str {
         "A kulcs a vágólapra került"
     }
-    fn api_key_created(&self, name: &str, saved_to: Option<&str>) -> String {
-        match saved_to {
-            Some(path) => format!("A(z) „{name}” API-kulcs létrehozva, mentve ide: {path}"),
-            None => format!("A(z) „{name}” API-kulcs létrehozva"),
-        }
+    fn api_key_created(&self, name: &str) -> String {
+        format!("A(z) „{name}” API-kulcs létrehozva")
     }
     fn api_key_revoked(&self, name: &str) -> String {
         format!("A(z) „{name}” kulcs visszavonva")

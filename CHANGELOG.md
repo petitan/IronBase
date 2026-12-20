@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — Tuti TUI: the admin key goes to local servers only; CLI conventions (tuti-tui 0.3.518, mcp-server 1.0.706 — version only, for the release tag)
+
+- **Bug (security):** whether a connection was local was decided by substrings of the whole URL, so
+  `http://localhost.example.com`, a URL with `127.0.0.1` in its query or path, or any host containing `10.`
+  counted as local (or internal). Now only the URL's host decides: `localhost` or a loopback address is local,
+  a private address (IPv4 private ranges, IPv6 unique local) internal, anything else (and an unparsable or
+  non-HTTP URL) external.
+- **Bug (security):** the API key modal's `n`/`r`/`d` checked only that `IRONBASE_ADMIN_KEY` was set, not
+  that the connection was local, so a create, revoke or delete sent the admin key to a remote server (the
+  list was already local-only). Now the admin key is sent only over a local connection.
+- **Bug (security):** the HTTP transport followed redirects, and a 307/308 resends the request body (which can
+  carry the admin key) to wherever it points; and a request to a local server went through the system proxy
+  (`HTTP_PROXY` and friends), off the machine. Now a 3xx answer is an error, and a loopback server is reached
+  without a proxy (remote servers still use it).
+- **Bug:** the config was saved by truncating the file and writing it in place (a failed write, such as a full
+  disk, left it empty or partial), and from the snapshot loaded at start (a value another session or the user
+  wrote meanwhile was overwritten). Now the content goes to a temp file renamed over the target, and the exit
+  save reads the file again and applies only what this session changed in the TUI; a file that no longer
+  parses is not overwritten. The owner-only mode (0600) applies on Unix.
+- **Bug (security):** a created API key was also written to `new_key.txt` in the config directory, where it
+  outlived the session. Now it is only shown once in the modal (`c` copies it). A `new_key.txt` left by an
+  earlier version is not touched; delete it by hand.
+- **CLI:** `--config <PATH>` (config file to read and write), `--no-save` (write nothing on exit),
+  `--theme <NAME>` and `--lang <hu|en>` (this run only: the file keeps its own value; a theme switched in
+  the TUI is still saved), `--insecure=false` (turns off the config's `mcp_insecure` for this run; a bare
+  `--insecure` is on as before). Precedence everywhere: flag > environment variable > config file > default
+  (`MCP_INSECURE=0` used to lose to `mcp_insecure = true` in the file). The help names the binary `tuti-tui`
+  (it said `ironbase-tui`) and lists the exit status: 0 normal exit, 1 error, 2 usage error or no terminal.
+
 ### Fixed — Tuti TUI: a sorted export reads the order from keys, so deep pages stay under the server's limit (tuti-tui 0.3.517, mcp-server 1.0.705 — version only, for the release tag)
 
 - **Bug:** a sorted export paged whole documents by `skip`. The server's sort keeps skip + limit documents in

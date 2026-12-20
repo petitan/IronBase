@@ -2979,6 +2979,100 @@ async fn test_fulltext_query_keeps_its_result_keys() {
     );
 }
 
+/// The API key modal with admin key `adm`, one listed key, local or not
+async fn api_key_modal(server: &std::sync::Arc<FakeServer>, local: bool) -> App {
+    use crate::modals::api_key::ApiKeyInfo;
+    let mut app = app_with_server(server).await;
+    app.open_modal = Some(crate::app::OpenModal::ApiKey(
+        crate::modals::api_key::ApiKeyState::new(),
+    ));
+    let state = app.api_key_state_mut().unwrap();
+    state.admin_key = Some("adm".to_string());
+    state.is_localhost = local;
+    state.set_keys(vec![ApiKeyInfo {
+        id: 7,
+        name: "ci".to_string(),
+        key_preview: "***".to_string(),
+        created_at: String::new(),
+        enabled: true,
+    }]);
+    server.clear_calls();
+    app
+}
+
+/// Over a non-loopback connection the admin key is never sent: `n`, `r`
+/// and `d` do nothing, and neither a create nor a revoke reaches the
+/// server (they only checked that an admin key was set)
+#[tokio::test]
+async fn test_admin_key_is_not_sent_to_a_remote_server() {
+    use crate::modals::api_key::{ApiKeyModalMode, ConfirmAction};
+
+    let server = two_collections();
+    let mut app = api_key_modal(&server, false).await;
+    for key in ['n', 'r', 'd'] {
+        press(&mut app, KeyCode::Char(key)).await;
+        assert_eq!(
+            app.api_key_state_mut().unwrap().mode,
+            ApiKeyModalMode::List,
+            "{key}"
+        );
+    }
+
+    app.api_key_state_mut().unwrap().mode = ApiKeyModalMode::Create;
+    type_text(&mut app, "ci").await;
+    press(&mut app, KeyCode::Enter).await;
+    app.api_key_state_mut().unwrap().mode = ApiKeyModalMode::Confirm;
+    app.api_key_state_mut().unwrap().confirm_action = Some(ConfirmAction::Revoke);
+    press(&mut app, KeyCode::Char('y')).await;
+
+    assert!(
+        server
+            .calls()
+            .iter()
+            .all(|(_, args)| args.get("admin_key").is_none()),
+        "{:?}",
+        server.calls()
+    );
+}
+
+/// Locally the new key is created with the admin key and shown once in
+/// the modal; the message names no file (it was also written to
+/// `new_key.txt`, where it outlived the session)
+#[tokio::test]
+async fn test_local_api_key_create_shows_the_key_without_a_file() {
+    use crate::modals::api_key::ApiKeyModalMode;
+
+    let server = two_collections();
+    server.respond(
+        "admin_apikey_create",
+        json!({"success": true, "id": 8, "key": "sk-new-31f0", "name": "ci2",
+               "created_at": "2026-12-20T10:00:00Z", "note": "Save this key now"}),
+    );
+    server.respond(
+        "admin_apikey_list",
+        json!({"success": true, "keys": [], "count": 0}),
+    );
+    let mut app = api_key_modal(&server, true).await;
+    press(&mut app, KeyCode::Char('n')).await;
+    assert_eq!(
+        app.api_key_state_mut().unwrap().mode,
+        ApiKeyModalMode::Create
+    );
+    type_text(&mut app, "ci2").await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("admin_apikey_create"),
+        vec![json!({"name": "ci2", "admin_key": "adm"})]
+    );
+    let state = app.api_key_state_mut().unwrap();
+    assert_eq!(state.new_key.as_deref(), Some("sk-new-31f0"));
+    assert_eq!(
+        state.success.as_deref(),
+        Some("A(z) „ci2” API-kulcs létrehozva")
+    );
+}
+
 /// The API key name is edited at the cursor (it took characters only at its end)
 #[tokio::test]
 async fn test_api_key_name_is_edited_at_the_cursor() {
