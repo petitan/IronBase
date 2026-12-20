@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — Tuti TUI: a database switch over HTTP asks first; `--server` is honored in the switch (tuti-tui 0.3.519, mcp-server 1.0.707 — version only, for the release tag)
+
+- **Bug:** over HTTP, Enter in the database modal called `db_open` at once, which switches the database the
+  server serves to every connected client, not only to this TUI. Now a confirm dialog names the server host and
+  the path and says the switch applies to every client; it defaults to Cancel, and Cancel returns to the
+  database modal with the path kept. A failed `db_open` shows its error in the database modal again.
+- **Bug:** in stdio mode the database switch restarted the server from the config's `mcp_server_path`, ignoring
+  `--server` (the first start used it). Now `--server` is applied to the effective config (not saved), so every
+  start of the session uses the same server binary.
+
 ### Fixed — Tuti TUI: the admin key goes to local servers only; CLI conventions (tuti-tui 0.3.518, mcp-server 1.0.706 — version only, for the release tag)
 
 - **Bug (security):** whether a connection was local was decided by substrings of the whole URL, so

@@ -583,6 +583,17 @@ impl Messages for Hu {
     fn clear_button(&self) -> &'static str {
         "Ürítés"
     }
+    fn confirm_switch_database_title(&self) -> &'static str {
+        "Adatbázisváltás a szerveren"
+    }
+    fn confirm_switch_database(&self, path: &str, host: &str) -> String {
+        format!(
+            "A(z) {host} szerver ezután a(z) „{path}” adatbázist szolgálja ki: a váltás minden csatlakozott kliensre hat, nem csak erre a TUI-ra."
+        )
+    }
+    fn switch_button(&self) -> &'static str {
+        "Váltás"
+    }
     fn confirm_cancel_job_title(&self) -> &'static str {
         "Beágyazási job megszakítása"
     }

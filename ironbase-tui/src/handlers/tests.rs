@@ -1019,6 +1019,8 @@ async fn test_database_switch_reports_success() {
     server.clear_calls();
 
     press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    press(&mut app, KeyCode::Char('y')).await;
 
     assert_eq!(app.modal(), None);
     assert_eq!(
@@ -1044,6 +1046,7 @@ async fn test_database_switch_keeps_collection_list_error_visible() {
     server.fail("collection_list", "list failed");
 
     press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Char('y')).await;
 
     assert_eq!(app.modal(), None);
     assert_eq!(server.calls_to("db_open").len(), 1);
@@ -1061,6 +1064,66 @@ async fn test_database_switch_keeps_collection_list_error_visible() {
     let screen = render_to_string(&app, 120, 36);
     assert!(screen.contains("Hiba: A kol"), "{}", screen);
     assert!(!screen.contains("Adatbázis megnyitva"), "{}", screen);
+}
+
+#[tokio::test]
+async fn test_database_switch_over_http_asks_first() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_database_modal_with_path(&mut app, "/data/New.mlite").await;
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    assert!(server.calls_to("db_open").is_empty());
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("/data/New.mlite"), "{}", screen);
+    assert!(screen.contains("minden csatlakozott"), "{}", screen);
+    assert!(screen.contains("127.0.0.1"), "{}", screen);
+
+    // Enter on the default (Cancel) button does not switch either
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Database));
+    assert!(server.calls_to("db_open").is_empty());
+    assert_eq!(
+        app.database_state_mut().unwrap().path.value(),
+        "/data/New.mlite"
+    );
+}
+
+#[tokio::test]
+async fn test_database_switch_cancel_returns_to_the_database_modal() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_database_modal_with_path(&mut app, "/data/New.mlite").await;
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Char('n')).await;
+
+    assert_eq!(app.modal(), Some(Modal::Database));
+    assert!(server.calls().is_empty());
+}
+
+#[tokio::test]
+async fn test_failed_database_switch_shows_the_error_in_the_modal() {
+    let server = two_collections();
+    server.fail("db_open", "no such file");
+    let mut app = app_with_server(&server).await;
+    open_database_modal_with_path(&mut app, "/data/Missing.mlite").await;
+
+    press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Char('y')).await;
+
+    assert_eq!(app.modal(), Some(Modal::Database));
+    assert_eq!(server.calls_to("db_open").len(), 1);
+    let state = app.database_state_mut().unwrap();
+    assert!(!state.loading);
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.contains("no such file"), "{}", error);
+    // The old collections stay
+    assert_eq!(app.collections.len(), 2);
 }
 
 // === Typing ===

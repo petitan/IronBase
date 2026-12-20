@@ -16,17 +16,17 @@ use crate::state::open_state;
 use crate::theme::{Theme, ThemeName};
 use ironbase_mcp_types::params::{
     AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams,
-    DeleteParams, ExplainParams, FindParams, IndexCreateArgs, IndexCreateParams, IndexDropParams,
-    IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams, ScriptExecParams,
-    ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams, ScriptVersionParams,
-    UpdateOneParams,
+    DbOpenParams, DeleteParams, ExplainParams, FindParams, IndexCreateArgs, IndexCreateParams,
+    IndexDropParams, IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams,
+    ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams,
+    ScriptVersionParams, UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
-    AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop, DbStats, DeleteOne,
-    EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, IndexCreate, IndexDrop,
-    IndexStatsRefresh, InsertOne, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList,
-    ScriptRollback, ScriptSave, UpdateOne,
+    AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop, DbOpen, DbStats,
+    DeleteOne, EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, IndexCreate,
+    IndexDrop, IndexStatsRefresh, InsertOne, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory,
+    ScriptList, ScriptRollback, ScriptSave, UpdateOne,
 };
 use serde_json::Value;
 use std::cell::Cell;
@@ -1903,6 +1903,47 @@ impl App {
             }
             ConfirmAction::CancelEmbedJob { job_id } => {
                 self.do_cancel_embed_job_async(&job_id).await;
+            }
+            ConfirmAction::SwitchDatabase { path, create } => {
+                self.switch_http_database_async(&path, create).await;
+            }
+        }
+    }
+
+    /// Open (or create) `path` as the server's database (`db_open`, HTTP),
+    /// from the database modal (open again after the confirm closed): the
+    /// outcome goes to the modal on failure, to the status line on success
+    async fn switch_http_database_async(&mut self, path: &str, create: bool) {
+        let Some(ref db) = self.db else {
+            if let Some(OpenModal::Database(state)) = self.open_modal.as_mut() {
+                state.error = Some(t().no_connection().to_string());
+            }
+            return;
+        };
+        let args = DbOpenParams {
+            path: path.to_string(),
+            create,
+        };
+        match db.call::<DbOpen>(&args).await {
+            Ok(_) => {
+                // Reset UI state and refresh collections
+                self.reset_for_new_database();
+                let refreshed = self.refresh_collections_async().await;
+                if matches!(self.open_modal, Some(OpenModal::Database(_))) {
+                    self.close_modal();
+                }
+                // set_status clears a stale error, so the load error must win
+                match refreshed {
+                    Ok(()) if create => self.set_status(t().database_created(path)),
+                    Ok(()) => self.set_status(t().database_opened(path)),
+                    Err(e) => self.set_error(t().failed(Op::LoadCollections, &e)),
+                }
+            }
+            Err(e) => {
+                if let Some(OpenModal::Database(state)) = self.open_modal.as_mut() {
+                    state.loading = false;
+                    state.error = Some(format!("{}", e));
+                }
             }
         }
     }
