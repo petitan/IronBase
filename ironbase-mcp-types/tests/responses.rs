@@ -261,6 +261,13 @@ fn collection_management() {
         r#"{"success":true,"dropped":"drop_me","acl_deleted":false}"#,
         "acl_deleted",
     );
+
+    let none = same_bytes::<<tools::SchemaGet as Tool>::Resp>(r#"{"schema":null}"#);
+    assert_eq!(none.schema, None);
+    let nested = same_bytes::<SchemaGetResponse>(
+        r#"{"schema":{"type":"object","properties":{"name":{"type":"string"},"address":{"type":"object","properties":{"city":{"type":"string"}}}}}}"#,
+    );
+    assert!(nested.schema.is_some());
 }
 
 #[test]

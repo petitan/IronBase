@@ -907,18 +907,28 @@ impl App {
         self.filter_state.reset_inputs();
         self.set_modal(Modal::Filter);
 
-        // Load schema for field suggestions
+        // Field suggestions: the fields of a sample of documents and the ones
+        // the collection's schema declares (a declared field may be in no
+        // document yet). A failed source is shown; the other still suggests.
         if let Some(db) = &self.db {
-            match db.infer_schema(&coll_name, 100).await {
-                Ok(fields) => {
-                    let field_names: Vec<String> = fields.into_iter().map(|f| f.name).collect();
-                    self.filter_state.set_fields(field_names);
-                }
-                Err(e) => {
-                    // Non-fatal - just no suggestions
-                    self.filter_state.error = Some(t().failed(Op::LoadSchema, &e));
-                }
+            let (sampled, declared) = tokio::join!(
+                db.infer_schema(&coll_name, 100),
+                db.schema_fields(&coll_name)
+            );
+            let mut fields = std::collections::BTreeSet::new();
+            let mut failure = None;
+            match sampled {
+                Ok(found) => fields.extend(found.into_iter().map(|f| f.name)),
+                Err(e) => failure = Some(e),
             }
+            match declared {
+                Ok(found) => fields.extend(found),
+                Err(e) => failure = failure.or(Some(e)),
+            }
+            if let Some(e) = failure {
+                self.filter_state.error = Some(t().failed(Op::LoadSchema, &e));
+            }
+            self.filter_state.set_fields(fields.into_iter().collect());
         }
     }
 

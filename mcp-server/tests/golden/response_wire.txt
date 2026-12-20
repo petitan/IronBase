@@ -622,6 +622,34 @@ err: CollectionNotFound Collection 'c2_missing' not found
 in:  {}
 err: InvalidParams missing field `collection`
 
+## schema_get / no schema
+in:  {"collection":"w"}
+out: {"schema":null}
+
+## schema_get / unknown collection
+in:  {"collection":"c2_missing"}
+err: CollectionNotFound Collection 'c2_missing' not found
+
+## schema_get / missing collection param
+in:  {}
+err: InvalidParams missing field `collection`
+
+## schema_set / nested schema
+in:  {"collection":"w","schema":{"type":"object","properties":{"name":{"type":"string"},"address":{"type":"object","properties":{"city":{"type":"string"}}}}}}
+out: {"success":true,"schema_set":true}
+
+## schema_get / nested schema
+in:  {"collection":"w"}
+out: {"schema":{"type":"object","properties":{"name":{"type":"string"},"address":{"type":"object","properties":{"city":{"type":"string"}}}}}}
+
+## schema_set / remove
+in:  {"collection":"w","schema":null}
+out: {"success":true,"schema_set":false}
+
+## schema_get / after remove
+in:  {"collection":"w"}
+out: {"schema":null}
+
 ## insert_one / auto-embedded
 in:  {"collection":"kb","document":{"_id":10,"content":"hello"}}
 out: {"inserted_id":"10","auto_embedded":true}

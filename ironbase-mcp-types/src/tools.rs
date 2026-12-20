@@ -91,7 +91,7 @@ tools! {
     CollectionDrop => "collection_drop", CollectionDropParams => CollectionDropResponse;
     CollectionRename => "collection_rename", CollectionRenameParams;
     SchemaSet => "schema_set", SchemaSetParams;
-    SchemaGet => "schema_get", SchemaGetParams;
+    SchemaGet => "schema_get", SchemaGetParams => SchemaGetResponse;
 
     // Transactions
     TransactionCommit => "transaction_commit", TransactionIdParams;

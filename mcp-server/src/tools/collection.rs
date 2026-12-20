@@ -7,7 +7,7 @@ use crate::adapter::IronBaseAdapter;
 use crate::error::{McpError, Result};
 use crate::scripting::RAG_CONFIG_COLLECTION;
 use ironbase_mcp_types::responses::{
-    CollectionCreateResponse, CollectionDropResponse, CollectionListResponse,
+    CollectionCreateResponse, CollectionDropResponse, CollectionListResponse, SchemaGetResponse,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -114,5 +114,5 @@ fn handle_schema_get(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Va
     let p: SchemaGetParams = SchemaGetParams::parse(params)?;
     validate_collection_name(&p.collection)?;
     let schema = adapter.get_schema(&p.collection)?;
-    Ok(json!({"schema": schema}))
+    Ok(serde_json::to_value(SchemaGetResponse { schema })?)
 }

@@ -10,7 +10,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ironbase_mcp_types::params::{
     AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams, DeleteParams,
     FulltextSearchParams, IndexCreateArgs, IndexDropParams, IndexListParams, InsertOneParams,
-    SearchParams, UpdateOneParams, VectorSearchParams,
+    SchemaGetParams, SearchParams, UpdateOneParams, VectorSearchParams,
 };
 use ironbase_mcp_types::responses::{
     AutoEmbedStatusResponse, BTreeIndexCreated, CollectionCreateResponse, CollectionDropResponse,
@@ -18,14 +18,14 @@ use ironbase_mcp_types::responses::{
     EmbedModelsListResponse, FindResponse, Flag, FulltextHit, FulltextIndexCreated,
     FulltextSearchResponse, FuzzyIndexCreated, HnswParams, IndexCreateResponse, IndexDropResponse,
     IndexListAll, IndexListResponse, IndexStatsRefreshResponse, InsertOneResponse, MatchScope,
-    ModelInfo, ScorePosition, SearchBody, SearchDocument, SearchPassage, SearchResponse,
-    SearchVerdict, TypedIndexList, UpdateOneResponse, VectorIndexCreated, VectorSearchHit,
-    VectorSearchResponse,
+    ModelInfo, SchemaGetResponse, ScorePosition, SearchBody, SearchDocument, SearchPassage,
+    SearchResponse, SearchVerdict, TypedIndexList, UpdateOneResponse, VectorIndexCreated,
+    VectorSearchHit, VectorSearchResponse,
 };
 use ironbase_mcp_types::tools::{
     AutoEmbedStatus, CollectionCreate, CollectionDrop, CollectionList, Count, DeleteOne,
     EmbedModelsList, Find, FulltextSearch, IndexCreate, IndexDrop, IndexList, IndexStatsRefresh,
-    InsertOne, Search, UpdateOne, VectorSearch,
+    InsertOne, SchemaGet, Search, UpdateOne, VectorSearch,
 };
 use ironbase_mcp_types::Tool;
 use ratatui::{backend::TestBackend, Terminal};
@@ -44,7 +44,7 @@ use std::sync::{Arc, Mutex};
 /// of the field), vector_search (dot product) and search (substring of any
 /// string field; the document's `content` is its passage), and what the RAG
 /// modal loads when it opens: embed_models_list (one provider, `length`) and
-/// auto_embed_status (not configured). Any tool can be scripted with
+/// auto_embed_status (not configured), and schema_get (no schema). Any tool can be scripted with
 /// [`FakeServer::respond`] / [`FakeServer::fail`] (scripted answers win over
 /// the built-in ones); an unscripted, unknown tool is an error. Every call is
 /// logged.
@@ -433,6 +433,11 @@ impl FakeServer {
                     enabled: Flag,
                     config: (),
                 })
+            }
+            // No collection has a schema
+            SchemaGet::NAME => {
+                let _: SchemaGetParams = parse(args)?;
+                to_result(SchemaGetResponse { schema: None })
             }
             other => Err(format!("unexpected tool: {}", other)),
         }
