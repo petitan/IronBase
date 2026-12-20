@@ -26,8 +26,9 @@ use ironbase_mcp_types::responses::{
 };
 use ironbase_mcp_types::tools::{
     AutoEmbedStatus, CollectionCreate, CollectionDrop, CollectionList, CollectionRename, Count,
-    DeleteOne, Distinct, EmbedModelsList, Find, FulltextSearch, IndexCreate, IndexDrop, IndexList,
-    IndexStatsRefresh, InsertOne, SchemaGet, SchemaSet, Search, UpdateOne, VectorSearch,
+    DeleteOne, Distinct, EmbedModelsList, Find, FindWithHint, FulltextSearch, IndexCreate,
+    IndexDrop, IndexList, IndexStatsRefresh, InsertOne, SchemaGet, SchemaSet, Search, UpdateOne,
+    VectorSearch,
 };
 use ironbase_mcp_types::Tool;
 use ratatui::{backend::TestBackend, Terminal};
@@ -376,7 +377,8 @@ impl FakeServer {
                 let collections = collections.iter().map(|(n, _)| n.clone()).collect();
                 to_result(CollectionListResponse { collections })
             }
-            Find::NAME => {
+            // `find_with_hint` has no `include_total`: never a total
+            Find::NAME | FindWithHint::NAME => {
                 let collection = args["collection"].as_str().map(String::from);
                 if *self.failing_find.lock().unwrap() == collection {
                     return Err("find failed".to_string());

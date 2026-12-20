@@ -271,6 +271,16 @@ fn distinct() {
 }
 
 #[test]
+fn find_with_hint() {
+    // The same shape as `find`, never with a `total`
+    let resp = same_bytes::<<tools::FindWithHint as Tool>::Resp>(
+        r#"{"documents":[{"name":"Álmos"}],"count":1}"#,
+    );
+    assert_eq!(resp.total, None);
+    same_bytes::<<tools::FindWithHint as Tool>::Resp>(r#"{"documents":[],"count":0}"#);
+}
+
+#[test]
 fn collection_management() {
     same_bytes::<<tools::CollectionCreate as Tool>::Resp>(r#"{"success":true,"collection":"c1"}"#);
     let drop = same_bytes::<<tools::CollectionDrop as Tool>::Resp>(

@@ -359,6 +359,10 @@ pub trait Messages: Sync + sealed::Sealed {
     fn query_title(&self) -> &'static str;
     fn aggregate_title(&self) -> &'static str;
     fn pipeline_must_be_array(&self) -> &'static str;
+    fn label_projection(&self) -> &'static str;
+    fn label_hint(&self) -> &'static str;
+    fn option_must_be_object(&self, label: &str) -> String;
+    fn key_options(&self) -> &'static str;
     fn key_run(&self) -> &'static str;
     fn key_plan(&self) -> &'static str;
     fn key_templates(&self) -> &'static str;
@@ -1066,9 +1070,12 @@ mod tests {
         use crate::state::filter::{FilterOperator, SortDirection, ValueType};
         use crate::state::query::QueryTemplate;
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 52] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 55] = [
             |m| m.aggregate_title(),
             |m| m.pipeline_must_be_array(),
+            |m| m.label_projection(),
+            |m| m.label_hint(),
+            |m| m.key_options(),
             |m| m.filter_title(),
             |m| m.key_choose_field(),
             |m| m.key_next(),
@@ -1123,6 +1130,7 @@ mod tests {
         for text in fixed {
             assert_ne!(text(hu), text(en));
         }
+        assert_ne!(hu.option_must_be_object("x"), en.option_must_be_object("x"));
         // Every word operator is translated (the symbols and `regex` read
         // the same)
         for &operator in FilterOperator::all() {

@@ -83,7 +83,7 @@ tools! {
     FulltextSearch => "fulltext_search", FulltextSearchParams => FulltextSearchResponse;
     FulltextAnalyze => "fulltext_analyze", FulltextAnalyzeParams => FulltextAnalyzeResponse;
     Explain => "explain", ExplainParams => ExplainResponse;
-    FindWithHint => "find_with_hint", FindWithHintParams;
+    FindWithHint => "find_with_hint", FindWithHintParams => FindResponse;
 
     // Collection & schema
     CollectionList => "collection_list", NoParams => CollectionListResponse;

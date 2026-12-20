@@ -766,6 +766,18 @@ impl Messages for En {
     fn pipeline_must_be_array(&self) -> &'static str {
         "The pipeline must be a JSON array: [{\"$match\": ...}, ...]"
     }
+    fn label_projection(&self) -> &'static str {
+        "Projection"
+    }
+    fn label_hint(&self) -> &'static str {
+        "Index hint"
+    }
+    fn option_must_be_object(&self, label: &str) -> String {
+        format!("{label}: must be a JSON object, e.g. {{\"field\": 1}}")
+    }
+    fn key_options(&self) -> &'static str {
+        "Options"
+    }
     fn key_run(&self) -> &'static str {
         "Run"
     }

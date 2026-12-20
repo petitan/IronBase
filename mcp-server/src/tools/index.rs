@@ -4,14 +4,15 @@
 
 use crate::adapter::{FulltextSearchOptions, IronBaseAdapter};
 use crate::error::{McpError, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::Arc;
 
 use ironbase_mcp_types::responses::{
-    BTreeIndexCreated, CompoundIndexCreated, ExplainResponse, FulltextAnalyzeResponse, FulltextHit,
-    FulltextIndexCreated, FulltextSearchResponse, FuzzyHit, FuzzyIndexCreated, FuzzySearchResponse,
-    IndexCreateResponse, IndexDropResponse, IndexListAll, IndexListResponse,
-    IndexStatsRefreshResponse, IndexStatsResponse, MatchScope, TokenAnalysis, TypedIndexList,
+    BTreeIndexCreated, CompoundIndexCreated, ExplainResponse, FindResponse,
+    FulltextAnalyzeResponse, FulltextHit, FulltextIndexCreated, FulltextSearchResponse, FuzzyHit,
+    FuzzyIndexCreated, FuzzySearchResponse, IndexCreateResponse, IndexDropResponse, IndexListAll,
+    IndexListResponse, IndexStatsRefreshResponse, IndexStatsResponse, MatchScope, TokenAnalysis,
+    TypedIndexList,
 };
 
 use super::fusion::apply_document_qualification;
@@ -508,5 +509,9 @@ fn handle_find_with_hint(params: Value, adapter: &Arc<IronBaseAdapter>) -> Resul
     // Core handles everything: sort, skip, limit, projection, OOM protection
     let documents = adapter.find_with_hint_ext(&p.collection, p.query, &p.hint, options)?;
 
-    Ok(json!({"documents": documents, "count": documents.len()}))
+    Ok(serde_json::to_value(FindResponse {
+        count: documents.len(),
+        documents,
+        total: None,
+    })?)
 }
