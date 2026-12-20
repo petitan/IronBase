@@ -1357,7 +1357,7 @@ async fn test_uppercase_j_and_c_go_into_export_path() {
 
 // === Rendering smoke test ===
 
-const ALL_MODALS: [Modal; 22] = [
+const ALL_MODALS: [Modal; 23] = [
     Modal::Search,
     Modal::Actions,
     Modal::Help,
@@ -1380,6 +1380,7 @@ const ALL_MODALS: [Modal; 22] = [
     Modal::VectorSearch,
     Modal::Rag,
     Modal::Connect,
+    Modal::Schema,
 ];
 
 const SIZES: [(u16, u16); 3] = [(120, 36), (80, 24), (20, 6)];
@@ -2152,6 +2153,86 @@ async fn test_rename_collection_error_after_a_done_rename_follows_the_server() {
     assert_eq!(app.current_collection_name(), Some("people"));
     let error = app.error_message.clone().unwrap_or_default();
     assert!(error.contains("moving its ACL entries failed"), "{error}");
+}
+
+/// The schema editor (actions menu `m`): opens with the collection's schema,
+/// Ctrl+S saves it with `schema_set`, an empty text removes it
+#[tokio::test]
+async fn test_schema_editor_saves_and_removes_the_schema() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('m')).await;
+    assert_eq!(app.modal(), Some(Modal::Schema));
+    assert_eq!(app.schema_state_mut().unwrap().editor.text(), "");
+    assert!(render_to_string(&app, 100, 30).contains("Séma: users"));
+
+    crate::handlers::handle_paste(&mut app, r#"{"type": "object", "required": ["name"]}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let schema = json!({"type": "object", "required": ["name"]});
+    assert_eq!(
+        server.calls_to("schema_set"),
+        vec![json!({"collection": "users", "schema": schema})]
+    );
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.status_message.as_deref(), Some("Séma mentve: users"));
+
+    // Reopened: the stored schema, as pretty JSON
+    app.open_schema_async().await;
+    let text = app.schema_state_mut().unwrap().editor.text();
+    assert_eq!(text, serde_json::to_string_pretty(&schema).unwrap());
+
+    // An empty text removes it (no `schema` argument)
+    app.schema_state_mut().unwrap().editor = crate::widgets::TextArea::new("");
+    server.clear_calls();
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("schema_set"),
+        vec![json!({"collection": "users"})]
+    );
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Séma eltávolítva: users")
+    );
+    assert!(server.schemas.lock().unwrap().is_empty());
+}
+
+/// Invalid JSON is not sent, a server refusal stays in the editor, unsaved
+/// changes need a second Esc, and a failed load opens nothing
+#[tokio::test]
+async fn test_schema_editor_errors() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.open_schema_async().await;
+
+    crate::handlers::handle_paste(&mut app, "{");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let error = app.schema_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.starts_with("Hibás JSON"), "{error}");
+    assert!(server.calls_to("schema_set").is_empty());
+
+    app.schema_state_mut().unwrap().editor = crate::widgets::TextArea::new("\"x\"");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(server.calls_to("schema_set").len(), 1);
+    let error = app.schema_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.contains("Schema must be a JSON object"), "{error}");
+    assert_eq!(app.modal(), Some(Modal::Schema));
+
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), Some(Modal::Schema));
+    assert_eq!(
+        app.schema_state_mut().unwrap().notice.as_deref(),
+        Some(t().unsaved_changes())
+    );
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), None);
+
+    server.fail("schema_get", "boom");
+    app.open_schema_async().await;
+    assert_eq!(app.modal(), None);
+    let error = app.error_message.clone().unwrap_or_default();
+    assert!(error.contains("boom"), "{error}");
 }
 
 // === Search tool group: the server's real shapes (mcp-server/tests/golden/response_wire.txt) ===

@@ -650,6 +650,30 @@ out: {"success":true,"schema_set":false}
 in:  {"collection":"w"}
 out: {"schema":null}
 
+## schema_set / omitted schema removes
+in:  {"collection":"w"}
+out: {"success":true,"schema_set":false}
+
+## schema_set / unknown collection creates it
+in:  {"collection":"c2_missing","schema":{"type":"object"}}
+out: {"success":true,"schema_set":true}
+
+## schema_set / not an object
+in:  {"collection":"w","schema":"x"}
+err: ValidationError Schema must be a JSON object
+
+## schema_set / unknown type
+in:  {"collection":"w","schema":{"type":"nope"}}
+err: ValidationError Only object schemas are supported
+
+## schema_set / missing collection param
+in:  {"schema":null}
+err: InvalidParams missing field `collection`
+
+## schema_get / after the failed sets
+in:  {"collection":"w"}
+out: {"schema":null}
+
 ## collection_rename / renamed
 in:  {"old_collection":"w","new_collection":"w_renamed"}
 out: {"success":true,"old_collection":"w","new_collection":"w_renamed","acl_entries_migrated":0,"rag_config_migrated":0}

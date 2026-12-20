@@ -119,6 +119,7 @@ the modal (`c` copies it) and is not written to any file.
 | `Shift+D` | Drop the selected collection (Collections panel, asks for confirmation) |
 | `a` then `b` | Open / switch database (via the actions menu; over HTTP it asks first: the switch applies to every client of the server) |
 | `a` then `n` | Rename the selected collection (the server moves its indexes, ACL entries and RAG configuration with it) |
+| `a` then `m` | Edit the selected collection's JSON Schema (Ctrl+S saves; an empty text or `null` removes it) |
 | `a` then `k` | Connection: server URL, API key, TLS check (HTTP; for this session, the config file is not changed) |
 
 If the HTTP connection fails at startup, the connection screen opens with the error and the current settings

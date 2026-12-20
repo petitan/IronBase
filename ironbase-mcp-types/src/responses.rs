@@ -477,6 +477,16 @@ pub struct CollectionCreateResponse {
     pub collection: String,
 }
 
+/// `schema_set` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SchemaSetResponse {
+    /// Always `true` (a failure, e.g. a schema that is not an object, is a
+    /// tool error)
+    pub success: bool,
+    /// `true`: a schema was set; `false`: the schema was removed
+    pub schema_set: bool,
+}
+
 /// `schema_get` response
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SchemaGetResponse {

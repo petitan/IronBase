@@ -106,6 +106,7 @@ pub enum Action {
     // Only in the actions menu
     NewCollection,
     RenameCollection,
+    Schema,
     Indexes,
     Query,
     Export,
@@ -226,6 +227,7 @@ pub const ACTIONS_MENU: &[(char, Action)] = &[
     ('y', Action::CopyDocument),
     ('c', Action::NewCollection),
     ('n', Action::RenameCollection),
+    ('m', Action::Schema),
     ('D', Action::DeleteCollection),
     ('x', Action::Indexes),
     ('r', Action::Query),

@@ -661,6 +661,16 @@ fn render_write_group(out: &mut String) {
     case!("schema_get",
         "after remove" => {"collection": "w"},
     );
+    case!("schema_set",
+        "omitted schema removes" => {"collection": "w"},
+        "unknown collection creates it" => {"collection": "c2_missing", "schema": {"type": "object"}},
+        "not an object" => {"collection": "w", "schema": "x"},
+        "unknown type" => {"collection": "w", "schema": {"type": "nope"}},
+        "missing collection param" => {"schema": null},
+    );
+    case!("schema_get",
+        "after the failed sets" => {"collection": "w"},
+    );
     case!("collection_rename",
         "renamed" => {"old_collection": "w", "new_collection": "w_renamed"},
         "back" => {"old_collection": "w_renamed", "new_collection": "w"},

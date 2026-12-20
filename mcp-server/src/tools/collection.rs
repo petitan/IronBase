@@ -8,7 +8,7 @@ use crate::error::{ErrorCode, McpError, Result};
 use crate::scripting::RAG_CONFIG_COLLECTION;
 use ironbase_mcp_types::responses::{
     CollectionCreateResponse, CollectionDropResponse, CollectionListResponse,
-    CollectionRenameResponse, SchemaGetResponse,
+    CollectionRenameResponse, SchemaGetResponse, SchemaSetResponse,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -122,7 +122,10 @@ fn handle_schema_set(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Va
     validate_collection_name(&p.collection)?;
     let schema = p.schema.filter(|v| !v.is_null());
     adapter.set_schema(&p.collection, schema.clone())?;
-    Ok(json!({"success": true, "schema_set": schema.is_some()}))
+    Ok(serde_json::to_value(SchemaSetResponse {
+        success: true,
+        schema_set: schema.is_some(),
+    })?)
 }
 
 fn handle_schema_get(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Value> {

@@ -18,15 +18,16 @@ use ironbase_mcp_types::params::{
     AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams,
     CollectionRenameParams, DbOpenParams, DeleteParams, ExplainParams, FindParams, IndexCreateArgs,
     IndexCreateParams, IndexDropParams, IndexListParams, InsertOneParams, JobCancelParams,
-    JobListParams, NoParams, ScriptExecParams, ScriptHistoryParams, ScriptListParams,
-    ScriptNameParams, ScriptSaveParams, ScriptVersionParams, UpdateOneParams,
+    JobListParams, NoParams, SchemaGetParams, SchemaSetParams, ScriptExecParams,
+    ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams, ScriptVersionParams,
+    UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
     AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop, CollectionRename, DbOpen,
     DbStats, DeleteOne, EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, IndexCreate,
-    IndexDrop, IndexStatsRefresh, InsertOne, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory,
-    ScriptList, ScriptRollback, ScriptSave, UpdateOne,
+    IndexDrop, IndexStatsRefresh, InsertOne, SchemaGet, SchemaSet, ScriptDelete, ScriptExec,
+    ScriptGet, ScriptHistory, ScriptList, ScriptRollback, ScriptSave, UpdateOne,
 };
 use serde_json::Value;
 use std::cell::Cell;
@@ -595,6 +596,12 @@ impl App {
         connect_state_mut,
         Connect,
         crate::state::ConnectState
+    );
+    modal_state!(
+        schema_state,
+        schema_state_mut,
+        Schema,
+        crate::state::SchemaState
     );
     modal_state!(
         listener_state,
@@ -1321,6 +1328,65 @@ impl App {
         self.reload_collections_async().await;
         if let Some(e) = error {
             self.set_error(t().failed(Op::Rename, &e));
+        }
+    }
+
+    /// Open the schema editor for the selected collection, with its current
+    /// JSON Schema (`schema_get`)
+    pub async fn open_schema_async(&mut self) {
+        let Some(collection) = self.current_collection_name().map(String::from) else {
+            self.set_error(t().no_collection_selected());
+            return;
+        };
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+        let args = SchemaGetParams {
+            collection: collection.clone(),
+        };
+        match db.call::<SchemaGet>(&args).await {
+            Ok(resp) => {
+                self.open_modal = Some(OpenModal::Schema(crate::state::SchemaState::new(
+                    collection,
+                    resp.schema.as_ref(),
+                )));
+            }
+            Err(e) => self.set_error(t().failed(Op::LoadSchema, &e)),
+        }
+    }
+
+    /// Save the schema editor's text with `schema_set`: an empty text (or
+    /// `null`) removes the schema. An error stays in the editor.
+    pub async fn save_schema_async(&mut self) {
+        let schema = match open_state!(self, Schema).schema_to_save() {
+            Ok(schema) => schema,
+            Err(e) => {
+                open_state!(self, Schema).error = Some(t().invalid_json(&e));
+                return;
+            }
+        };
+        let collection = open_state!(self, Schema).collection.clone();
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+        let args = SchemaSetParams {
+            collection: collection.clone(),
+            schema,
+        };
+        match db.call::<SchemaSet>(&args).await {
+            Ok(resp) => {
+                self.close_modal();
+                self.set_status(if resp.schema_set {
+                    t().schema_saved(&collection)
+                } else {
+                    t().schema_removed(&collection)
+                });
+            }
+            Err(e) => {
+                open_state!(self, Schema).error = Some(t().failed(Op::Save, &e));
+            }
         }
     }
 
