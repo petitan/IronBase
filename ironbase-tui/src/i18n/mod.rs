@@ -305,6 +305,9 @@ pub trait Messages: Sync + sealed::Sealed {
     fn confirm_clear_cache_title(&self) -> &'static str;
     fn confirm_clear_cache(&self) -> &'static str;
     fn clear_button(&self) -> &'static str;
+    fn confirm_switch_database_title(&self) -> &'static str;
+    fn confirm_switch_database(&self, path: &str, host: &str) -> String;
+    fn switch_button(&self) -> &'static str;
     fn confirm_cancel_job_title(&self) -> &'static str;
     fn confirm_cancel_job(&self, job_id: &str) -> String;
     fn cancel_job_button(&self) -> &'static str;
@@ -927,7 +930,7 @@ mod tests {
     #[test]
     fn test_modal_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 68] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 70] = [
             |m| m.key_save(),
             |m| m.key_cancel(),
             |m| m.key_close(),
@@ -994,6 +997,8 @@ mod tests {
             |m| m.confirm_clear_cache_title(),
             |m| m.confirm_clear_cache(),
             |m| m.clear_button(),
+            |m| m.confirm_switch_database_title(),
+            |m| m.switch_button(),
             |m| m.confirm_cancel_job_title(),
             |m| m.cancel_job_button(),
         ];

@@ -8,7 +8,7 @@
 | Fázis | Állapot |
 |---|---|
 | 0–5. | kész |
-| 6. | kész: 6a (#293), 6b (#294), 6c (#295), 6d (#297), 6e (#298), 6f (#299), 6h dokumentumlista rendezett lapozása és összesítők (#308), 6i `schema_get` a szűrőhöz (#310); folyamatban: 6g ACL/listener/script/RAG (#300), 6j rendezett export kulcslapokkal (#313; a pontos megoldás szerveroldali kurzor: #312); folyamatban: 6k CLI-konvenciók, admin-kulcs csak loopbackre (PR-ban); hátra: 6l kapcsolódási képernyő, URL/kulcs váltása, adatbázisváltás HTTP-n figyelmeztet |
+| 6. | kész: 6a (#293), 6b (#294), 6c (#295), 6d (#297), 6e (#298), 6f (#299), 6h dokumentumlista rendezett lapozása és összesítők (#308), 6i `schema_get` a szűrőhöz (#310); folyamatban: 6g ACL/listener/script/RAG (#300), 6j rendezett export kulcslapokkal (#313; a pontos megoldás szerveroldali kurzor: #312), 6k CLI-konvenciók, admin-kulcs csak loopbackre (#314); folyamatban: 6l adatbázisváltás HTTP-n megerősítéssel, `--server` az adatbázisváltásban (PR-ban); hátra: 6m kapcsolódási képernyő, URL/kulcs váltása alkalmazáson belül |
 | 7. | hátra |
 | 8. | hátra |
 

@@ -150,8 +150,10 @@ fn apply_cli_overrides(config: &mut Config, cli: &Cli) {
     if let Some(insecure) = cli.insecure {
         config.mcp_insecure = insecure;
     }
-    if cli.server.is_some() {
+    if let Some(server) = &cli.server {
         config.transport = TransportMode::Stdio;
+        // Also the server a database switch starts (it took the config's)
+        config.mcp_server_path = Some(server.clone());
     }
     if let Some(theme) = cli.theme {
         config.theme = theme;
@@ -310,14 +312,7 @@ async fn main() -> anyhow::Result<()> {
                 let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
                 restore_terminal(info);
             }));
-            let result = run_session(
-                &mut terminal,
-                &mut app,
-                &config,
-                db_path,
-                cli.server.clone(),
-            )
-            .await;
+            let result = run_session(&mut terminal, &mut app, &config, db_path).await;
             let _ = terminal.show_cursor();
             result
         }
@@ -380,7 +375,6 @@ async fn run_session(
     app: &mut App,
     config: &Config,
     db_path: Option<PathBuf>,
-    server: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     // Set page_size based on terminal size BEFORE loading documents
     let size = terminal.size()?;
@@ -419,7 +413,7 @@ async fn run_session(
         TransportMode::Stdio => {
             // Stdio transport - spawn MCP server
             if let Some(ref path) = db_path {
-                let server_path = server.unwrap_or_else(|| config.get_mcp_server_path());
+                let server_path = config.get_mcp_server_path();
                 match DbWrapper::connect_stdio(&server_path, path).await {
                     Ok(db) => {
                         app.db = Some(db);
@@ -597,6 +591,25 @@ mod tests {
         assert_eq!(saved.theme, ThemeName::Dark);
         assert_eq!(saved.language, Some(Language::Hu));
         assert!(saved.mcp_insecure);
+    }
+
+    /// `--server` is the server of the whole run: also the one a database
+    /// switch starts (it started the config's), and never saved
+    #[test]
+    fn test_server_flag_is_the_runs_server() {
+        let cli = Cli::parse_from(["tuti-tui", "--server", "/opt/mcp", "data.mlite"]);
+        let persisted = Config {
+            mcp_server_path: Some(PathBuf::from("/usr/local/bin/old")),
+            ..Config::default()
+        };
+        let mut effective = persisted.clone();
+        apply_cli_overrides(&mut effective, &cli);
+        assert_eq!(effective.transport, TransportMode::Stdio);
+        assert_eq!(effective.get_mcp_server_path(), PathBuf::from("/opt/mcp"));
+        let app = App::new(effective.clone());
+        assert_eq!(app.config.get_mcp_server_path(), PathBuf::from("/opt/mcp"));
+        let saved = config_to_save(persisted.clone(), &effective, &app);
+        assert_eq!(saved.mcp_server_path, persisted.mcp_server_path);
     }
 
     /// A bare `--insecure` is on and leaves the database argument alone;

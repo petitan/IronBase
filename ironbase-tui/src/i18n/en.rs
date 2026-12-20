@@ -602,6 +602,17 @@ impl Messages for En {
     fn clear_button(&self) -> &'static str {
         "Clear"
     }
+    fn confirm_switch_database_title(&self) -> &'static str {
+        "Switch the server's database"
+    }
+    fn confirm_switch_database(&self, path: &str, host: &str) -> String {
+        format!(
+            "The server {host} serves the database \"{path}\" from now on: the switch applies to every connected client, not only this TUI."
+        )
+    }
+    fn switch_button(&self) -> &'static str {
+        "Switch"
+    }
     fn confirm_cancel_job_title(&self) -> &'static str {
         "Cancel embed job"
     }
