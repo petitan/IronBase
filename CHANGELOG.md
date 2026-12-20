@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   killed), reloads the collections, and the permission checks follow the new host (local / internal / external).
 - The settings apply to this session only: the config file is not written with them (the key never reaches it).
   A key typed there is masked in the log from the first request.
+- A new server is accepted only once a tool call (the collection list) works: the server checks the API key per
+  tool call, not at `initialize`, so a wrong key used to look like a successful connection. The old connection is
+  closed in the background (a slow stdio server does not freeze the screen).
+- The connection screen shows the session's key, without falling back to `IRONBASE_API_KEY` (the command line
+  already reads it): a key cleared there no longer comes back on the next opening.
+- **Bug:** over HTTP, the database path the server reported was saved on exit as `last_db_path`, and a later stdio
+  start opened it as a local file. Now only a local (stdio) database path is remembered.
 - The startup and stdio messages ("Nem sikerult betolteni", "MCP szerver inditasi hiba", the stdio path hint)
   now come from the language layer, with accents, in both languages.
 

@@ -1923,7 +1923,10 @@ impl App {
     /// Open the connection modal with the current connection's settings;
     /// `error` says why it opened (a failed connection at startup)
     pub fn open_connect(&mut self, error: Option<String>) {
-        let api_key = self.config.get_mcp_api_key();
+        // The session's key as it is (the CLI already read IRONBASE_API_KEY
+        // into it): no environment fallback, which would bring back a key
+        // the user cleared here
+        let api_key = self.config.mcp_api_key.clone();
         self.open_modal = Some(OpenModal::Connect(crate::state::ConnectState::new(
             &self.config.mcp_url,
             api_key.as_deref(),
@@ -1937,7 +1940,7 @@ impl App {
     /// URL or the key can be corrected without a restart
     pub async fn open_http_connection_async(&mut self) {
         let url = self.config.mcp_url.clone();
-        let api_key = self.config.get_mcp_api_key();
+        let api_key = self.config.mcp_api_key.clone();
         let insecure = self.config.mcp_insecure;
         if let Err(e) = self.connect_http_async(&url, api_key, insecure).await {
             let message = t().failed(Op::Connect, &e);
@@ -1966,10 +1969,17 @@ impl App {
             crate::logging::register_secret(key);
         }
         let db = DbWrapper::connect_http_with_options(url, api_key.clone(), insecure).await?;
+        // `initialize` needs no key: the server checks it per tool call, so
+        // the new server is accepted only once a tool call works (a wrong
+        // key fails here, the old connection stays)
+        db.list_collections().await?;
         // The old connection ends cleanly (a stdio server is stopped, not
-        // killed) once the new one works
+        // killed; one that does not exit in time is killed) in the
+        // background: its shutdown does not hold up the screen
         if let Some(old) = self.db.take() {
-            let _ = old.close().await;
+            tokio::spawn(async move {
+                let _ = old.close().await;
+            });
         }
         self.reset_for_new_database();
         self.db = Some(db);

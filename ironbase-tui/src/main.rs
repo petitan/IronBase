@@ -176,7 +176,9 @@ fn config_to_save(mut persisted: Config, effective: &Config, app: &App) -> Confi
     if app.theme_name != effective.theme {
         persisted.theme = app.theme_name;
     }
-    if let Some(path) = &app.db_path {
+    // A local database only: over HTTP the path is the server's, which a
+    // later stdio start would open as a local file
+    if let (Some(path), TransportMode::Stdio) = (&app.db_path, app.config.transport) {
         persisted.last_db_path = Some(path.clone());
     }
     persisted
@@ -502,7 +504,25 @@ mod tests {
         // What the user changed inside the TUI is saved
         assert_eq!(saved.theme, app.theme_name);
         assert_ne!(saved.theme, persisted.theme);
-        assert_eq!(saved.last_db_path, Some(PathBuf::from("/data/x.mlite")));
+        // Over HTTP the path is the server's: not remembered as a local file
+        assert_eq!(effective_copy.transport, TransportMode::Http);
+        assert_eq!(saved.last_db_path, persisted.last_db_path);
+    }
+
+    /// A local (stdio) database is remembered for the next start, also after
+    /// the session switched to it from HTTP
+    #[test]
+    fn test_only_a_local_database_path_is_remembered() {
+        let persisted = Config::default();
+        let mut app = App::new(persisted.clone());
+        app.config.transport = TransportMode::Stdio;
+        app.db_path = Some(PathBuf::from("/data/local.mlite"));
+        let saved = config_to_save(persisted.clone(), &persisted, &app);
+        assert_eq!(saved.last_db_path, Some(PathBuf::from("/data/local.mlite")));
+
+        app.config.transport = TransportMode::Http;
+        let saved = config_to_save(persisted.clone(), &persisted, &app);
+        assert_eq!(saved.last_db_path, None);
     }
 
     /// A session that never started (terminal setup failed) or never

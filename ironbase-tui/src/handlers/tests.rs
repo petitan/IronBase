@@ -1234,6 +1234,55 @@ async fn test_connect_requires_a_url() {
     assert!(old.calls().is_empty());
 }
 
+/// A server that accepts `initialize` but rejects the tools (a wrong key:
+/// the server checks it per tool call) is not switched to
+#[tokio::test]
+async fn test_connect_rejected_by_the_tools_keeps_the_old_connection() {
+    let old = two_collections();
+    let mut app = app_with_server(&old).await;
+    let url_before = app.config.mcp_url.clone();
+    let new = FakeServer::new(vec![]);
+    new.fail("collection_list", "Access denied: invalid API key");
+    let front = serve_http(new).await;
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('k')).await;
+    replace_field(&mut app, &front.url).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    let error = app
+        .connect_state()
+        .unwrap()
+        .error
+        .clone()
+        .unwrap_or_default();
+    assert!(error.contains("invalid API key"), "{}", error);
+    assert_eq!(app.config.mcp_url, url_before);
+    assert_eq!(app.collections.len(), 2);
+    old.clear_calls();
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Char('R')).await;
+    assert!(!old.calls_to("collection_list").is_empty());
+}
+
+/// A key cleared on the connection screen stays cleared: the screen shows
+/// the session's key, not `IRONBASE_API_KEY` behind it
+#[tokio::test]
+async fn test_connect_screen_shows_the_sessions_key_not_the_environment() {
+    // Nothing in the library reads the variable (the CLI reads it into the
+    // config), so setting it here affects no other test
+    std::env::set_var("IRONBASE_API_KEY", "sk-env-3f9a1c");
+    let mut app = App::new(Config {
+        mcp_api_key: None,
+        ..Config::default()
+    });
+    app.open_connect(None);
+    let key = app.connect_state().unwrap().api_key.value().to_string();
+    std::env::remove_var("IRONBASE_API_KEY");
+    assert_eq!(key, "");
+}
+
 /// A failed startup connection opens the connection screen, prefilled,
 /// with the error; correcting the URL there connects
 #[tokio::test]
