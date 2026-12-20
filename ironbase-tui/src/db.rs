@@ -324,7 +324,8 @@ impl DbWrapper {
     }
 }
 
-/// How deep [`schema_field_paths`] follows nested subschemas
+/// How many levels of nested fields [`schema_field_paths`] reads: a path has
+/// at most this many parts
 const MAX_SCHEMA_DEPTH: usize = 32;
 
 /// The field paths a JSON Schema declares, sorted: the keys of `properties`,
@@ -333,8 +334,11 @@ const MAX_SCHEMA_DEPTH: usize = 32;
 /// filter reaches into array elements with dot notation). `$ref` is not
 /// followed.
 pub(crate) fn schema_field_paths(schema: &Value) -> Vec<String> {
+    /// `depth`: the parts of `prefix`, or for `items` and the branches the
+    /// subschemas followed to reach `node` (each counts, so a cycle of them
+    /// cannot recurse without bound)
     fn walk(node: &Value, prefix: &str, depth: usize, out: &mut Vec<String>) {
-        if depth > MAX_SCHEMA_DEPTH {
+        if depth >= MAX_SCHEMA_DEPTH {
             return;
         }
         if let Some(properties) = node.get("properties").and_then(Value::as_object) {
@@ -491,7 +495,10 @@ mod tests {
         for _ in 0..40 {
             schema = json!({"properties": {"a": schema}});
         }
+        // At most `MAX_SCHEMA_DEPTH` parts: `a`, `a.a`, …
         let paths = schema_field_paths(&schema);
-        assert_eq!(paths.len(), MAX_SCHEMA_DEPTH + 1);
+        assert_eq!(paths.len(), MAX_SCHEMA_DEPTH);
+        let deepest = paths.iter().map(|p| p.split('.').count()).max();
+        assert_eq!(deepest, Some(MAX_SCHEMA_DEPTH));
     }
 }
