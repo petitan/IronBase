@@ -140,36 +140,52 @@ impl Config {
         self.save_to(&path)
     }
 
-    /// Save to the config file at `path` (owner-only permissions)
+    /// Save to the config file at `path`. The content goes to a temp file
+    /// next to it, renamed over it only when complete (a failed write leaves
+    /// the old file as it was). On Unix the file is owner-only (0600), as it
+    /// can hold API keys; elsewhere it gets the directory's permissions.
     pub fn save_to(&self, path: &Path) -> anyhow::Result<()> {
-        // Create parent directory
-        if let Some(parent) = path.parent() {
+        // A bare file name has an empty parent: the current directory
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
 
         let content = toml::to_string_pretty(self)?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("{}: not a file path", path.display()))?;
+        let temp = path.with_file_name(format!(
+            ".{}.{}.tmp",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
+        let written = Self::write_owner_only(&temp, content.as_bytes())
+            .and_then(|()| std::fs::rename(&temp, path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        Ok(written?)
+    }
 
-        // The file can hold API keys: owner-only from the start, and an
-        // existing file with wider permissions is narrowed too
+    /// Write a new file, owner-only on Unix from the start
+    fn write_owner_only(path: &Path, content: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
-            use std::fs::OpenOptions;
-            use std::io::Write;
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(path)?;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            file.write_all(content.as_bytes())?;
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        #[cfg(not(unix))]
+        let mut file = options.open(path)?;
+        #[cfg(unix)]
         {
-            std::fs::write(path, content)?;
+            // A leftover temp file of a crashed save keeps its old mode
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
-        Ok(())
+        file.write_all(content)?;
+        file.sync_all()
     }
 
     /// Get MCP API key from config or environment
@@ -190,6 +206,47 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The save goes through a temp file renamed over the target: a failed
+    /// write leaves the old file whole (it was truncated first, so a full
+    /// disk emptied it), and a good one leaves no temp file behind
+    #[test]
+    fn test_failed_save_keeps_the_old_file() {
+        let path = temp_config_path("atomic");
+        let old = Config {
+            mcp_url: "http://old:1".to_string(),
+            ..Config::default()
+        };
+        old.save_to(&path).unwrap();
+        let dir = path.parent().unwrap();
+        assert_eq!(
+            std::fs::read_dir(dir).unwrap().count(),
+            1,
+            "no temp file left"
+        );
+
+        // The temp file cannot be created: a directory in its place
+        let temp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
+        std::fs::create_dir(&temp).unwrap();
+        let new = Config {
+            mcp_url: "http://new:2".to_string(),
+            ..Config::default()
+        };
+        assert!(new.save_to(&path).is_err());
+        assert_eq!(Config::load_from(&path).unwrap().mcp_url, "http://old:1");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `--config tuti.toml`: a bare file name is saved in the current
+    /// directory
+    #[test]
+    fn test_save_to_a_bare_file_name() {
+        let name = format!("tuti-tui-bare-{}.toml", std::process::id());
+        let path = Path::new(&name);
+        Config::default().save_to(path).unwrap();
+        assert!(path.exists());
+        let _ = std::fs::remove_file(path);
+    }
 
     fn temp_config_path(name: &str) -> PathBuf {
         let dir =

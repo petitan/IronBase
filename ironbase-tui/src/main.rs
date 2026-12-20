@@ -180,6 +180,20 @@ fn config_to_save(mut persisted: Config, effective: &Config, app: &App) -> Confi
     persisted
 }
 
+/// The config file: `--config`, else the default in the config directory
+fn config_file(cli: &Cli) -> Option<PathBuf> {
+    cli.config.clone().or_else(Config::config_path)
+}
+
+/// Write the config on exit: the file as it is now (another session or the
+/// user may have changed it since this one started; their values are kept)
+/// plus what this session changed in the TUI. A file that no longer loads
+/// is not overwritten.
+fn save_config(path: &Path, effective: &Config, app: &App) -> anyhow::Result<()> {
+    let current = Config::load_from(path)?;
+    config_to_save(current, effective, app).save_to(path)
+}
+
 /// Where the config is written on exit: nowhere with `--no-save`, after a
 /// failed load (the broken file is kept) or without a config directory
 fn save_path<'a>(cli: &Cli, path: Option<&'a Path>, load_failed: bool) -> Option<&'a Path> {
@@ -224,7 +238,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Load the persisted config. A broken file is reported and never
     // overwritten on exit.
-    let config_path = cli.config.clone().or_else(Config::config_path);
+    let config_path = config_file(&cli);
     let loaded = match &config_path {
         Some(path) => Config::load_from(path),
         None => Ok(Config::default()),
@@ -329,7 +343,7 @@ async fn main() -> anyhow::Result<()> {
         eprintln!("Config hiba: {} - a beallitasok nem lettek elmentve", e);
     }
     match save_path(&cli, config_path.as_deref(), config_error.is_some()) {
-        Some(path) => match config_to_save(persisted_config, &config, &app).save_to(path) {
+        Some(path) => match save_config(path, &config, &app) {
             Ok(()) => tracing::info!("Config saved"),
             Err(e) => tracing::warn!(
                 error = %logging::sanitize_for_log(&e.to_string()),
@@ -617,13 +631,49 @@ mod tests {
     #[test]
     fn test_config_save_path() {
         let cli = Cli::parse_from(["tuti-tui", "--config", "/tmp/my.toml"]);
-        assert_eq!(cli.config, Some(PathBuf::from("/tmp/my.toml")));
+        assert_eq!(config_file(&cli), Some(PathBuf::from("/tmp/my.toml")));
+        assert_eq!(
+            config_file(&Cli::parse_from(["tuti-tui"])),
+            Config::config_path()
+        );
         let path = Path::new("/tmp/my.toml");
         assert_eq!(save_path(&cli, Some(path), false), Some(path));
         assert_eq!(save_path(&cli, Some(path), true), None);
         assert_eq!(save_path(&cli, None, false), None);
         let no_save = Cli::parse_from(["tuti-tui", "--no-save"]);
         assert_eq!(save_path(&no_save, Some(path), false), None);
+    }
+
+    /// The exit save starts from the file as it is now: a value another
+    /// session (or the user) wrote meanwhile is kept, and this session's
+    /// theme switch is added (the start-up snapshot overwrote it)
+    #[test]
+    fn test_save_keeps_changes_made_to_the_file_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("tuti-tui-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        let start = Config::default();
+        start.save_to(&path).unwrap();
+
+        let mut app = App::new(start.clone());
+        Config {
+            mcp_url: "http://other-session:9000".to_string(),
+            ..Config::default()
+        }
+        .save_to(&path)
+        .unwrap();
+        app.next_theme();
+        save_config(&path, &start, &app).unwrap();
+
+        let saved = Config::load_from(&path).unwrap();
+        assert_eq!(saved.mcp_url, "http://other-session:9000");
+        assert_eq!(saved.theme, app.theme_name);
+
+        // A file broken meanwhile is not overwritten
+        std::fs::write(&path, "theme = [").unwrap();
+        assert!(save_config(&path, &start, &app).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theme = [");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The help names the binary (it said `ironbase-tui`)

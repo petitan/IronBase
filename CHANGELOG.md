@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Bug (security):** the API key modal's `n`/`r`/`d` checked only that `IRONBASE_ADMIN_KEY` was set, not
   that the connection was local, so a create, revoke or delete sent the admin key to a remote server (the
   list was already local-only). Now the admin key is sent only over a local connection.
+- **Bug (security):** the HTTP transport followed redirects, and a 307/308 resends the request body (which can
+  carry the admin key) to wherever it points; and a request to a local server went through the system proxy
+  (`HTTP_PROXY` and friends), off the machine. Now a 3xx answer is an error, and a loopback server is reached
+  without a proxy (remote servers still use it).
+- **Bug:** the config was saved by truncating the file and writing it in place (a failed write, such as a full
+  disk, left it empty or partial), and from the snapshot loaded at start (a value another session or the user
+  wrote meanwhile was overwritten). Now the content goes to a temp file renamed over the target, and the exit
+  save reads the file again and applies only what this session changed in the TUI; a file that no longer
+  parses is not overwritten. The owner-only mode (0600) applies on Unix.
 - **Bug (security):** a created API key was also written to `new_key.txt` in the config directory, where it
   outlived the session. Now it is only shown once in the modal (`c` copies it). A `new_key.txt` left by an
   earlier version is not touched; delete it by hand.
