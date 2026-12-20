@@ -89,7 +89,7 @@ tools! {
     CollectionList => "collection_list", NoParams => CollectionListResponse;
     CollectionCreate => "collection_create", CollectionCreateParams => CollectionCreateResponse;
     CollectionDrop => "collection_drop", CollectionDropParams => CollectionDropResponse;
-    CollectionRename => "collection_rename", CollectionRenameParams;
+    CollectionRename => "collection_rename", CollectionRenameParams => CollectionRenameResponse;
     SchemaSet => "schema_set", SchemaSetParams;
     SchemaGet => "schema_get", SchemaGetParams => SchemaGetResponse;
 

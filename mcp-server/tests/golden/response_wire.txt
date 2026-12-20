@@ -650,6 +650,30 @@ out: {"success":true,"schema_set":false}
 in:  {"collection":"w"}
 out: {"schema":null}
 
+## collection_rename / renamed
+in:  {"old_collection":"w","new_collection":"w_renamed"}
+out: {"success":true,"old_collection":"w","new_collection":"w_renamed","acl_entries_migrated":0,"rag_config_migrated":0}
+
+## collection_rename / back
+in:  {"old_collection":"w_renamed","new_collection":"w"}
+out: {"success":true,"old_collection":"w_renamed","new_collection":"w","acl_entries_migrated":0,"rag_config_migrated":0}
+
+## collection_rename / missing source
+in:  {"old_collection":"nope","new_collection":"nope2"}
+err: CollectionNotFound Collection 'nope' not found
+
+## collection_rename / target exists
+in:  {"old_collection":"w","new_collection":"u"}
+err: ValidationError Collection 'u' already exists
+
+## collection_rename / empty new name
+in:  {"old_collection":"w","new_collection":""}
+err: InvalidParams Collection name cannot be empty
+
+## collection_rename / missing new name
+in:  {"old_collection":"w"}
+err: InvalidParams missing field `new_collection`
+
 ## insert_one / auto-embedded
 in:  {"collection":"kb","document":{"_id":10,"content":"hello"}}
 out: {"inserted_id":"10","auto_embedded":true}

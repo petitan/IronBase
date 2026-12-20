@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: rename a collection (tuti-tui 0.3.521, mcp-server 1.0.709)
+
+- Actions menu `a`, then `n`: renames the selected collection with `collection_rename` (the dialog starts with the
+  current name). The renamed collection stays selected with its filter and sort, even when it moves in the sorted
+  list. The same name, an existing name, or a server refusal (e.g. a protected collection) is shown in the dialog
+  and changes nothing.
+- `collection_rename` has a typed response (`CollectionRenameResponse` in `ironbase-mcp-types`); the server builds
+  its answer from it, the wire format is unchanged (new golden cases, including the existing-target error).
+
 ### Added — Tuti TUI: connection screen; URL, API key and TLS check changeable in the app (tuti-tui 0.3.520, mcp-server 1.0.708 — version only, for the release tag)
 
 - A failed HTTP connection at startup left an empty screen with an unaccented one-line error in the status bar;

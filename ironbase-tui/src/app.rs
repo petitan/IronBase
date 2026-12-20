@@ -16,15 +16,15 @@ use crate::state::open_state;
 use crate::theme::{Theme, ThemeName};
 use ironbase_mcp_types::params::{
     AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams,
-    DbOpenParams, DeleteParams, ExplainParams, FindParams, IndexCreateArgs, IndexCreateParams,
-    IndexDropParams, IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams,
-    ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams,
-    ScriptVersionParams, UpdateOneParams,
+    CollectionRenameParams, DbOpenParams, DeleteParams, ExplainParams, FindParams, IndexCreateArgs,
+    IndexCreateParams, IndexDropParams, IndexListParams, InsertOneParams, JobCancelParams,
+    JobListParams, NoParams, ScriptExecParams, ScriptHistoryParams, ScriptListParams,
+    ScriptNameParams, ScriptSaveParams, ScriptVersionParams, UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
-    AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop, DbOpen, DbStats,
-    DeleteOne, EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, IndexCreate,
+    AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop, CollectionRename, DbOpen,
+    DbStats, DeleteOne, EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, IndexCreate,
     IndexDrop, IndexStatsRefresh, InsertOne, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory,
     ScriptList, ScriptRollback, ScriptSave, UpdateOne,
 };
@@ -966,6 +966,15 @@ impl App {
         self.open_modal = Some(OpenModal::NewCollection(NewCollectionState::new()));
     }
 
+    /// Open the rename dialog for the selected collection
+    pub fn open_rename_collection(&mut self) {
+        let Some(name) = self.current_collection_name() else {
+            self.set_error(t().no_collection_selected());
+            return;
+        };
+        self.open_modal = Some(OpenModal::NewCollection(NewCollectionState::rename(name)));
+    }
+
     // === IronRhai Scripts ===
 
     /// Open script modal (Browse mode)
@@ -1252,6 +1261,54 @@ impl App {
             }
             Err(e) => {
                 self.set_new_collection_error(t().failed(Op::Create, &e));
+            }
+        }
+    }
+
+    /// Rename the collection of the rename dialog (async). On success the
+    /// renamed entry keeps its place, so the selection, filter and sort of
+    /// the list stay
+    pub async fn rename_collection_async(&mut self) {
+        let Some(OpenModal::NewCollection(state)) = &self.open_modal else {
+            return;
+        };
+        let Some(from) = state.rename_from.clone() else {
+            return;
+        };
+        let to = state.name.value().trim().to_string();
+        if to.is_empty() {
+            self.set_new_collection_error(t().name_required().to_string());
+            return;
+        }
+        if to == from {
+            self.set_new_collection_error(t().name_unchanged().to_string());
+            return;
+        }
+        if self.collections.iter().any(|c| c.name == to) {
+            self.set_new_collection_error(t().collection_exists().to_string());
+            return;
+        }
+
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+
+        let args = CollectionRenameParams {
+            old_collection: from.clone(),
+            new_collection: to.clone(),
+        };
+        match db.call::<CollectionRename>(&args).await {
+            Ok(_) => {
+                self.close_modal();
+                if let Some(entry) = self.collections.iter_mut().find(|c| c.name == from) {
+                    entry.name = to.clone();
+                }
+                self.set_status(t().collection_renamed(&from, &to));
+                self.reload_collections_async().await;
+            }
+            Err(e) => {
+                self.set_new_collection_error(t().failed(Op::Rename, &e));
             }
         }
     }

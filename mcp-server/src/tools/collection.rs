@@ -7,7 +7,8 @@ use crate::adapter::IronBaseAdapter;
 use crate::error::{McpError, Result};
 use crate::scripting::RAG_CONFIG_COLLECTION;
 use ironbase_mcp_types::responses::{
-    CollectionCreateResponse, CollectionDropResponse, CollectionListResponse, SchemaGetResponse,
+    CollectionCreateResponse, CollectionDropResponse, CollectionListResponse,
+    CollectionRenameResponse, SchemaGetResponse,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -93,13 +94,13 @@ fn handle_collection_rename(params: Value, adapter: &Arc<IronBaseAdapter>) -> Re
         .map(|r| r.modified_count)
         .unwrap_or(0);
 
-    Ok(json!({
-        "success": true,
-        "old_collection": p.old_collection,
-        "new_collection": p.new_collection,
-        "acl_entries_migrated": acl_migrated,
-        "rag_config_migrated": rag_migrated
-    }))
+    Ok(serde_json::to_value(CollectionRenameResponse {
+        success: true,
+        old_collection: p.old_collection,
+        new_collection: p.new_collection,
+        acl_entries_migrated: acl_migrated,
+        rag_config_migrated: rag_migrated,
+    })?)
 }
 
 fn handle_schema_set(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Value> {

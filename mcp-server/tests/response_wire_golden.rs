@@ -5,7 +5,7 @@
 //! the write/admin group (`insert_one`, `insert_many`, `update_one`,
 //! `update_many`, `delete_one`, `delete_many`, `collection_create`,
 //! `collection_drop`, `index_create` with every `type`, `index_drop`,
-//! `index_stats_refresh`, `schema_get`, `schema_set`) against a second one, in call order (each case sees the
+//! `index_stats_refresh`, `schema_get`, `schema_set`, `collection_rename`) against a second one, in call order (each case sees the
 //! previous cases' writes). Every call runs through the real `dispatch_tool`; the
 //! exact serialized JSON of each response (or the exact error) is
 //! compared with `tests/golden/response_wire.txt`. Any change in what the server
@@ -660,6 +660,14 @@ fn render_write_group(out: &mut String) {
     );
     case!("schema_get",
         "after remove" => {"collection": "w"},
+    );
+    case!("collection_rename",
+        "renamed" => {"old_collection": "w", "new_collection": "w_renamed"},
+        "back" => {"old_collection": "w_renamed", "new_collection": "w"},
+        "missing source" => {"old_collection": "nope", "new_collection": "nope2"},
+        "target exists" => {"old_collection": "w", "new_collection": "u"},
+        "empty new name" => {"old_collection": "w", "new_collection": ""},
+        "missing new name" => {"old_collection": "w"},
     );
     out.push_str(&out_local);
     render_auto_embed_group(out);

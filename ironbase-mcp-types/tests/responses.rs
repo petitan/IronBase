@@ -262,6 +262,15 @@ fn collection_management() {
         "acl_deleted",
     );
 
+    let rename = same_bytes::<<tools::CollectionRename as Tool>::Resp>(
+        r#"{"success":true,"old_collection":"w","new_collection":"w_renamed","acl_entries_migrated":0,"rag_config_migrated":0}"#,
+    );
+    assert_eq!(rename.new_collection, "w_renamed");
+    requires::<CollectionRenameResponse>(
+        r#"{"success":true,"old_collection":"w","new_collection":"w_renamed","acl_entries_migrated":1,"rag_config_migrated":0}"#,
+        "new_collection",
+    );
+
     let none = same_bytes::<<tools::SchemaGet as Tool>::Resp>(r#"{"schema":null}"#);
     assert_eq!(none.schema, None);
     let nested = same_bytes::<SchemaGetResponse>(

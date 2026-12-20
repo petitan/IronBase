@@ -2045,6 +2045,91 @@ async fn test_index_analyze_and_collection_create_drop_use_built_ins() {
     assert_eq!(app.current_collection_name(), Some("logs"));
 }
 
+/// Renaming the selected collection (actions menu `n`): the entry keeps its
+/// selection, filter and sort although its place in the sorted list changes
+#[tokio::test]
+async fn test_rename_collection_keeps_the_selection_and_filter() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    assert_eq!(app.current_collection_name(), Some("users"));
+    app.active_filter = Some(json!({"n": {"$gte": 3}}));
+    app.active_sort = Some(json!({"n": -1}));
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('n')).await;
+    let Some(crate::app::OpenModal::NewCollection(state)) = app.open_modal() else {
+        panic!("the rename dialog is not open");
+    };
+    assert_eq!(state.name.value(), "users");
+    assert!(render_to_string(&app, 100, 30).contains("Kollekció átnevezése: users"));
+
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "zusers").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("collection_rename"),
+        vec![json!({"old_collection": "users", "new_collection": "zusers"})]
+    );
+    assert_eq!(app.modal(), None);
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Kollekció átnevezve: users → zusers")
+    );
+    // "visits" now sorts first: the selection followed the renamed entry
+    let names: Vec<_> = app.collections.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["visits", "zusers"]);
+    assert_eq!(app.current_collection_name(), Some("zusers"));
+    assert_eq!(app.active_filter, Some(json!({"n": {"$gte": 3}})));
+    assert_eq!(app.active_sort, Some(json!({"n": -1})));
+}
+
+/// A rename that cannot be done keeps the dialog open with the reason, and
+/// the list as it was; the same name or an existing one is not sent
+#[tokio::test]
+async fn test_rename_collection_errors_stay_in_the_dialog() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    let rename_error = |app: &mut App| {
+        let Some(crate::app::OpenModal::NewCollection(state)) = app.open_modal() else {
+            panic!("the rename dialog is not open");
+        };
+        state.error.clone()
+    };
+
+    app.open_rename_collection();
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        rename_error(&mut app).as_deref(),
+        Some(t().name_unchanged())
+    );
+
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "visits").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        rename_error(&mut app).as_deref(),
+        Some(t().collection_exists())
+    );
+    assert!(server.calls_to("collection_rename").is_empty());
+
+    server.fail(
+        "collection_rename",
+        "Cannot rename protected collection 'users'",
+    );
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "people").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(server.calls_to("collection_rename").len(), 1);
+    let error = rename_error(&mut app).unwrap();
+    assert!(
+        error.contains("Cannot rename protected collection"),
+        "{error}"
+    );
+    assert!(error.starts_with("Átnevezés"), "{error}");
+    assert_eq!(app.modal(), Some(Modal::NewCollection));
+    assert_eq!(app.current_collection_name(), Some("users"));
+}
+
 // === Search tool group: the server's real shapes (mcp-server/tests/golden/response_wire.txt) ===
 
 /// "docs": three documents with a `bio`, a `name`, a `title`, a `content` and

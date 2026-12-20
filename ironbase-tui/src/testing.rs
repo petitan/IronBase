@@ -8,14 +8,14 @@ use crate::db::DbWrapper;
 use crate::mcp::{JsonRpcRequest, JsonRpcResponse, McpResult, Transport};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ironbase_mcp_types::params::{
-    AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams, DeleteParams,
-    FulltextSearchParams, IndexCreateArgs, IndexDropParams, IndexListParams, InsertOneParams,
-    SchemaGetParams, SearchParams, UpdateOneParams, VectorSearchParams,
+    AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams, CollectionRenameParams,
+    DeleteParams, FulltextSearchParams, IndexCreateArgs, IndexDropParams, IndexListParams,
+    InsertOneParams, SchemaGetParams, SearchParams, UpdateOneParams, VectorSearchParams,
 };
 use ironbase_mcp_types::responses::{
     AutoEmbedStatusResponse, BTreeIndexCreated, CollectionCreateResponse, CollectionDropResponse,
-    CollectionListResponse, CompoundIndexCreated, CountResponse, DeleteResponse,
-    EmbedModelsListResponse, FindResponse, Flag, FulltextHit, FulltextIndexCreated,
+    CollectionListResponse, CollectionRenameResponse, CompoundIndexCreated, CountResponse,
+    DeleteResponse, EmbedModelsListResponse, FindResponse, Flag, FulltextHit, FulltextIndexCreated,
     FulltextSearchResponse, FuzzyIndexCreated, HnswParams, IndexCreateResponse, IndexDropResponse,
     IndexListAll, IndexListResponse, IndexStatsRefreshResponse, InsertOneResponse, MatchScope,
     ModelInfo, SchemaGetResponse, ScorePosition, SearchBody, SearchDocument, SearchPassage,
@@ -23,9 +23,9 @@ use ironbase_mcp_types::responses::{
     VectorSearchHit, VectorSearchResponse,
 };
 use ironbase_mcp_types::tools::{
-    AutoEmbedStatus, CollectionCreate, CollectionDrop, CollectionList, Count, DeleteOne,
-    EmbedModelsList, Find, FulltextSearch, IndexCreate, IndexDrop, IndexList, IndexStatsRefresh,
-    InsertOne, SchemaGet, Search, UpdateOne, VectorSearch,
+    AutoEmbedStatus, CollectionCreate, CollectionDrop, CollectionList, CollectionRename, Count,
+    DeleteOne, EmbedModelsList, Find, FulltextSearch, IndexCreate, IndexDrop, IndexList,
+    IndexStatsRefresh, InsertOne, SchemaGet, Search, UpdateOne, VectorSearch,
 };
 use ironbase_mcp_types::Tool;
 use ratatui::{backend::TestBackend, Terminal};
@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex};
 /// (so their shape is the server's): just enough of collection_list / find /
 /// count / index_list (no indexes), insert_one / update_one (`$set` only) /
 /// delete_one with top-level equality filters, collection_create /
-/// collection_drop, index_create / index_drop / index_stats_refresh (echoed,
+/// collection_drop / collection_rename, index_create / index_drop / index_stats_refresh (echoed,
 /// not stored), and the searches: fulltext_search (case-insensitive substring
 /// of the field), vector_search (dot product) and search (substring of any
 /// string field; the document's `content` is its passage), and what the RAG
@@ -236,6 +236,24 @@ impl FakeServer {
         })
     }
 
+    fn collection_rename(&self, p: CollectionRenameParams) -> Result<Value, String> {
+        let mut collections = self.collections.lock().unwrap();
+        if collections.iter().any(|(n, _)| *n == p.new_collection) {
+            return Err(format!("Collection '{}' already exists", p.new_collection));
+        }
+        let Some(entry) = collections.iter_mut().find(|(n, _)| *n == p.old_collection) else {
+            return Err(format!("Collection '{}' not found", p.old_collection));
+        };
+        entry.0 = p.new_collection.clone();
+        to_result(CollectionRenameResponse {
+            success: true,
+            old_collection: p.old_collection,
+            new_collection: p.new_collection,
+            acl_entries_migrated: 0,
+            rag_config_migrated: 0,
+        })
+    }
+
     /// The documents of `collection` (none if it does not exist)
     fn docs(&self, collection: &str) -> Vec<Value> {
         self.with_docs(collection, |docs| docs.clone())
@@ -417,6 +435,7 @@ impl FakeServer {
             DeleteOne::NAME => self.delete_one(parse(args)?),
             CollectionCreate::NAME => self.collection_create(parse(args)?),
             CollectionDrop::NAME => self.collection_drop(parse(args)?),
+            CollectionRename::NAME => self.collection_rename(parse(args)?),
             IndexCreate::NAME => to_result(index_created(parse(args)?)),
             IndexDrop::NAME => {
                 let p: IndexDropParams = parse(args)?;
