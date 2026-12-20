@@ -7,8 +7,14 @@
 //!   pass per `_id` type (number, then string: the only `_id` types, and a
 //!   comparison matches only values of one type). Each page is a range read:
 //!   no growing `skip` to step over.
-//! - With the list's sort: by `skip`, with `_id` breaking ties, so the pages
-//!   follow one fixed order.
+//! - With the list's sort: the order comes from pages of keys (`_id` and
+//!   the sort fields, by `skip`, with `_id` breaking ties so the pages
+//!   follow one fixed order), then the page's documents by `_id`. The
+//!   server's sort holds skip + limit entries; keys instead of whole
+//!   documents keep that small, so a deep page stays under its byte limit
+//!   much longer. A range on the last key (as without a sort) cannot follow
+//!   the server's order: a filter reaches into arrays (`$gt`, `$type`) and
+//!   the sort does not.
 //!
 //! A CSV's header names every field of every exported document: the rows
 //! go to a JSON-lines spool file first while the field names are gathered,
@@ -20,7 +26,7 @@ use crate::modals::export::ExportFormat;
 use ironbase_mcp_types::params::FindParams;
 use ironbase_mcp_types::tools::Find;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -79,10 +85,11 @@ enum Cursor {
         type_index: usize,
         last: Option<Value>,
     },
-    /// By `skip` in the given sort (with `_id` breaking ties); `done` after
-    /// a short page
+    /// Key pages by `skip` in the given sort (with `_id` breaking ties),
+    /// `projection` the keys; `done` after a short page
     Offset {
         sort: Value,
+        projection: Value,
         skip: usize,
         done: bool,
     },
@@ -168,76 +175,142 @@ impl ExportJob<'_> {
                 type_index: 0,
                 last: None,
             },
-            Some(sort) => Cursor::Offset {
-                sort: sort_with_id_tiebreak(sort),
-                skip: 0,
-                done: false,
-            },
+            Some(sort) => {
+                let sort = sort_with_id_tiebreak(sort);
+                let projection = sort
+                    .as_object()
+                    .map(|keys| keys.keys().map(|k| (k.clone(), json!(1))).collect())
+                    .map(Value::Object)
+                    .unwrap_or_else(|| json!({"_id": 1}));
+                Cursor::Offset {
+                    sort,
+                    projection,
+                    skip: 0,
+                    done: false,
+                }
+            }
         }
+    }
+
+    /// One `find` of the export's collection
+    async fn find(
+        &self,
+        query: Value,
+        projection: Option<Value>,
+        sort: Option<Value>,
+        skip: usize,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let args = FindParams {
+            collection: self.collection.to_string(),
+            query,
+            projection,
+            sort,
+            limit: Some(limit),
+            skip: Some(skip),
+            include_total: false,
+        };
+        Ok(self
+            .db
+            .call::<Find>(&args)
+            .await
+            .map_err(|e| t().failed(Op::Query, &e))?
+            .documents)
+    }
+
+    /// The documents of a key page, in its order: one `find` by `_id`. A
+    /// document deleted since its key was read is left out.
+    pub(crate) async fn documents_of(&self, keys: &[Value]) -> Result<Vec<Value>, String> {
+        let mut order = Vec::with_capacity(keys.len());
+        for key in keys {
+            let id = key
+                .get("_id")
+                .ok_or_else(|| t().document_id_missing().to_string())?;
+            order.push(id.clone());
+        }
+        let found = self
+            .find(json!({"_id": {"$in": order}}), None, None, 0, order.len())
+            .await?;
+        // `_id`s as their JSON text: a number and a string of the same
+        // digits stay apart
+        let mut by_id: HashMap<String, Value> = HashMap::with_capacity(found.len());
+        for doc in found {
+            if let Some(id) = doc.get("_id") {
+                by_id.insert(id.to_string(), doc);
+            }
+        }
+        Ok(order
+            .iter()
+            .filter_map(|id| by_id.remove(&id.to_string()))
+            .collect())
     }
 
     /// The next page (`None`: all read)
     async fn next_page(&self, cursor: &mut Cursor) -> Result<Option<Vec<Value>>, String> {
-        loop {
-            let (query, sort, skip) = match cursor {
-                Cursor::ById { type_index, last } => {
-                    let Some(id_type) = ID_TYPES.get(*type_index) else {
-                        return Ok(None);
-                    };
-                    let mut range = json!({"$type": id_type});
-                    if let Some(last) = last {
-                        range["$gt"] = last.clone();
-                    }
-                    (
-                        json!({"$and": [self.query, {"_id": range}]}),
-                        json!({"_id": 1}),
-                        0,
+        match cursor {
+            Cursor::ById { type_index, last } => self.next_id_range(type_index, last).await,
+            Cursor::Offset {
+                sort,
+                projection,
+                skip,
+                done,
+            } => {
+                if *done {
+                    return Ok(None);
+                }
+                let keys = self
+                    .find(
+                        self.query.clone(),
+                        Some(projection.clone()),
+                        Some(sort.clone()),
+                        *skip,
+                        BATCH_SIZE,
                     )
+                    .await?;
+                if keys.is_empty() {
+                    return Ok(None);
                 }
-                Cursor::Offset { done: true, .. } => return Ok(None),
-                Cursor::Offset { sort, skip, .. } => (self.query.clone(), sort.clone(), *skip),
+                *skip += keys.len();
+                *done = keys.len() < BATCH_SIZE;
+                self.documents_of(&keys).await.map(Some)
+            }
+        }
+    }
+
+    /// The next page of `_id`s after `last` of the `_id` type at
+    /// `type_index` (`None`: every type read)
+    async fn next_id_range(
+        &self,
+        type_index: &mut usize,
+        last: &mut Option<Value>,
+    ) -> Result<Option<Vec<Value>>, String> {
+        loop {
+            let Some(id_type) = ID_TYPES.get(*type_index) else {
+                return Ok(None);
             };
-            let args = FindParams {
-                collection: self.collection.to_string(),
-                query,
-                projection: None,
-                sort: Some(sort),
-                limit: Some(BATCH_SIZE),
-                skip: Some(skip),
-                include_total: false,
-            };
+            let mut range = json!({"$type": id_type});
+            if let Some(last) = last.as_ref() {
+                range["$gt"] = last.clone();
+            }
+            let query = json!({"$and": [self.query, {"_id": range}]});
             let docs = self
-                .db
-                .call::<Find>(&args)
-                .await
-                .map_err(|e| t().failed(Op::Query, &e))?
-                .documents;
-            match cursor {
-                Cursor::ById { type_index, last } => {
-                    if docs.is_empty() {
-                        // This `_id` type is done: the next one
-                        *type_index += 1;
-                        *last = None;
-                        continue;
-                    }
-                    if docs.len() < BATCH_SIZE {
-                        // A short page is this type's last: no empty request
-                        *type_index += 1;
-                        *last = None;
-                    } else {
-                        *last = docs.last().and_then(|d| d.get("_id")).cloned();
-                        if last.is_none() {
-                            // A document without `_id`: the range cannot go on
-                            return Err(t().document_id_missing().to_string());
-                        }
-                    }
-                }
-                Cursor::Offset { skip, done, .. } => {
-                    if docs.is_empty() {
-                        return Ok(None);
-                    }
-                    *skip += docs.len();
-                    *done = docs.len() < BATCH_SIZE;
+                .find(query, None, Some(json!({"_id": 1})), 0, BATCH_SIZE)
+                .await?;
+            if docs.is_empty() {
+                // This `_id` type is done: the next one
+                *type_index += 1;
+                *last = None;
+                continue;
+            }
+            if docs.len() < BATCH_SIZE {
+                // A short page is this type's last: no empty request
+                *type_index += 1;
+                *last = None;
+            } else {
+                *last = docs.last().and_then(|d| d.get("_id")).cloned();
+                if last.is_none() {
+                    // A document without `_id`: the range cannot go on
+                    return Err(t().document_id_missing().to_string());
                 }
             }
             return Ok(Some(docs));

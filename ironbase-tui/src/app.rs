@@ -3359,24 +3359,69 @@ mod tests {
     }
 
     /// With the list's sort the pages follow it, `_id` breaking ties (so a
-    /// page boundary inside equal values neither repeats nor skips one)
+    /// page boundary inside equal values neither repeats nor skips one).
+    /// The order comes from pages of keys only (`_id` and the sort field:
+    /// the server's sort holds those, not whole documents); each key page's
+    /// documents come by `_id`, in the key order.
     #[tokio::test]
     async fn test_sorted_export_breaks_ties_by_id() {
         let docs = numbered_docs(1200);
         let (json, finds) =
             export_of("sorted", docs, Some(serde_json::json!({"even": -1})), false).await;
         let exported: Vec<Value> = serde_json::from_str(&json).unwrap();
-        assert_eq!(exported.len(), 1200);
-        let mut ids: Vec<i64> = exported
+        let ids: Vec<i64> = exported
             .iter()
             .map(|d| d["_id"].as_i64().unwrap())
             .collect();
-        assert!(exported[0]["even"] == true && exported[1199]["even"] == false);
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), 1200, "every document once");
-        assert_eq!(finds[0]["sort"], serde_json::json!({"even": -1, "_id": 1}));
-        assert_eq!(finds[1]["skip"], 1000);
+        // Evens first (`even: true` sorts after `false`, descending), each
+        // group by `_id`; whole documents
+        let want: Vec<i64> = (0..1200).step_by(2).chain((1..1200).step_by(2)).collect();
+        assert_eq!(ids, want);
+        assert_eq!(
+            exported[0],
+            serde_json::json!({"_id": 0, "n": 0, "even": true})
+        );
+
+        let (keys, by_id): (Vec<&Value>, Vec<&Value>) =
+            finds.iter().partition(|f| f["projection"].is_object());
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0]["sort"], serde_json::json!({"even": -1, "_id": 1}));
+        assert_eq!(
+            keys[0]["projection"],
+            serde_json::json!({"even": 1, "_id": 1})
+        );
+        assert_eq!(keys[1]["skip"], 1000);
+        let fetched: Vec<usize> = by_id
+            .iter()
+            .map(|f| f["query"]["_id"]["$in"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(fetched, [1000, 200]);
+    }
+
+    /// A document deleted between its key page and the fetch by `_id` is
+    /// left out; the others keep their order
+    #[tokio::test]
+    async fn test_sorted_export_skips_a_document_deleted_after_its_key() {
+        let server = FakeServer::new(vec![("docs", numbered_docs(5))]);
+        let db = crate::db::DbWrapper::with_transport(server.clone());
+        // The fetch by `_id` sees the collection without `_id` 2
+        server.with_docs_mut("docs", |docs| docs.retain(|d| d["_id"] != 2));
+        let keys: Vec<Value> = [4, 2, 0]
+            .iter()
+            .map(|id| serde_json::json!({"_id": id}))
+            .collect();
+        let written = std::sync::atomic::AtomicUsize::new(0);
+        let sort = serde_json::json!({"n": -1});
+        let job = crate::export::ExportJob {
+            db: &db,
+            collection: "docs",
+            query: &serde_json::json!({}),
+            sort: Some(&sort),
+            written: &written,
+        };
+        let docs = job.documents_of(&keys).await.unwrap();
+        let ids: Vec<&Value> = docs.iter().map(|d| &d["_id"]).collect();
+        assert_eq!(ids, [&serde_json::json!(4), &serde_json::json!(0)]);
     }
 
     #[test]
