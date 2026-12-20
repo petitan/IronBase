@@ -15,6 +15,10 @@ pub struct SchemaState {
     pub notice: Option<String>,
     /// Esc was pressed once with unsaved changes: the next Esc discards them
     pub discard_armed: bool,
+    /// The schema as loaded: a save first checks that the server still has it
+    pub original: Option<Value>,
+    /// A conflict was shown: the next save overwrites the other change
+    pub overwrite_armed: bool,
 }
 
 impl SchemaState {
@@ -27,6 +31,7 @@ impl SchemaState {
             editor: TextArea::with_cursor(&text, 0, 0),
             base_text: text,
             collection,
+            original: schema.cloned(),
             ..Self::default()
         }
     }
@@ -54,6 +59,7 @@ impl SchemaState {
             self.error = None;
             self.notice = None;
             self.discard_armed = false;
+            self.overwrite_armed = false;
         }
         outcome
     }

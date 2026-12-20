@@ -435,6 +435,9 @@ impl Messages for En {
     fn schema_hint(&self) -> &'static str {
         "Empty text or null: remove the schema"
     }
+    fn schema_conflict(&self) -> &'static str {
+        "The schema was changed meanwhile by another client – Ctrl+S again: overwrite"
+    }
     fn schema_saved(&self, collection: &str) -> String {
         format!("Schema saved: {collection}")
     }

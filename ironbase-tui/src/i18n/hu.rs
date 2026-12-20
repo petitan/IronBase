@@ -431,6 +431,9 @@ impl Messages for Hu {
     fn schema_hint(&self) -> &'static str {
         "Üres szöveg vagy null: a séma eltávolítása"
     }
+    fn schema_conflict(&self) -> &'static str {
+        "A sémát közben más is módosította – Ctrl+S újra: felülírás"
+    }
     fn schema_saved(&self, collection: &str) -> String {
         format!("Séma mentve: {collection}")
     }

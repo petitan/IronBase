@@ -2198,6 +2198,45 @@ async fn test_schema_editor_saves_and_removes_the_schema() {
     assert!(server.schemas.lock().unwrap().is_empty());
 }
 
+/// A schema another client changed since it was loaded is not overwritten
+/// silently: the first save warns, the second overwrites; a collection
+/// dropped meanwhile is not created again by the save
+#[tokio::test]
+async fn test_schema_editor_detects_a_concurrent_change() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.open_schema_async().await;
+    crate::handlers::handle_paste(&mut app, r#"{"type": "object"}"#);
+
+    server
+        .schemas
+        .lock()
+        .unwrap()
+        .insert("users".into(), json!({"type": "object", "required": ["x"]}));
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("schema_set").is_empty());
+    assert_eq!(
+        app.schema_state_mut().unwrap().notice.as_deref(),
+        Some(t().schema_conflict())
+    );
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(server.calls_to("schema_set").len(), 1);
+    assert_eq!(app.modal(), None);
+    assert_eq!(
+        server.schemas.lock().unwrap().get("users"),
+        Some(&json!({"type": "object"}))
+    );
+
+    // Dropped while the editor was open: the save fails, nothing is sent
+    app.open_schema_async().await;
+    server.fail("schema_get", "Collection 'users' not found");
+    server.clear_calls();
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("schema_set").is_empty());
+    let error = app.schema_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.contains("not found"), "{error}");
+}
+
 /// Invalid JSON is not sent, a server refusal stays in the editor, unsaved
 /// changes need a second Esc, and a failed load opens nothing
 #[tokio::test]

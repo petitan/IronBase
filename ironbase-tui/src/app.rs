@@ -1371,6 +1371,30 @@ impl App {
             self.set_error(t().no_database());
             return;
         };
+        // The schema now: changed by another client since it was loaded?
+        // (A collection dropped meanwhile fails here, instead of `schema_set`
+        // creating it again.)
+        let current = match db
+            .call::<SchemaGet>(&SchemaGetParams {
+                collection: collection.clone(),
+            })
+            .await
+        {
+            Ok(resp) => resp.schema,
+            Err(e) => {
+                open_state!(self, Schema).error = Some(t().failed(Op::Save, &e));
+                return;
+            }
+        };
+        let state = open_state!(self, Schema);
+        if current != state.original && !state.overwrite_armed {
+            state.overwrite_armed = true;
+            state.notice = Some(t().schema_conflict().to_string());
+            // The warning on screen is the conflict: an Esc now warns again
+            // about the unsaved edit before discarding it
+            state.discard_armed = false;
+            return;
+        }
         let args = SchemaSetParams {
             collection: collection.clone(),
             schema,
