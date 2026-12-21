@@ -644,6 +644,22 @@ pub trait Messages: Sync + sealed::Sealed {
     fn job_backfill(&self, collection: &str) -> String;
     fn job_import(&self, collection: &str, doc_id: &str) -> String;
     fn job_compact(&self) -> &'static str;
+    fn maintenance_title(&self) -> &'static str;
+    fn storage_wastage(
+        &self,
+        file_mb: u64,
+        live_mb: u64,
+        bloat_ratio: &str,
+        dead_writes: u64,
+    ) -> String;
+    fn key_refresh(&self) -> &'static str;
+    fn maintenance_needs_localhost(&self) -> &'static str;
+    fn checkpoint_done(&self, indexes: usize, wal_before: &str, wal_ops: u64, ms: u64) -> String;
+    fn confirm_compact_title(&self) -> &'static str;
+    fn confirm_compact(&self) -> &'static str;
+    fn compact_button(&self) -> &'static str;
+    fn compact_started(&self, job_id: &str) -> String;
+    fn compact_job_gone(&self, job_id: &str) -> String;
 
     // ACL modal
     fn acl_editor_title(&self, collection: &str) -> String;
@@ -984,7 +1000,13 @@ mod tests {
     #[test]
     fn test_modal_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 92] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 98] = [
+            |m| m.maintenance_title(),
+            |m| m.key_refresh(),
+            |m| m.maintenance_needs_localhost(),
+            |m| m.confirm_compact_title(),
+            |m| m.confirm_compact(),
+            |m| m.compact_button(),
             |m| m.bulk_hint(),
             |m| m.bulk_delete_hint(),
             |m| m.bulk_every_document(),
@@ -1118,6 +1140,16 @@ mod tests {
         );
         assert_ne!(hu.documents_must_be_array(), en.documents_must_be_array());
         assert_ne!(hu.bulk_title("c"), en.bulk_title("c"));
+        assert_ne!(
+            hu.storage_wastage(1, 2, "3", 4),
+            en.storage_wastage(1, 2, "3", 4)
+        );
+        assert_ne!(
+            hu.checkpoint_done(1, "2 B", 3, 4),
+            en.checkpoint_done(1, "2 B", 3, 4)
+        );
+        assert_ne!(hu.compact_started("j"), en.compact_started("j"));
+        assert_ne!(hu.compact_job_gone("j"), en.compact_job_gone("j"));
         assert_ne!(
             hu.confirm_drop_collection("a", 2),
             en.confirm_drop_collection("a", 2)

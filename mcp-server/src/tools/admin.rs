@@ -9,8 +9,8 @@ use crate::error::{McpError, Result};
 use crate::jobs::{JobManager, JobType};
 use crate::ServerInfo;
 use ironbase_mcp_types::responses::{
-    ApiKeyChangeResponse, ApiKeyCreateResponse, ApiKeyListResponse, DbOpenResponse,
-    DbStatsResponse, DbStatsServer, Flag, StorageWastage,
+    ApiKeyChangeResponse, ApiKeyCreateResponse, ApiKeyListResponse, DbCompactResponse,
+    DbOpenResponse, DbStatsResponse, DbStatsServer, Flag, StorageWastage,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -161,18 +161,19 @@ fn handle_db_compact(
 
     tracing::info!("Compact job {} started in background", job_id);
 
-    Ok(json!({
-        "status": "started",
-        "job_id": job_id,
-        "message": "Compaction started in background. Use embed_job_status to check progress."
-    }))
+    Ok(serde_json::to_value(DbCompactResponse {
+        status: "started".to_string(),
+        job_id,
+        message: "Compaction started in background. Use embed_job_status to check progress."
+            .to_string(),
+    })?)
 }
 
 // NOTE: CompactGuard and run_compact_job() are defined in crate::compaction
 // and shared between admin.rs (manual db_compact) and auto-compact timer.
 
 fn handle_db_checkpoint(adapter: &Arc<IronBaseAdapter>) -> Result<Value> {
-    adapter.checkpoint()
+    Ok(serde_json::to_value(adapter.checkpoint()?)?)
 }
 
 fn handle_admin_list_all_collections(

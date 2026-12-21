@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: maintenance in the server info (tuti-tui 0.3.527, mcp-server 1.0.714)
+
+- The server info modal (`Shift+I`) has a Maintenance section: the storage wastage of `db_stats` (file size,
+  estimated live data, bloat ratio, dead writes) and three keys. `p` runs `db_checkpoint` and shows what it flushed
+  (indexes, WAL size, operations, time). `c` asks first (Cancel by default; the dialog says that the compaction
+  rewrites the file and rebuilds every vector index, which can take long) and then starts `db_compact`; the job's
+  state (`embed_job_status`) is shown under the keys. `r` reloads the modal and asks for the job again; a job the
+  server no longer lists is reported as finished. Both tools are loopback-only on the server, so over a remote
+  connection the TUI says so without a call. Outcomes and errors stay in the modal.
+- `db_checkpoint` and `db_compact` have typed responses (`DbCheckpointResponse`, `DbCompactResponse`) and `Tool`
+  markers in `ironbase-mcp-types`; the server builds its answers from them, the wire format is unchanged. New golden
+  cases: a checkpoint after writes and with nothing pending, a compaction without a job manager and one started as
+  a job.
+
 ### Added — Tuti TUI: bulk write with preview (tuti-tui 0.3.526)
 
 - Actions menu `a`, then `w`: bulk write on the selected collection — `update_many`, `delete_many`, `insert_many`,

@@ -27,10 +27,11 @@ use ironbase_mcp_types::params::{
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
     Aggregate, AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop,
-    CollectionRename, Count, DbOpen, DbStats, DeleteMany, DeleteOne, Distinct, EmbedCacheClear,
-    EmbedJobCancel, EmbedJobList, Explain, Find, FindWithHint, IndexCreate, IndexDrop,
-    IndexStatsRefresh, InsertMany, InsertOne, SchemaGet, SchemaSet, ScriptDelete, ScriptExec,
-    ScriptGet, ScriptHistory, ScriptList, ScriptRollback, ScriptSave, UpdateMany, UpdateOne,
+    CollectionRename, Count, DbCheckpoint, DbCompact, DbOpen, DbStats, DeleteMany, DeleteOne,
+    Distinct, EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, FindWithHint,
+    IndexCreate, IndexDrop, IndexStatsRefresh, InsertMany, InsertOne, SchemaGet, SchemaSet,
+    ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList, ScriptRollback, ScriptSave,
+    UpdateMany, UpdateOne,
 };
 use serde_json::Value;
 use std::cell::Cell;
@@ -2279,6 +2280,9 @@ impl App {
             ConfirmAction::SwitchDatabase { path, create } => {
                 self.switch_http_database_async(&path, create).await;
             }
+            ConfirmAction::CompactDatabase => {
+                self.do_compact_async().await;
+            }
             ConfirmAction::BulkWrite { collection, write } => {
                 self.do_bulk_write_async(collection, write).await;
             }
@@ -2470,6 +2474,135 @@ impl App {
     }
 
     /// Actually cancel an embed job (async)
+    /// The server info modal's state, if it is open (also under a confirm
+    /// dialog opened from it)
+    fn server_info_state_mut(
+        &mut self,
+    ) -> Option<&mut crate::modals::server_info::ServerInfoState> {
+        match &mut self.open_modal {
+            Some(OpenModal::ServerInfo(state)) => Some(state),
+            Some(OpenModal::Confirm {
+                previous: Some(previous),
+                ..
+            }) => match previous.as_mut() {
+                OpenModal::ServerInfo(state) => Some(state),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Show a maintenance outcome in the server info modal (or the status bar)
+    fn maintenance_notice(&mut self, notice: crate::modals::server_info::MaintenanceNotice) {
+        use crate::modals::server_info::MaintenanceNotice;
+        match self.server_info_state_mut() {
+            Some(state) => state.maintenance = Some(notice),
+            None => match notice {
+                MaintenanceNotice::Done(text) => self.set_status(text),
+                MaintenanceNotice::Failed(text) => self.set_error(text),
+            },
+        }
+    }
+
+    /// `db_checkpoint` (server info modal, `p`): loopback only on the server
+    pub async fn run_checkpoint_async(&mut self) {
+        use crate::modals::server_info::MaintenanceNotice;
+        if !self.connection_type.is_localhost() {
+            self.maintenance_notice(MaintenanceNotice::Failed(
+                t().maintenance_needs_localhost().to_string(),
+            ));
+            return;
+        }
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+        let notice = match db.call::<DbCheckpoint>(&NoParams {}).await {
+            Ok(done) => MaintenanceNotice::Done(t().checkpoint_done(
+                done.indexes_flushed,
+                &done.wal_size_before,
+                done.wal_ops_cleared,
+                done.duration_ms,
+            )),
+            Err(e) => MaintenanceNotice::Failed(t().failed(Op::Flush, &e)),
+        };
+        self.maintenance_notice(notice);
+    }
+
+    /// Ask before `db_compact` (server info modal, `c`)
+    pub fn open_compact_confirm(&mut self) {
+        if !self.connection_type.is_localhost() {
+            self.maintenance_notice(crate::modals::server_info::MaintenanceNotice::Failed(
+                t().maintenance_needs_localhost().to_string(),
+            ));
+            return;
+        }
+        self.open_confirm(ConfirmState::compact_database());
+    }
+
+    /// Start the confirmed compaction job, then show its state
+    async fn do_compact_async(&mut self) {
+        use crate::modals::server_info::MaintenanceNotice;
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+        match db.call::<DbCompact>(&NoParams {}).await {
+            Ok(started) => {
+                let job_id = started.job_id.clone();
+                self.maintenance_notice(MaintenanceNotice::Done(t().compact_started(&job_id)));
+                if let Some(state) = self.server_info_state_mut() {
+                    state.compact_job = None;
+                }
+                self.fetch_compact_job_async(job_id).await;
+            }
+            Err(e) => self.maintenance_notice(MaintenanceNotice::Failed(t().failed(Op::Write, &e))),
+        }
+    }
+
+    /// Ask the server again for the compaction job shown in the server info
+    /// modal (`r`)
+    pub async fn refresh_compact_job_async(&mut self) {
+        let job_id = self
+            .server_info_state_mut()
+            .and_then(|state| state.compact_job.as_ref().map(|job| job.id.clone()));
+        if let Some(job_id) = job_id {
+            self.fetch_compact_job_async(job_id).await;
+        }
+    }
+
+    async fn fetch_compact_job_async(&mut self, job_id: String) {
+        use ironbase_mcp_types::responses::EmbedJobStatusResponse;
+        let Some(db) = &self.db else {
+            return;
+        };
+        let args = ironbase_mcp_types::params::JobStatusParams {
+            job_id: job_id.clone(),
+        };
+        let result = db
+            .call::<ironbase_mcp_types::tools::EmbedJobStatus>(&args)
+            .await;
+        match result {
+            Ok(EmbedJobStatusResponse::Found { job, .. }) => {
+                if let Some(state) = self.server_info_state_mut() {
+                    state.compact_job = Some(job);
+                }
+            }
+            // Finished jobs may be removed: nothing more to show
+            Ok(EmbedJobStatusResponse::NotFound { .. }) => {
+                if let Some(state) = self.server_info_state_mut() {
+                    state.compact_job = None;
+                    state.maintenance = Some(crate::modals::server_info::MaintenanceNotice::Done(
+                        t().compact_job_gone(&job_id),
+                    ));
+                }
+            }
+            Err(e) => self.maintenance_notice(
+                crate::modals::server_info::MaintenanceNotice::Failed(t().failed(Op::LoadJobs, &e)),
+            ),
+        }
+    }
+
     async fn do_cancel_embed_job_async(&mut self, job_id: &str) {
         if let Some(ref db) = self.db {
             let args = JobCancelParams {

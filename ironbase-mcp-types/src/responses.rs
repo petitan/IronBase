@@ -2207,6 +2207,32 @@ pub enum ApiKeyChangeResponse {
     },
 }
 
+/// `db_checkpoint` response: indexes, metadata and the WAL flushed now
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DbCheckpointResponse {
+    pub success: bool,
+    /// Number of dirty indexes written
+    pub indexes_flushed: usize,
+    /// `wal_size_before_bytes`, human readable (`"7.45 KB"`)
+    pub wal_size_before: String,
+    /// `wal_size_after_bytes`, human readable
+    pub wal_size_after: String,
+    pub wal_size_before_bytes: u64,
+    pub wal_size_after_bytes: u64,
+    pub wal_ops_cleared: u64,
+    pub duration_ms: u64,
+}
+
+/// `db_compact` response: the compaction runs as a background job (follow it
+/// with `embed_job_status` / `embed_job_list`)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DbCompactResponse {
+    /// `"started"`
+    pub status: String,
+    pub job_id: String,
+    pub message: String,
+}
+
 /// `db_open` response
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DbOpenResponse {

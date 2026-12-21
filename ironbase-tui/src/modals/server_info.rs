@@ -3,7 +3,7 @@
 use super::render_modal_frame;
 use crate::i18n::{t, ToolCategory};
 use crate::theme::Theme;
-use ironbase_mcp_types::responses::{DbStatsResponse, DbStatsServer};
+use ironbase_mcp_types::responses::{DbStatsResponse, DbStatsServer, JobInfo};
 use ratatui::prelude::*;
 use ratatui::widgets::Paragraph;
 use serde_json::Value;
@@ -23,6 +23,17 @@ pub struct ServerInfoState {
     pub loading: bool,
     /// Error message if loading failed
     pub error: Option<String>,
+    /// The last maintenance action's outcome (checkpoint, compaction)
+    pub maintenance: Option<MaintenanceNotice>,
+    /// The compaction job started here, as last asked for
+    pub compact_job: Option<JobInfo>,
+}
+
+/// The outcome of a maintenance action in the server info modal
+#[derive(Debug, Clone, PartialEq)]
+pub enum MaintenanceNotice {
+    Done(String),
+    Failed(String),
 }
 
 /// Tool information
@@ -106,6 +117,9 @@ impl ServerInfoState {
 
         // Header + DB stats section
         lines += 10; // Header, separator, db info lines
+
+        // Maintenance section: header, blank, storage, keys, job, notice
+        lines += 6;
 
         // Tools section
         lines += 3; // Header
@@ -222,6 +236,48 @@ pub fn render(
         }
     }
 
+    lines.push(Line::from(""));
+
+    // === Maintenance Section ===
+    lines.push(Line::from(Span::styled(
+        t().maintenance_title(),
+        Style::default().fg(theme.accent).bold(),
+    )));
+    if let Some(ref response) = state.db_stats {
+        let wastage = &response.storage_wastage;
+        lines.push(Line::from(Span::raw(t().storage_wastage(
+            wastage.file_size_mb,
+            wastage.estimated_live_mb,
+            &wastage.bloat_ratio,
+            wastage.dead_writes,
+        ))));
+    }
+    let key = |k: &'static str| Span::styled(k, Style::default().fg(theme.accent));
+    lines.push(Line::from(vec![
+        key("[p]"),
+        Span::raw(" checkpoint  "),
+        key("[c]"),
+        Span::raw(" compact  "),
+        key("[r]"),
+        Span::raw(format!(" {}", t().key_refresh())),
+    ]));
+    if let Some(ref job) = state.compact_job {
+        lines.push(Line::from(Span::raw(format!(
+            "  {}",
+            crate::modals::rag::job_line(job)
+        ))));
+    }
+    match &state.maintenance {
+        Some(MaintenanceNotice::Done(text)) => lines.push(Line::from(Span::styled(
+            text.clone(),
+            Style::default().fg(theme.success),
+        ))),
+        Some(MaintenanceNotice::Failed(text)) => lines.push(Line::from(Span::styled(
+            text.clone(),
+            Style::default().fg(theme.error),
+        ))),
+        None => {}
+    }
     lines.push(Line::from(""));
 
     // === MCP Tools Section ===

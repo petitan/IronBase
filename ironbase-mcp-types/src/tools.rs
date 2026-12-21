@@ -132,6 +132,8 @@ tools! {
     // Database & admin
     DbStats => "db_stats", NoParams => DbStatsResponse;
     DbOpen => "db_open", DbOpenParams => DbOpenResponse;
+    DbCheckpoint => "db_checkpoint", NoParams => DbCheckpointResponse;
+    DbCompact => "db_compact", NoParams => DbCompactResponse;
     AdminCollectionList => "admin_collection_list", AdminKeyParams;
     AdminCollectionCreateSystem => "admin_collection_create_system", AdminCollectionParams;
     AdminCollectionSetFlags => "admin_collection_set_flags", AdminFlagsParams;

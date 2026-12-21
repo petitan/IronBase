@@ -192,6 +192,11 @@ fn normalize(tool: &str, args: &Value, out: &mut Value) {
         "collection_list" => sort_by_name(&mut out["collections"]),
         "find" | "find_with_hint" => sort_keys(&mut out["documents"]),
         "aggregate" => sort_keys(&mut out["results"]),
+        "db_checkpoint" => {
+            if out.get("duration_ms").is_some() {
+                out["duration_ms"] = Value::from(0);
+            }
+        }
         "index_list" | "index_stats" => {
             let index_type = args.get("type").and_then(Value::as_str);
             let list = match (tool, index_type) {
@@ -499,6 +504,7 @@ fn render() -> String {
     render_rag_group(&mut out);
     render_acl_listener_group(&mut out);
     render_script_admin_group(&mut out);
+    render_maintenance_group(&mut out);
     out
 }
 
@@ -1919,4 +1925,66 @@ fn script_admin_group_golden_parses_as_the_shared_response_types() {
         })
     });
     assert_eq!(checked, 33);
+}
+
+/// `db_checkpoint` and `db_compact` on an eighth database: a checkpoint after
+/// writes and with nothing pending, a compaction without a job manager and
+/// one started as a job (waited for, so it does not outlive the database)
+fn render_maintenance_group(out: &mut String) {
+    let (adapter, _dir) = create_test_adapter();
+    dispatch_ok(
+        &adapter,
+        "insert_many",
+        json!({"collection": "m", "documents": [{"_id": 1, "a": 1}, {"_id": 2, "a": 2}]}),
+    );
+    dispatch_ok(
+        &adapter,
+        "delete_one",
+        json!({"collection": "m", "filter": {"_id": 1}}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "db_checkpoint",
+        "after writes",
+        json!({}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "db_checkpoint",
+        "nothing pending",
+        json!({}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "db_compact",
+        "no job manager",
+        json!({}),
+    );
+
+    let manager = Arc::new(JobManager::new());
+    let jobs = Some(manager.clone());
+    record_full(
+        out,
+        &adapter,
+        None,
+        &None,
+        &jobs,
+        "db_compact",
+        "started",
+        json!({}),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while manager.active_job_count() > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the compaction job did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
