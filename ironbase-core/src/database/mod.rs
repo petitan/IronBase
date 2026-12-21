@@ -1453,6 +1453,76 @@ mod tests {
         assert_eq!(coll.count_documents(&json!({})).unwrap(), 2);
     }
 
+    /// A write with an ended or never-begun transaction id fails without
+    /// taking the write lock: nothing would release it, and every later
+    /// write (transaction or auto-commit) timed out behind the dead id
+    #[test]
+    fn test_ended_transaction_does_not_take_the_write_lock() {
+        use std::time::Duration;
+
+        let temp_dir = TempDir::new().unwrap();
+        let db = DatabaseCore::open(temp_dir.path().join("test.mlite")).unwrap();
+        let doc = |n: i64| HashMap::from([("n".to_string(), json!(n))]);
+
+        let tx = db.begin_transaction();
+        db.insert_one_tx("users", doc(1), tx).unwrap();
+        db.commit_transaction(tx).unwrap();
+        let never_begun = tx + 1000;
+        for id in [tx, never_begun] {
+            let insert = db.insert_one_tx("users", doc(2), id);
+            assert!(insert.unwrap_err().to_string().contains("not found"));
+            let update = db.update_one_tx("users", &json!({}), json!({"$set": {"n": 3}}), id);
+            assert!(update.unwrap_err().to_string().contains("not found"));
+            let delete = db.delete_one_tx("users", &json!({}), id);
+            assert!(delete.unwrap_err().to_string().contains("not found"));
+            assert_eq!(db.get_write_lock_holder(), None, "id {id}");
+        }
+
+        // The lock is free: a new transaction and an auto-commit both write
+        let next = db.begin_transaction();
+        db.acquire_write_lock_with_timeout(next, Duration::from_millis(100))
+            .unwrap();
+        // An ended id fails at once, without waiting for the held lock
+        let insert = db.insert_one_tx("users", doc(5), tx);
+        assert!(insert.unwrap_err().to_string().contains("not found"));
+        db.rollback_transaction(next).unwrap();
+        db.insert_one("users", doc(4)).unwrap();
+        assert_eq!(db.find("users", &json!({})).unwrap().len(), 2);
+    }
+
+    /// A transaction that ends while its write waits for the lock does not
+    /// keep the lock once the wait is over
+    #[test]
+    fn test_transaction_ended_while_waiting_releases_the_lock() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let temp_dir = TempDir::new().unwrap();
+        let db = Arc::new(DatabaseCore::open(temp_dir.path().join("test.mlite")).unwrap());
+        let doc = HashMap::from([("n".to_string(), json!(1))]);
+
+        let holder = db.begin_transaction();
+        db.insert_one_tx("users", doc.clone(), holder).unwrap();
+        let waiter = db.begin_transaction();
+        let waiting = {
+            let db = Arc::clone(&db);
+            std::thread::spawn(move || {
+                db.acquire_write_lock_with_timeout(waiter, Duration::from_secs(10))
+            })
+        };
+        // The waiter is waiting for the holder's lock
+        while db.write_transaction_lock.lock().tx_waiting == 0 {
+            std::thread::yield_now();
+        }
+        db.rollback_transaction(waiter).unwrap();
+        db.commit_transaction(holder).unwrap();
+
+        let result = waiting.join().unwrap();
+        assert!(result.unwrap_err().to_string().contains("not found"));
+        assert_eq!(db.get_write_lock_holder(), None);
+        db.insert_one("users", doc).unwrap();
+    }
+
     #[test]
     fn test_write_lock_timeout() {
         use std::sync::Arc;

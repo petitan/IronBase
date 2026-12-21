@@ -28,6 +28,7 @@ mod schema;
 mod script;
 mod search;
 mod server_info;
+mod transaction;
 mod update;
 mod vector;
 
@@ -61,6 +62,7 @@ use schema::handle_schema_key_async;
 use script::handle_script_key_async;
 use search::handle_search_key_async;
 use server_info::handle_server_info_key_async;
+use transaction::handle_transaction_key_async;
 use update::handle_update_key;
 use vector::handle_vector_key_async;
 
@@ -149,6 +151,7 @@ pub fn handle_paste(app: &mut App, text: &str) {
             | Modal::Confirm
             | Modal::ErrorDetail
             | Modal::ServerInfo
+            | Modal::Transaction
             | Modal::Update,
         )
         | None => InputOutcome::Ignored,
@@ -185,6 +188,7 @@ pub(crate) async fn handle_modal_key_async(app: &mut App, key: KeyCode, modifier
         Some(Modal::Schema) => handle_schema_key_async(app, key, modifiers).await,
         Some(Modal::Distinct) => handle_distinct_key_async(app, key, modifiers).await,
         Some(Modal::Bulk) => handle_bulk_key_async(app, key, modifiers).await,
+        Some(Modal::Transaction) => handle_transaction_key_async(app, key).await,
         None => {}
     }
 }

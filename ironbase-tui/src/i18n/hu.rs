@@ -164,6 +164,8 @@ impl Messages for Hu {
             Op::Connect => "Csatlakozás",
             Op::CheckUpdate => "A frissítés ellenőrzése",
             Op::Rename => "Átnevezés",
+            Op::Begin => "A tranzakció indítása",
+            Op::Commit => "A commit",
         };
         format!("{op} sikertelen: {error}")
     }
@@ -1648,6 +1650,78 @@ impl Messages for Hu {
     fn compact_job_gone(&self, job_id: &str) -> String {
         format!("A(z) {job_id} job már nem szerepel a szerveren (befejeződött)")
     }
+    fn transaction_title(&self) -> &'static str {
+        "Tranzakció"
+    }
+    fn no_open_transaction(&self) -> &'static str {
+        "Nincs nyitott tranzakció"
+    }
+    fn transaction_hint_open(&self) -> &'static str {
+        "Amíg nyitva van, a dokumentum beszúrása, szerkesztése és törlése ide kerül; a böngésző a commitig a korábbi állapotot mutatja. Az első írástól a szerver minden más írása (bármely kliensé) erre vár; a tömeges írás, az adatbázis- és a kapcsolatváltás a lezárásig nem fut."
+    }
+    fn transaction_hint_none(&self) -> &'static str {
+        "Indítás után a dokumentum beszúrása, szerkesztése és törlése a tranzakcióba kerül, és a commitkor egyszerre tárolódik."
+    }
+    fn key_begin(&self) -> &'static str {
+        "indítás"
+    }
+    fn write_lock_free(&self) -> &'static str {
+        "A szerver írási zárja szabad."
+    }
+    fn write_lock_own(&self) -> &'static str {
+        "A szerver írási zárját ez a tranzakció tartja."
+    }
+    fn transaction_writes_title(&self) -> &'static str {
+        "Írások (legújabb elöl)"
+    }
+    fn label_insert(&self) -> &'static str {
+        "Beszúrás"
+    }
+    fn confirm_rollback_transaction_title(&self) -> &'static str {
+        "Tranzakció visszagörgetése"
+    }
+    fn rollback_transaction_button(&self) -> &'static str {
+        "Rollback"
+    }
+    fn confirm_quit_transaction_title(&self) -> &'static str {
+        "Kilépés nyitott tranzakcióval"
+    }
+    fn quit_button(&self) -> &'static str {
+        "Kilépés"
+    }
+    fn finish_transaction_first(&self, id: &str) -> String {
+        format!("Nyitott tranzakció (#{id}): előbb commit vagy rollback (a → t)")
+    }
+    fn transaction_already_open(&self, id: &str) -> String {
+        format!("Már nyitva van egy tranzakció (#{id})")
+    }
+    fn transaction_begun(&self, id: &str) -> String {
+        format!("Tranzakció elindítva (#{id})")
+    }
+    fn transaction_committed(&self, id: &str, writes: usize) -> String {
+        format!("Tranzakció véglegesítve (#{id}, {writes} írás)")
+    }
+    fn transaction_rolled_back(&self, id: &str, writes: usize) -> String {
+        format!("Tranzakció visszagörgetve (#{id}, {writes} írás elvetve)")
+    }
+    fn written_in_transaction(&self, id: &str, writes: usize) -> String {
+        format!("A tranzakcióba írva (#{id}, {writes}. írás); a commit után látszik")
+    }
+    fn confirm_rollback_transaction(&self, id: &str, writes: usize) -> String {
+        format!("A(z) #{id} tranzakció {writes} írása elvész. Visszagörgeted?")
+    }
+    fn confirm_quit_transaction(&self, id: &str, writes: usize) -> String {
+        format!("A(z) #{id} tranzakció {writes} írása nincs véglegesítve: kilépéskor visszagörgetődik. Kilépsz?")
+    }
+    fn transaction_open(&self, id: &str, writes: usize, secs: u64) -> String {
+        format!("Nyitott tranzakció #{id}: {writes} írás, {secs} s óta")
+    }
+    fn write_lock_other(&self, holder: &str) -> String {
+        format!("A szerver írási zárját egy másik tranzakció (#{holder}) tartja: az írások rá várnak (5 s után hibával).")
+    }
+    fn header_transaction(&self, id: &str, writes: usize) -> String {
+        format!("[TX #{id}: {writes}]")
+    }
     fn script_name_line(&self, name: &str) -> String {
         format!("Script: „{name}”")
     }
@@ -1964,6 +2038,7 @@ impl Messages for Hu {
             Action::RenameCollection => "Kollekció átnevezése",
             Action::Schema => "Séma (JSON Schema) szerkesztése",
             Action::Distinct => "Egy mező egyedi értékei (distinct)",
+            Action::Transaction => "Tranzakció (indítás, commit, rollback)",
             Action::BulkWrite => "Tömeges írás (update/delete/insert_many, upsert)",
             Action::Indexes => "Indexkezelés",
             Action::Query => "Lekérdezés (JSON)",

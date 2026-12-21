@@ -77,6 +77,12 @@ pub enum ConfirmAction {
         collection: String,
         write: crate::state::BulkWrite,
     },
+    /// Roll back the open transaction (transaction modal), dropping its writes
+    RollbackTransaction {
+        transaction_id: String,
+    },
+    /// Quit with an open transaction: the exit rolls it back
+    QuitRollingBack,
 }
 
 impl Default for ConfirmState {
@@ -204,6 +210,28 @@ impl ConfirmState {
             cancel_text: t().key_cancel().to_string(),
             selected: ConfirmOption::Cancel,
             on_confirm: ConfirmAction::CompactDatabase,
+        }
+    }
+
+    pub fn rollback_transaction(transaction_id: String, writes: usize) -> Self {
+        Self {
+            title: t().confirm_rollback_transaction_title().to_string(),
+            message: t().confirm_rollback_transaction(&transaction_id, writes),
+            confirm_text: t().rollback_transaction_button().to_string(),
+            cancel_text: t().key_cancel().to_string(),
+            selected: ConfirmOption::Cancel,
+            on_confirm: ConfirmAction::RollbackTransaction { transaction_id },
+        }
+    }
+
+    pub fn quit_with_transaction(transaction_id: String, writes: usize) -> Self {
+        Self {
+            title: t().confirm_quit_transaction_title().to_string(),
+            message: t().confirm_quit_transaction(&transaction_id, writes),
+            confirm_text: t().quit_button().to_string(),
+            cancel_text: t().key_cancel().to_string(),
+            selected: ConfirmOption::Cancel,
+            on_confirm: ConfirmAction::QuitRollingBack,
         }
     }
 

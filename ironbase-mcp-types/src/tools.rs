@@ -5,12 +5,12 @@
 //! `Resp` is `serde_json::Value` until the tool's response gets its own struct
 //! (`crate::responses`).
 //!
-//! Tools whose handler parses a typed argument struct have a marker, and so do
-//! the argument-less tools a client needs (`collection_list`, `db_stats`,
+//! Every registered tool has a marker: the argument-less ones
+//! (`collection_list`, `db_stats`, `db_checkpoint`, `db_compact`,
 //! `embed_models_list`, `embed_cache_stats`, `embed_cache_clear`,
-//! `acl_list`, `acl_cleanup`, `listener_list`, with [`NoParams`]), and
-//! `index_create` (with [`IndexCreateArgs`], one argument struct per `type`);
-//! the other argument-less tools do not have one yet.
+//! `acl_list`, `acl_cleanup`, `listener_list`, `transaction_begin`,
+//! `transaction_status`) with [`NoParams`], and `index_create` with
+//! [`IndexCreateArgs`] (one argument struct per `type`).
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -94,11 +94,13 @@ tools! {
     SchemaGet => "schema_get", SchemaGetParams => SchemaGetResponse;
 
     // Transactions
-    TransactionCommit => "transaction_commit", TransactionIdParams;
-    TransactionRollback => "transaction_rollback", TransactionIdParams;
-    TransactionInsertOne => "transaction_insert_one", TransactionInsertParams;
-    TransactionUpdateOne => "transaction_update_one", TransactionUpdateParams;
-    TransactionDeleteOne => "transaction_delete_one", TransactionDeleteParams;
+    TransactionBegin => "transaction_begin", NoParams => TransactionBeginResponse;
+    TransactionCommit => "transaction_commit", TransactionIdParams => TransactionEndResponse;
+    TransactionRollback => "transaction_rollback", TransactionIdParams => TransactionEndResponse;
+    TransactionInsertOne => "transaction_insert_one", TransactionInsertParams => TransactionInsertOneResponse;
+    TransactionUpdateOne => "transaction_update_one", TransactionUpdateParams => TransactionUpdateOneResponse;
+    TransactionDeleteOne => "transaction_delete_one", TransactionDeleteParams => DeleteResponse;
+    TransactionStatus => "transaction_status", NoParams => TransactionStatusResponse;
 
     // Scripts
     ScriptSave => "script_save", ScriptSaveParams => ScriptSaveResponse;

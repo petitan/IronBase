@@ -297,6 +297,49 @@ fn maintenance() {
 }
 
 #[test]
+fn transactions() {
+    let begun = same_bytes::<<tools::TransactionBegin as Tool>::Resp>(
+        r#"{"transaction_id":"2","message":"Transaction started. Use _tx operations with this ID. Only one write transaction can be active at a time."}"#,
+    );
+    assert_eq!(begun.transaction_id, "2");
+    for (end, json) in [
+        (
+            <tools::TransactionCommit as Tool>::NAME,
+            r#"{"success":true,"message":"Transaction committed successfully"}"#,
+        ),
+        (
+            <tools::TransactionRollback as Tool>::NAME,
+            r#"{"success":true,"message":"Transaction rolled back successfully"}"#,
+        ),
+    ] {
+        assert!(same_bytes::<TransactionEndResponse>(json).success, "{end}");
+    }
+    let inserted =
+        same_bytes::<<tools::TransactionInsertOne as Tool>::Resp>(r#"{"inserted_id":"3"}"#);
+    assert_eq!(inserted.inserted_id, "3");
+    let updated = same_bytes::<<tools::TransactionUpdateOne as Tool>::Resp>(
+        r#"{"matched_count":1,"modified_count":1}"#,
+    );
+    assert_eq!(updated.modified_count, 1);
+    let deleted =
+        same_bytes::<<tools::TransactionDeleteOne as Tool>::Resp>(r#"{"deleted_count":0}"#);
+    assert_eq!(deleted.deleted_count, 0);
+    // The holder is `null` (not absent) without one
+    let idle = same_bytes::<<tools::TransactionStatus as Tool>::Resp>(
+        r#"{"has_active_write_transaction":false,"write_lock_holder":null}"#,
+    );
+    assert_eq!(idle.write_lock_holder, None);
+    let held = same_bytes::<TransactionStatusResponse>(
+        r#"{"has_active_write_transaction":true,"write_lock_holder":"2"}"#,
+    );
+    assert_eq!(held.write_lock_holder.as_deref(), Some("2"));
+    requires::<TransactionBeginResponse>(
+        r#"{"transaction_id":"2","message":"m"}"#,
+        "transaction_id",
+    );
+}
+
+#[test]
 fn collection_management() {
     same_bytes::<<tools::CollectionCreate as Tool>::Resp>(r#"{"success":true,"collection":"c1"}"#);
     let drop = same_bytes::<<tools::CollectionDrop as Tool>::Resp>(

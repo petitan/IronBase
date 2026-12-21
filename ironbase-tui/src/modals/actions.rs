@@ -1,6 +1,6 @@
 //! Actions modal - flat action menu (Lazygit style)
 
-use super::render_modal_frame;
+use super::render_modal_frame_rows;
 use crate::app::App;
 use crate::i18n::t;
 use crate::keymap::{Action, ACTIONS_MENU};
@@ -17,9 +17,16 @@ struct ActionItem {
 
 /// Render the actions modal
 pub fn render(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let inner = render_modal_frame(frame, area, t().actions_title(), theme, 45, 55);
-
     let actions = get_context_actions(app);
+    // One row per action, inside the frame
+    let inner = render_modal_frame_rows(
+        frame,
+        area,
+        t().actions_title(),
+        theme,
+        45,
+        actions.len() as u16 + 2,
+    );
 
     let items: Vec<ListItem> = actions
         .iter()
@@ -67,6 +74,7 @@ fn get_context_actions(app: &App) -> Vec<ActionItem> {
                     has_document
                 }
                 Action::NewCollection
+                | Action::Transaction
                 | Action::Scripts
                 | Action::OpenDatabase
                 | Action::Connect => true,

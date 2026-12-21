@@ -505,6 +505,7 @@ fn render() -> String {
     render_acl_listener_group(&mut out);
     render_script_admin_group(&mut out);
     render_maintenance_group(&mut out);
+    render_transaction_group(&mut out);
     out
 }
 
@@ -1987,4 +1988,158 @@ fn render_maintenance_group(out: &mut String) {
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+/// Transactions: the status with and without one, a committed transaction
+/// with each write, a rolled back one, and the errors of an ended or
+/// malformed id
+fn render_transaction_group(out: &mut String) {
+    let (adapter, _dir) = create_test_adapter();
+    dispatch_ok(
+        &adapter,
+        "insert_many",
+        json!({"collection": "t", "documents": [{"_id": 1, "a": 1}, {"_id": 2, "a": 2}]}),
+    );
+    let tx = |id: &str, rest: Value| {
+        let mut args = json!({"transaction_id": id});
+        args.as_object_mut()
+            .unwrap()
+            .extend(rest.as_object().unwrap().clone());
+        args
+    };
+    record(out, &adapter, None, "transaction_status", "idle", json!({}));
+    let begun = dispatch_ok(&adapter, "transaction_begin", json!({}));
+    let id = begun["transaction_id"].as_str().unwrap().to_string();
+    // Recorded by hand: the cases below need its id
+    writeln!(out, "## transaction_begin / begin\nin:  {{}}").unwrap();
+    writeln!(out, "out: {}\n", serde_json::to_string(&begun).unwrap()).unwrap();
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_status",
+        "begun, no write yet",
+        json!({}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_insert_one",
+        "insert",
+        tx(
+            &id,
+            json!({"collection": "t", "document": {"_id": 3, "a": 3}}),
+        ),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_insert_one",
+        "generated id",
+        tx(&id, json!({"collection": "t", "document": {"a": 4}})),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_update_one",
+        "update",
+        tx(
+            &id,
+            json!({"collection": "t", "filter": {"_id": 1}, "update": {"$set": {"a": 10}}}),
+        ),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_update_one",
+        "no match",
+        tx(
+            &id,
+            json!({"collection": "t", "filter": {"_id": 99}, "update": {"$set": {"a": 0}}}),
+        ),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_delete_one",
+        "delete",
+        tx(&id, json!({"collection": "t", "filter": {"_id": 2}})),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_delete_one",
+        "no match",
+        tx(&id, json!({"collection": "t", "filter": {"_id": 99}})),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_status",
+        "holding the write lock",
+        json!({}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_commit",
+        "commit",
+        json!({"transaction_id": id}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_commit",
+        "already ended",
+        json!({"transaction_id": id}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_rollback",
+        "malformed id",
+        json!({"transaction_id": "x"}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_insert_one",
+        "ended transaction",
+        tx(&id, json!({"collection": "t", "document": {"a": 5}})),
+    );
+
+    let begun = dispatch_ok(&adapter, "transaction_begin", json!({}));
+    let id = begun["transaction_id"].as_str().unwrap().to_string();
+    dispatch_ok(
+        &adapter,
+        "transaction_insert_one",
+        tx(&id, json!({"collection": "t", "document": {"_id": 6}})),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_rollback",
+        "rollback",
+        json!({"transaction_id": id}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "find",
+        "after commit and rollback",
+        json!({"collection": "t", "sort": {"_id": 1}}),
+    );
 }

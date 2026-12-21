@@ -350,6 +350,10 @@ async fn main() -> anyhow::Result<()> {
         None => tracing::info!("Config not saved"),
     }
 
+    // An open transaction ends with the session: rolled back, so the
+    // server's write lock does not outlive it
+    app.end_transaction_on_exit().await;
+
     // Close MCP connection
     // In stdio mode this waits for the server's graceful shutdown (flush), which
     // can take a while on a large database: say so instead of sitting silent.

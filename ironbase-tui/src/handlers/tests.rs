@@ -1358,7 +1358,8 @@ async fn test_uppercase_j_and_c_go_into_export_path() {
 
 // === Rendering smoke test ===
 
-const ALL_MODALS: [Modal; 25] = [
+const ALL_MODALS: [Modal; 26] = [
+    Modal::Transaction,
     Modal::Bulk,
     Modal::Distinct,
     Modal::Search,
@@ -1477,6 +1478,13 @@ async fn test_modals_opened_by_keys_render_at_all_sizes() {
                 (KeyCode::Char('w'), KeyModifiers::NONE),
             ],
             Modal::Bulk,
+        ),
+        (
+            vec![
+                (KeyCode::Char('a'), KeyModifiers::NONE),
+                (KeyCode::Char('t'), KeyModifiers::NONE),
+            ],
+            Modal::Transaction,
         ),
         (
             vec![
@@ -5330,4 +5338,294 @@ async fn test_server_info_maintenance_needs_localhost() {
     assert_eq!(app.modal(), Some(Modal::ServerInfo));
     assert!(server.calls_to("db_checkpoint").is_empty());
     assert!(render_to_string(&app, 140, 45).contains(t().maintenance_needs_localhost()));
+}
+
+// === Transactions ===
+
+/// `transaction_status` with the write lock free or held by `holder`
+fn tx_status(holder: Option<&str>) -> serde_json::Value {
+    json!({"has_active_write_transaction": holder.is_some(), "write_lock_holder": holder})
+}
+
+/// A server whose `transaction_*` tools answer as the real one (golden)
+fn transaction_server() -> Arc<FakeServer> {
+    let server = two_collections();
+    server.respond(
+        "transaction_begin",
+        wire(r#"{"transaction_id":"7","message":"Transaction started. Use _tx operations with this ID. Only one write transaction can be active at a time."}"#),
+    );
+    server.respond("transaction_status", tx_status(None));
+    server.respond("transaction_insert_one", wire(r#"{"inserted_id":"31"}"#));
+    server.respond(
+        "transaction_update_one",
+        wire(r#"{"matched_count":1,"modified_count":1}"#),
+    );
+    server.respond("transaction_delete_one", wire(r#"{"deleted_count":1}"#));
+    server.respond(
+        "transaction_commit",
+        wire(r#"{"success":true,"message":"Transaction committed successfully"}"#),
+    );
+    server.respond(
+        "transaction_rollback",
+        wire(r#"{"success":true,"message":"Transaction rolled back successfully"}"#),
+    );
+    server
+}
+
+/// Actions -> t (transaction modal), then `b` (begin)
+async fn begin_transaction(app: &mut App) {
+    press(app, KeyCode::Char('a')).await;
+    press(app, KeyCode::Char('t')).await;
+    assert_eq!(app.modal(), Some(Modal::Transaction));
+    press(app, KeyCode::Char('b')).await;
+    assert_eq!(app.transaction.as_ref().map(|tx| tx.id.as_str()), Some("7"));
+}
+
+/// While a transaction is open, inserting, editing and deleting a document go
+/// into it (not through the auto-commit tools); the header and the modal show
+/// it, and the commit ends it and reloads the browser
+#[tokio::test]
+async fn test_transaction_takes_the_document_writes() {
+    let server = transaction_server();
+    let mut app = app_with_server(&server).await;
+    begin_transaction(&mut app).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(&t().transaction_begun("7")), "{screen}");
+    assert!(screen.contains(t().write_lock_free()), "{screen}");
+    press(&mut app, KeyCode::Esc).await;
+    assert!(render_to_string(&app, 80, 24).contains(&t().header_transaction("7", 0)));
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Char('i')).await;
+    app.insert_state_mut()
+        .unwrap()
+        .editor
+        .set_text(r#"{"n": 30}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.modal(), None);
+    assert_eq!(
+        server.calls_to("transaction_insert_one"),
+        vec![json!({"transaction_id": "7", "collection": "users", "document": {"n": 30}})]
+    );
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some(t().written_in_transaction("7", 1).as_str())
+    );
+
+    open_edit_of_first_user(&mut app).await;
+    app.insert_state_mut()
+        .unwrap()
+        .editor
+        .set_text(r#"{"_id": 0, "n": 5, "even": true}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("transaction_update_one"),
+        vec![
+            json!({"transaction_id": "7", "collection": "users", "filter": {"_id": 0},
+                    "update": {"$set": {"n": 5}}})
+        ]
+    );
+
+    press(&mut app, KeyCode::Char('j')).await;
+    press(&mut app, KeyCode::Char('d')).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(
+        server.calls_to("transaction_delete_one"),
+        vec![json!({"transaction_id": "7", "collection": "users", "filter": {"_id": 1}})]
+    );
+    for tool in ["insert_one", "update_one", "delete_one"] {
+        assert!(server.calls_to(tool).is_empty(), "{tool}");
+    }
+    assert!(render_to_string(&app, 80, 24).contains(&t().header_transaction("7", 3)));
+
+    // The modal lists the writes, latest first, and holds the lock
+    server.respond("transaction_status", tx_status(Some("7")));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('t')).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().write_lock_own()), "{screen}");
+    let delete = screen.find("_id: 1").expect(&screen);
+    let insert = screen.find("_id: 31").expect(&screen);
+    assert!(delete < insert, "{screen}");
+
+    server.clear_calls();
+    server.respond("transaction_status", tx_status(None));
+    press(&mut app, KeyCode::Char('c')).await;
+    assert_eq!(
+        server.calls_to("transaction_commit"),
+        vec![json!({"transaction_id": "7"})]
+    );
+    assert!(app.transaction.is_none());
+    assert_eq!(server.calls_to("collection_list").len(), 1, "reloaded");
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains(&t().transaction_committed("7", 3)),
+        "{screen}"
+    );
+    assert!(!screen.contains("[TX #7"), "{screen}");
+
+    // Without a transaction the writes are auto-commits again
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Char('i')).await;
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(server.calls_to("insert_one").len(), 1);
+}
+
+/// A rollback with writes asks first (Cancel by default); one without writes
+/// does not
+#[tokio::test]
+async fn test_transaction_rollback() {
+    let server = transaction_server();
+    let mut app = app_with_server(&server).await;
+    begin_transaction(&mut app).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    assert_eq!(
+        server.calls_to("transaction_rollback"),
+        vec![json!({"transaction_id": "7"})]
+    );
+    assert!(app.transaction.is_none());
+    assert!(render_to_string(&app, 120, 36).contains(&t().transaction_rolled_back("7", 0)));
+
+    press(&mut app, KeyCode::Char('b')).await;
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Char('i')).await;
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('t')).await;
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Char('a')).await;
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    assert_eq!(
+        app.confirm_state().unwrap().message,
+        t().confirm_rollback_transaction("7", 1)
+    );
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Transaction));
+    assert!(server.calls_to("transaction_rollback").is_empty());
+    assert!(app.transaction.is_some());
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(app.modal(), Some(Modal::Transaction));
+    assert_eq!(server.calls_to("transaction_rollback").len(), 1);
+    assert!(app.transaction.is_none());
+    assert!(render_to_string(&app, 120, 36).contains(&t().transaction_rolled_back("7", 1)));
+}
+
+/// A failed commit still ends the transaction (the server drops it either
+/// way); another client's transaction holding the lock is shown
+#[tokio::test]
+async fn test_transaction_failures() {
+    let server = transaction_server();
+    server.respond("transaction_status", tx_status(Some("3")));
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('t')).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().no_open_transaction()), "{screen}");
+    // (the line wraps: its start)
+    let other = t().write_lock_other("3");
+    assert!(
+        screen.contains(&other[..other.find(')').unwrap() + 1]),
+        "{screen}"
+    );
+    // Nothing to commit or roll back yet
+    press(&mut app, KeyCode::Char('c')).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    assert!(server.calls_to("transaction_commit").is_empty());
+    assert!(server.calls_to("transaction_rollback").is_empty());
+
+    press(&mut app, KeyCode::Char('b')).await;
+    // A second begin keeps the open one
+    press(&mut app, KeyCode::Char('b')).await;
+    assert_eq!(server.calls_to("transaction_begin").len(), 1);
+    assert!(render_to_string(&app, 120, 36).contains(&t().transaction_already_open("7")));
+
+    server.fail(
+        "transaction_commit",
+        "Timeout waiting for write lock after 5s. Lock held by transaction 3.",
+    );
+    press(&mut app, KeyCode::Char('c')).await;
+    assert!(app.transaction.is_none());
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains("Timeout waiting for write lock"),
+        "{screen}"
+    );
+
+    server.fail("transaction_begin", "boom");
+    press(&mut app, KeyCode::Char('b')).await;
+    assert!(app.transaction.is_none());
+}
+
+/// While a transaction is open, the writes that cannot go into it (bulk) and
+/// the switches that would end its session (database, connection) are refused
+#[tokio::test]
+async fn test_transaction_refuses_bulk_and_switches() {
+    let server = transaction_server();
+    let mut app = app_with_server(&server).await;
+    begin_transaction(&mut app).await;
+    press(&mut app, KeyCode::Esc).await;
+    for key in ['w', 'b', 'k'] {
+        press(&mut app, KeyCode::Char('a')).await;
+        press(&mut app, KeyCode::Char(key)).await;
+        assert_eq!(app.modal(), None, "{key}");
+        assert_eq!(
+            app.error_message.as_deref(),
+            Some(t().finish_transaction_first("7").as_str()),
+            "{key}"
+        );
+        app.error_message = None;
+    }
+}
+
+/// Quitting with uncommitted writes asks first; the exit rolls the open
+/// transaction back
+#[tokio::test]
+async fn test_quit_with_a_transaction() {
+    let server = transaction_server();
+    let mut app = app_with_server(&server).await;
+    begin_transaction(&mut app).await;
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Char('i')).await;
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+
+    press(&mut app, KeyCode::Char('q')).await;
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    assert_eq!(
+        app.confirm_state().unwrap().message,
+        t().confirm_quit_transaction("7", 1)
+    );
+    press(&mut app, KeyCode::Enter).await;
+    assert!(!app.should_quit);
+    press(&mut app, KeyCode::Char('q')).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert!(app.should_quit);
+
+    app.end_transaction_on_exit().await;
+    assert_eq!(
+        server.calls_to("transaction_rollback"),
+        vec![json!({"transaction_id": "7"})]
+    );
+    assert!(app.transaction.is_none());
+
+    // Without writes: no question
+    let mut app = app_with_server(&server).await;
+    begin_transaction(&mut app).await;
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Char('q')).await;
+    assert!(app.should_quit);
+}
+
+/// The actions menu is as tall as its entries: the last one shows on a
+/// 24-row terminal (it had 55% of the screen, and cut the list)
+#[tokio::test]
+async fn test_actions_menu_fits_its_entries() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    let screen = render_to_string(&app, 80, 24);
+    let last = crate::keymap::ACTIONS_MENU.last().unwrap();
+    assert!(screen.contains(&format!("[{}]", last.0)), "{screen}");
 }

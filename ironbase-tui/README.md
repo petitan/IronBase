@@ -122,6 +122,7 @@ the modal (`c` copies it) and is not written to any file.
 | `a` then `m` | Edit the selected collection's JSON Schema (Ctrl+S saves; an empty text or `null` removes it) |
 | `a` then `u` | Distinct values of a field (`distinct`) under the active filter; a dotted name works too |
 | `a` then `w` | Bulk write: `update_many`, `delete_many`, `insert_many`, or an upsert (`update_one`); the filter starts as the active filter. `Ctrl+G` operation, `Ctrl+O` field, `Ctrl+U` upsert; `Ctrl+S` counts the documents first and writes only after a confirm (it starts on Cancel) |
+| `a` then `t` | Transaction: `b` begin; while it is open, inserting, editing and deleting a document go into it (the header shows `[TX #id: writes]`, the browser shows the old state until the commit). `c` commit, `a` roll back (asked first when there are writes), `r` refresh the server's write lock state. Bulk writes, opening another database and connecting elsewhere are refused until it ends; quitting rolls it back |
 | `a` then `k` | Connection: server URL, API key, TLS check (HTTP; for this session, the config file is not changed) |
 
 If the HTTP connection fails at startup, the connection screen opens with the error and the current settings
