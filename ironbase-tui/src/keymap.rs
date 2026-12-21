@@ -108,6 +108,7 @@ pub enum Action {
     RenameCollection,
     Schema,
     Distinct,
+    FuzzySearch,
     BulkWrite,
     Transaction,
     Indexes,
@@ -232,6 +233,7 @@ pub const ACTIONS_MENU: &[(char, Action)] = &[
     ('n', Action::RenameCollection),
     ('m', Action::Schema),
     ('u', Action::Distinct),
+    ('z', Action::FuzzySearch),
     ('w', Action::BulkWrite),
     ('t', Action::Transaction),
     ('D', Action::DeleteCollection),
@@ -422,6 +424,7 @@ mod tests {
             assert!(!ACTIONS_MENU[i + 1..].iter().any(|(other, _)| other == key));
         }
         assert_eq!(menu_action(KeyCode::Char('x')), Some(Action::Indexes));
-        assert_eq!(menu_action(KeyCode::Char('z')), None);
+        assert_eq!(menu_action(KeyCode::Char('z')), Some(Action::FuzzySearch));
+        assert_eq!(menu_action(KeyCode::Char('q')), None);
     }
 }

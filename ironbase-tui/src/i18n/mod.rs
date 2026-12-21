@@ -354,6 +354,10 @@ pub trait Messages: Sync + sealed::Sealed {
     fn invalid_threshold(&self, text: &str) -> String;
     /// `max_vectors` at the server's default is no fixed ceiling
     fn max_vectors_hint(&self) -> &'static str;
+    fn fuzzy_title(&self) -> &'static str;
+    fn no_fuzzy_index(&self) -> &'static str;
+    /// The index's own algorithm and threshold, used when none is chosen
+    fn fuzzy_index_default(&self, algorithm: &str, threshold: f64) -> String;
     fn confirm_title(&self) -> &'static str;
     fn confirm_message(&self) -> &'static str;
     fn yes(&self) -> &'static str;
@@ -896,6 +900,7 @@ pub enum Op {
     LoadModels,
     LoadAutoEmbedStatus,
     LoadFulltextIndexes,
+    LoadFuzzyIndexes,
     LoadCollections,
     ReloadList,
     Connect,
@@ -1004,6 +1009,7 @@ mod tests {
             Op::LoadModels,
             Op::LoadAutoEmbedStatus,
             Op::LoadFulltextIndexes,
+            Op::LoadFuzzyIndexes,
             Op::LoadCollections,
             Op::ReloadList,
             Op::Connect,
@@ -1661,6 +1667,16 @@ mod tests {
             assert_ne!(text(hu), text(en));
         }
         assert_ne!(hu.invalid_threshold("2"), en.invalid_threshold("2"));
+        assert_ne!(hu.fuzzy_title(), en.fuzzy_title());
+        assert_ne!(hu.no_fuzzy_index(), en.no_fuzzy_index());
+        assert_eq!(
+            hu.fuzzy_index_default("jarowinkler", 0.8),
+            "az indexé (jarowinkler, 0.8)"
+        );
+        assert_eq!(
+            en.fuzzy_index_default("jarowinkler", 0.8),
+            "the index's (jarowinkler, 0.8)"
+        );
     }
 
     /// The ACL modal's texts are translated (it was English only); the

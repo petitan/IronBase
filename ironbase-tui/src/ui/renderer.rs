@@ -148,6 +148,11 @@ pub fn render_ui(frame: &mut Frame, app: &App) {
                     modals::fulltext::render(frame, frame.area(), state, &theme);
                 }
             }
+            Modal::Fuzzy => {
+                if let Some(state) = app.fuzzy_state() {
+                    modals::fuzzy::render(frame, frame.area(), state, &theme);
+                }
+            }
             Modal::Acl => {
                 if let Some(state) = app.acl_state() {
                     modals::acl::render(frame, frame.area(), state, &theme);

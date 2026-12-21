@@ -564,6 +564,10 @@ impl App {
                 state.loading = false;
                 state.error = stopped;
             }
+            Some(OpenModal::Fuzzy(state)) => {
+                state.loading = false;
+                state.error = stopped;
+            }
             Some(OpenModal::Export(state)) => {
                 state.written = None;
                 state.message = stopped;
@@ -588,6 +592,12 @@ impl App {
 
     modal_state!(export_state, export_state_mut, Export, ExportState);
     modal_state!(fulltext_state, fulltext_state_mut, Fulltext, FulltextState);
+    modal_state!(
+        fuzzy_state,
+        fuzzy_state_mut,
+        Fuzzy,
+        crate::state::FuzzyState
+    );
     modal_state!(database_state, database_state_mut, Database, DatabaseState);
     modal_state!(insert_state, insert_state_mut, Insert, InsertState);
     modal_state!(query_state, query_state_mut, Query, QueryState);

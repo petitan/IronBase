@@ -12,6 +12,7 @@ pub mod error;
 pub mod export;
 pub mod filter;
 pub mod fulltext;
+pub mod fuzzy;
 pub mod help;
 pub mod index;
 pub mod insert;
