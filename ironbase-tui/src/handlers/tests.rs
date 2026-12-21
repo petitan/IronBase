@@ -1357,7 +1357,8 @@ async fn test_uppercase_j_and_c_go_into_export_path() {
 
 // === Rendering smoke test ===
 
-const ALL_MODALS: [Modal; 24] = [
+const ALL_MODALS: [Modal; 25] = [
+    Modal::Bulk,
     Modal::Distinct,
     Modal::Search,
     Modal::Actions,
@@ -1468,6 +1469,13 @@ async fn test_modals_opened_by_keys_render_at_all_sizes() {
                 (KeyCode::Char('r'), KeyModifiers::NONE),
             ],
             Modal::Query,
+        ),
+        (
+            vec![
+                (KeyCode::Char('a'), KeyModifiers::NONE),
+                (KeyCode::Char('w'), KeyModifiers::NONE),
+            ],
+            Modal::Bulk,
         ),
         (
             vec![
@@ -4995,4 +5003,218 @@ async fn test_query_builder_find_option_errors() {
     assert_eq!(app.query_state_mut().unwrap().focus, QueryField::Editor);
     let screen = render_to_string(&app, 120, 36);
     assert!(!screen.contains(t().label_projection()), "{screen}");
+}
+
+// === Bulk write ===
+
+/// The documents of "users" matching `filter` (top-level equality)
+fn users_matching(server: &FakeServer, filter: Value) -> usize {
+    server
+        .call("count", &json!({"collection": "users", "query": filter}))
+        .unwrap()["count"]
+        .as_u64()
+        .unwrap() as usize
+}
+
+/// `a`, `w` opens the bulk write on the selected collection, its filter the
+/// browser's active filter; Ctrl+S counts first and writes only after an
+/// explicit yes (the dialog starts on Cancel)
+#[tokio::test]
+async fn test_bulk_update_is_previewed_and_confirmed() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.active_filter = Some(json!({"even": true}));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('w')).await;
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(&t().bulk_title("users")), "{screen}");
+    assert!(screen.contains(r#"{"even":true}"#), "{screen}");
+
+    press_with(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL).await;
+    app.bulk_state_mut().unwrap().update =
+        crate::widgets::TextArea::new(r#"{"$set": {"tag": "x"}}"#);
+    server.clear_calls();
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("count"),
+        vec![json!({"collection": "users", "query": {"even": true}})]
+    );
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    let message = app.confirm_state().unwrap().message.clone();
+    assert!(
+        message.contains("users") && message.contains("15"),
+        "{message}"
+    );
+
+    // Enter on the default (Cancel) writes nothing and goes back
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    assert!(server.calls_to("update_many").is_empty());
+
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(
+        server.calls_to("update_many"),
+        vec![json!({"collection": "users", "filter": {"even": true},
+            "update": {"$set": {"tag": "x"}}})]
+    );
+    assert_eq!(users_matching(&server, json!({"tag": "x"})), 15);
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    let state = app.bulk_state_mut().unwrap();
+    assert_eq!(state.result, Some(t().bulk_updated(15, 15)));
+    assert_eq!(state.error, None);
+    // The browser reloads: the list shows the written documents
+    assert!(!server.calls_to("collection_list").is_empty());
+}
+
+/// Nothing to delete is said without a dialog; a delete runs `delete_many`
+/// with the filter; an empty filter is every document
+#[tokio::test]
+async fn test_bulk_delete() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('w')).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.bulk_state_mut().unwrap().op,
+        crate::state::BulkOp::Delete
+    );
+    let screen = render_to_string(&app, 120, 36);
+    let start: String = t().bulk_delete_hint().chars().take(15).collect();
+    assert!(screen.contains(&start), "{screen}");
+
+    type_text(&mut app, r#"{"n": 999}"#).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    assert_eq!(
+        app.bulk_state_mut().unwrap().result.as_deref(),
+        Some(t().bulk_nothing_matches())
+    );
+
+    app.bulk_state_mut().unwrap().filter = crate::widgets::TextInput::new(r#"{"even": false}"#);
+    press(&mut app, KeyCode::Enter).await;
+    let confirm = app.confirm_state().unwrap();
+    assert_eq!(confirm.confirm_text, t().cmd_delete());
+    assert!(confirm.message.contains("15"), "{}", confirm.message);
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(
+        server.calls_to("delete_many"),
+        vec![json!({"collection": "users", "filter": {"even": false}})]
+    );
+    assert_eq!(users_matching(&server, json!({})), 15);
+    assert_eq!(
+        app.bulk_state_mut().unwrap().result,
+        Some(t().bulk_deleted(15))
+    );
+
+    app.bulk_state_mut().unwrap().filter = crate::widgets::TextInput::default();
+    press(&mut app, KeyCode::Enter).await;
+    assert!(app.confirm_state().unwrap().message.contains("15"));
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(users_matching(&server, json!({})), 0);
+}
+
+/// Insert counts the given documents, and a successful insert empties the
+/// editor (a second Ctrl+S does not insert them again)
+#[tokio::test]
+async fn test_bulk_insert() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('w')).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    let state = app.bulk_state_mut().unwrap();
+    assert_eq!(state.focus, crate::state::BulkField::Editor);
+    state.documents = crate::widgets::TextArea::new(r#"[{"n": 100}, {"n": 101}]"#);
+    server.clear_calls();
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("count").is_empty());
+    assert!(app.confirm_state().unwrap().message.contains('2'));
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(
+        server.calls_to("insert_many"),
+        vec![json!({"collection": "users", "documents": [{"n": 100}, {"n": 101}]})]
+    );
+    assert_eq!(users_matching(&server, json!({})), 32);
+    assert_eq!(
+        app.bulk_state_mut().unwrap().result,
+        Some(t().bulk_inserted(2))
+    );
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    assert_eq!(
+        app.bulk_state_mut().unwrap().error.as_deref(),
+        Some(t().documents_must_be_array())
+    );
+    assert_eq!(server.calls_to("insert_many").len(), 1);
+}
+
+/// Upsert runs `update_one` with `upsert`; with no match the dialog says a
+/// document will be inserted
+#[tokio::test]
+async fn test_bulk_upsert() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('w')).await;
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    assert!(render_to_string(&app, 120, 36).contains("[x] upsert"));
+    let state = app.bulk_state_mut().unwrap();
+    state.filter = crate::widgets::TextInput::new(r#"{"n": 500}"#);
+    state.update = crate::widgets::TextArea::new(r#"{"$set": {"tag": "new"}}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let message = app.confirm_state().unwrap().message.clone();
+    assert!(message.contains("upsert"), "{message}");
+    press(&mut app, KeyCode::Char('y')).await;
+    assert!(server.calls_to("update_many").is_empty());
+    assert_eq!(
+        server.calls_to("update_one"),
+        vec![json!({"collection": "users", "filter": {"n": 500},
+            "update": {"$set": {"tag": "new"}}, "upsert": true})]
+    );
+    assert_eq!(users_matching(&server, json!({"n": 500, "tag": "new"})), 1);
+    let result = app.bulk_state_mut().unwrap().result.clone().unwrap();
+    assert_eq!(result, t().document_inserted(&"30"));
+}
+
+/// A field that is not a JSON object is not sent; a server refusal stays in
+/// the modal
+#[tokio::test]
+async fn test_bulk_errors() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('w')).await;
+    server.clear_calls();
+    type_text(&mut app, "{").await;
+    press(&mut app, KeyCode::Enter).await;
+    let error = app.bulk_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.starts_with(t().label_filter()), "{error}");
+    assert!(server.calls_to("count").is_empty());
+    // An edit drops the error
+    press(&mut app, KeyCode::Backspace).await;
+    assert_eq!(app.bulk_state_mut().unwrap().error, None);
+
+    server.fail("update_many", "Invalid update operator: $foo");
+    app.bulk_state_mut().unwrap().update = crate::widgets::TextArea::new(r#"{"$foo": {}}"#);
+    press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    let state = app.bulk_state_mut().unwrap();
+    assert!(state.error.clone().unwrap().contains("$foo"));
+    assert_eq!(state.result, None);
+
+    server.fail("count", "count failed");
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    assert!(app
+        .bulk_state_mut()
+        .unwrap()
+        .error
+        .clone()
+        .unwrap()
+        .contains("count failed"));
 }

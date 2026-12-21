@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: bulk write with preview (tuti-tui 0.3.526)
+
+- Actions menu `a`, then `w`: bulk write on the selected collection — `update_many`, `delete_many`, `insert_many`,
+  or an upsert (`update_one` with `upsert`, since `update_many` has none). `Ctrl+G` switches the operation (each
+  keeps its own text), `Ctrl+O` the field, `Ctrl+U` the upsert. The filter starts as the browser's active filter;
+  an empty filter is every document.
+- `Ctrl+S` (or Enter in the filter) first checks the fields (filter and update: JSON objects; insert: a non-empty
+  array of objects) and counts the documents the write changes (`count`; insert: the documents given). Nothing to
+  update or delete is said in the modal without a dialog. Otherwise a confirm dialog names the collection, the
+  number and the operation (an upsert with no match says a document will be inserted; a delete says it cannot be
+  undone); it starts on Cancel. The outcome (matched/modified, deleted, inserted, the upserted `_id`, a stale
+  vector after a failed re-embed) is shown in the modal and the status bar, and the browser reloads. A successful
+  insert empties the editor, so a second `Ctrl+S` does not insert the same documents again.
+
 ### Added — Tuti TUI: projection, sort, index hint and total in the query builder (tuti-tui 0.3.525, mcp-server 1.0.713)
 
 - The query builder's `find` mode has three option fields under the editor: projection and sort (JSON objects) and
