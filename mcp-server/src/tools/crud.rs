@@ -9,8 +9,8 @@ use crate::embedding::EmbeddingManager;
 use crate::error::{McpError, Result};
 use crate::scripting::ScriptLimits;
 use ironbase_mcp_types::responses::{
-    CountResponse, DeleteResponse, FindResponse, InsertManyResponse, InsertOneResponse,
-    UpdateManyResponse, UpdateOneResponse,
+    AggregateResponse, CountResponse, DeleteResponse, DistinctResponse, FindResponse,
+    InsertManyResponse, InsertOneResponse, UpdateManyResponse, UpdateOneResponse,
 };
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
@@ -705,7 +705,10 @@ fn handle_distinct(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Valu
         .unwrap_or(all_values.len());
     let values: Vec<_> = all_values.into_iter().take(limit).collect();
 
-    Ok(json!({"values": values, "count": values.len()}))
+    Ok(serde_json::to_value(DistinctResponse {
+        count: values.len(),
+        values,
+    })?)
 }
 
 fn handle_aggregate(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Value> {
@@ -715,7 +718,10 @@ fn handle_aggregate(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Val
     validate_collection_name(&p.collection)?;
 
     let results = adapter.aggregate(&p.collection, p.pipeline)?;
-    Ok(json!({"results": results, "count": results.len()}))
+    Ok(serde_json::to_value(AggregateResponse {
+        count: results.len(),
+        results,
+    })?)
 }
 
 #[cfg(test)]

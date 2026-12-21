@@ -1,11 +1,11 @@
 //! Wire-format safety net for MCP tool responses.
 //!
-//! Read-side group (`collection_list`, `find`, `count`, `index_list`,
+//! Read-side group (`collection_list`, `find`, `find_with_hint`, `count`, `aggregate`, `distinct`, `index_list`,
 //! `index_stats`, `explain`, `db_stats`) against a seeded temporary database, then
 //! the write/admin group (`insert_one`, `insert_many`, `update_one`,
 //! `update_many`, `delete_one`, `delete_many`, `collection_create`,
 //! `collection_drop`, `index_create` with every `type`, `index_drop`,
-//! `index_stats_refresh`) against a second one, in call order (each case sees the
+//! `index_stats_refresh`, `schema_get`, `schema_set`, `collection_rename`) against a second one, in call order (each case sees the
 //! previous cases' writes). Every call runs through the real `dispatch_tool`; the
 //! exact serialized JSON of each response (or the exact error) is
 //! compared with `tests/golden/response_wire.txt`. Any change in what the server
@@ -19,7 +19,7 @@
 //!   the `storage_wastage` file and live sizes (byte counts of the file on disk)
 //!   and `server.version` (the crate version, bumped on every
 //!   release)
-//! - the key order inside `find` documents (the engine stores document fields in
+//! - the key order inside `find` documents and `aggregate` results (the engine stores document fields in
 //!   hash-map order, different in every process): keys sorted, recursively
 //! - the order of `collection_list.collections` and `db_stats.collections` (the
 //!   server lists collections in hash-map order): sorted by name
@@ -190,7 +190,8 @@ fn sort_by_name(list: &mut Value) {
 fn normalize(tool: &str, args: &Value, out: &mut Value) {
     match tool {
         "collection_list" => sort_by_name(&mut out["collections"]),
-        "find" => sort_keys(&mut out["documents"]),
+        "find" | "find_with_hint" => sort_keys(&mut out["documents"]),
+        "aggregate" => sort_keys(&mut out["results"]),
         "index_list" | "index_stats" => {
             let index_type = args.get("type").and_then(Value::as_str);
             let list = match (tool, index_type) {
@@ -398,11 +399,51 @@ fn render() -> String {
         "include_total empty" => {"collection": "empty", "include_total": true},
         "missing collection" => {"collection": "nope"},
     );
+    golden!(out, adapter, "find_with_hint",
+        "index hint" => {"collection": "users", "query": {"age": {"$gte": 25}}, "hint": "users_age"},
+        "compound hint" => {"collection": "users", "query": {"city": "Győr"}, "hint": "users_city_age"},
+        "sort skip limit" => {"collection": "users", "query": {}, "hint": "users_age", "sort": {"age": -1}, "skip": 1, "limit": 2},
+        "projection" => {"collection": "users", "query": {"age": 30}, "hint": "users_age", "projection": {"name": 1, "_id": 0}},
+        "filter alias" => {"collection": "users", "filter": {"age": 25}, "hint": "users_age"},
+        "no match" => {"collection": "users", "query": {"age": {"$gt": 100}}, "hint": "users_age"},
+        "unknown index" => {"collection": "users", "query": {}, "hint": "users_nope"},
+        "empty collection" => {"collection": "empty", "query": {}, "hint": "empty_id"},
+        "missing collection" => {"collection": "nope", "query": {}, "hint": "users_age"},
+        "missing hint param" => {"collection": "users", "query": {}},
+    );
     golden!(out, adapter, "count",
         "all" => {"collection": "users"},
         "filtered" => {"collection": "users", "query": {"city": "Győr"}},
         "empty collection" => {"collection": "empty"},
         "missing collection" => {"collection": "nope"},
+    );
+    golden!(out, adapter, "aggregate",
+        "match project sort" => {"collection": "users", "pipeline": [
+            {"$match": {"city": "Győr"}}, {"$project": {"name": 1, "_id": 0}}, {"$sort": {"name": 1}}]},
+        "group count sorted" => {"collection": "users", "pipeline": [
+            {"$group": {"_id": "$city", "n": {"$sum": 1}}}, {"$sort": {"_id": 1}}]},
+        "sort limit" => {"collection": "users", "pipeline": [
+            {"$sort": {"age": -1}}, {"$limit": 2}, {"$project": {"name": 1}}]},
+        "empty pipeline" => {"collection": "users", "pipeline": []},
+        "empty collection" => {"collection": "empty", "pipeline": [{"$match": {}}]},
+        "unknown stage" => {"collection": "users", "pipeline": [{"$foo": {}}]},
+        "pipeline not an array" => {"collection": "users", "pipeline": {"$match": {}}},
+        "missing collection" => {"collection": "nope", "pipeline": []},
+    );
+    golden!(out, adapter, "distinct",
+        "indexed field" => {"collection": "users", "field": "city"},
+        "array elements" => {"collection": "users", "field": "tags"},
+        "nested field" => {"collection": "users", "field": "address.zip"},
+        "mixed numbers" => {"collection": "users", "field": "age"},
+        "null and missing" => {"collection": "users", "field": "nick"},
+        "filtered" => {"collection": "users", "field": "name", "query": {"city": "Győr"}},
+        "filter alias" => {"collection": "users", "field": "name", "filter": {"age": 25}},
+        "limit" => {"collection": "users", "field": "name", "limit": 2},
+        "limit zero" => {"collection": "users", "field": "name", "limit": 0},
+        "unknown field" => {"collection": "users", "field": "nope"},
+        "empty collection" => {"collection": "empty", "field": "x"},
+        "missing collection" => {"collection": "nope", "field": "x"},
+        "missing field param" => {"collection": "users"},
     );
     golden!(out, adapter, "index_list",
         "all types" => {"collection": "users"},
@@ -643,6 +684,48 @@ fn render_write_group(out: &mut String) {
         "type ignored" => {"collection": "w", "type": "vector"},
         "collection without documents" => {"collection": "c2_missing"},
         "missing collection param" => {},
+    );
+    case!("schema_get",
+        "no schema" => {"collection": "w"},
+        "unknown collection" => {"collection": "c2_missing"},
+        "missing collection param" => {},
+    );
+    case!("schema_set",
+        "nested schema" => {"collection": "w", "schema": {"type": "object", "properties": {"name": {"type": "string"}, "address": {"type": "object", "properties": {"city": {"type": "string"}}}}}},
+    );
+    case!("schema_get",
+        "nested schema" => {"collection": "w"},
+    );
+    case!("schema_set",
+        "remove" => {"collection": "w", "schema": null},
+    );
+    case!("schema_get",
+        "after remove" => {"collection": "w"},
+    );
+    case!("schema_set",
+        "set again" => {"collection": "w", "schema": {"type": "object"}},
+        "omitted schema removes" => {"collection": "w"},
+    );
+    case!("schema_get",
+        "after the omitted schema" => {"collection": "w"},
+    );
+    case!("schema_set",
+        "unknown collection creates it" => {"collection": "c2_missing", "schema": {"type": "object"}},
+        "not an object" => {"collection": "w", "schema": "x"},
+        "unknown type" => {"collection": "w", "schema": {"type": "nope"}},
+        "missing collection param" => {"schema": null},
+    );
+    case!("schema_get",
+        "after the failed sets" => {"collection": "w"},
+        "collection created by schema_set" => {"collection": "c2_missing"},
+    );
+    case!("collection_rename",
+        "renamed" => {"old_collection": "w", "new_collection": "w_renamed"},
+        "back" => {"old_collection": "w_renamed", "new_collection": "w"},
+        "missing source" => {"old_collection": "nope", "new_collection": "nope2"},
+        "target exists" => {"old_collection": "w", "new_collection": "u"},
+        "empty new name" => {"old_collection": "w", "new_collection": ""},
+        "missing new name" => {"old_collection": "w"},
     );
     out.push_str(&out_local);
     render_auto_embed_group(out);

@@ -1,5 +1,8 @@
 # IronBase MCP Server Configuration (Windows Default)
 # Location: C:\ProgramData\IronBase\config.toml
+#
+# Every available setting, with comments, is in config.example.toml next to the
+# executable (installed by the MSI).
 
 [server]
 host = "127.0.0.1"
@@ -12,9 +15,11 @@ max_body_size = "1GB"
 # Default location: C:\ProgramData\IronBase\data.mlite
 path = "C:/ProgramData/IronBase/data.mlite"
 
-# Authentication disabled by default for local use
-# Enable in production with API keys
-require_auth = false
+[security]
+# API key authentication disabled by default for local use.
+# For production: set to true and create keys with the `admin_apikey_create` tool.
+require_api_key = false
 
 [logging]
-level = "info"
+# ironbase-core log level: error, warn, info, debug, trace. Default: warn.
+# core_level = "warn"

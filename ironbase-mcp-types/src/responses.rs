@@ -65,6 +65,24 @@ pub struct FindResponse {
     pub total: Option<usize>,
 }
 
+/// `aggregate` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AggregateResponse {
+    /// The pipeline's output documents
+    pub results: Vec<Value>,
+    /// Number of output documents (`results.len()`)
+    pub count: usize,
+}
+
+/// `distinct` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DistinctResponse {
+    /// The field's distinct values, at most `limit` of them
+    pub values: Vec<Value>,
+    /// Number of returned values (`values.len()`)
+    pub count: usize,
+}
+
 /// `count` response
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CountResponse {
@@ -477,6 +495,23 @@ pub struct CollectionCreateResponse {
     pub collection: String,
 }
 
+/// `schema_set` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SchemaSetResponse {
+    /// Always `true` (a failure, e.g. a schema that is not an object, is a
+    /// tool error)
+    pub success: bool,
+    /// `true`: a schema was set; `false`: the schema was removed
+    pub schema_set: bool,
+}
+
+/// `schema_get` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SchemaGetResponse {
+    /// The collection's JSON Schema; `null` when it has none
+    pub schema: Option<Value>,
+}
+
 /// `collection_drop` response
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CollectionDropResponse {
@@ -486,6 +521,19 @@ pub struct CollectionDropResponse {
     pub dropped: String,
     /// Whether the collection's ACL entry was deleted with it
     pub acl_deleted: bool,
+}
+
+/// `collection_rename` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CollectionRenameResponse {
+    /// Always `true` (a failure, e.g. an existing target, is a tool error)
+    pub success: bool,
+    pub old_collection: String,
+    pub new_collection: String,
+    /// ACL entries moved to the new name
+    pub acl_entries_migrated: u64,
+    /// RAG configurations moved to the new name
+    pub rag_config_migrated: u64,
 }
 
 // ============================================================================

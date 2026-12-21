@@ -136,7 +136,8 @@ pub trait Messages: Sync + sealed::Sealed {
     fn no_collections(&self) -> &'static str;
     fn indexes_title(&self) -> &'static str;
     fn no_indexes(&self) -> &'static str;
-    fn documents_title(&self, page: usize, pages: usize, filtered: bool) -> String;
+    /// `pages` is `None` while the count is not known
+    fn documents_title(&self, page: usize, pages: Option<usize>, filtered: bool) -> String;
     fn no_documents(&self) -> &'static str;
     fn select_collection(&self) -> &'static str;
     /// The detail pane title; `matches` is (current, total) while searching
@@ -177,6 +178,8 @@ pub trait Messages: Sync + sealed::Sealed {
     // Collections and documents
     fn collection_exists(&self) -> &'static str;
     fn collection_created(&self, name: &str) -> String;
+    fn collection_renamed(&self, from: &str, to: &str) -> String;
+    fn name_unchanged(&self) -> &'static str;
     fn collection_dropped(&self, name: &str) -> String;
     fn document_deleted(&self) -> &'static str;
     fn document_not_found(&self) -> &'static str;
@@ -229,6 +232,7 @@ pub trait Messages: Sync + sealed::Sealed {
     fn key_cancel(&self) -> &'static str;
     fn key_close(&self) -> &'static str;
     fn key_create(&self) -> &'static str;
+    fn key_rename(&self) -> &'static str;
     fn key_search(&self) -> &'static str;
     fn key_search_or_jump(&self) -> &'static str;
     fn key_format(&self) -> &'static str;
@@ -249,6 +253,16 @@ pub trait Messages: Sync + sealed::Sealed {
     fn error_scroll_hint(&self, current: usize, total: usize) -> String;
     fn esc_to_close(&self) -> &'static str;
     fn new_collection_title(&self) -> &'static str;
+    fn rename_collection_title(&self, name: &str) -> String;
+    fn distinct_title(&self, collection: &str) -> String;
+    fn distinct_filter(&self, filter: &str) -> String;
+    fn distinct_no_filter(&self) -> &'static str;
+    fn distinct_hint(&self) -> &'static str;
+    fn schema_title(&self, collection: &str) -> String;
+    fn schema_hint(&self) -> &'static str;
+    fn schema_conflict(&self) -> &'static str;
+    fn schema_saved(&self, collection: &str) -> String;
+    fn schema_removed(&self, collection: &str) -> String;
     fn collection_name_hint(&self) -> &'static str;
     fn edit_document_title(&self) -> &'static str;
     fn new_document_title(&self) -> &'static str;
@@ -304,6 +318,16 @@ pub trait Messages: Sync + sealed::Sealed {
     fn confirm_clear_cache_title(&self) -> &'static str;
     fn confirm_clear_cache(&self) -> &'static str;
     fn clear_button(&self) -> &'static str;
+    fn confirm_switch_database_title(&self) -> &'static str;
+    fn confirm_switch_database(&self, path: &str, host: &str) -> String;
+    fn switch_button(&self) -> &'static str;
+    fn connect_title(&self) -> &'static str;
+    fn key_connect(&self) -> &'static str;
+    fn label_insecure(&self) -> &'static str;
+    fn connect_hint(&self) -> &'static str;
+    fn connected_to(&self, host: &str) -> String;
+    fn url_required(&self) -> &'static str;
+    fn stdio_needs_db_path(&self) -> &'static str;
     fn confirm_cancel_job_title(&self) -> &'static str;
     fn confirm_cancel_job(&self, job_id: &str) -> String;
     fn cancel_job_button(&self) -> &'static str;
@@ -333,6 +357,12 @@ pub trait Messages: Sync + sealed::Sealed {
     fn press_ctrl_s_to_search(&self) -> &'static str;
     fn add_filters(&self) -> &'static str;
     fn query_title(&self) -> &'static str;
+    fn aggregate_title(&self) -> &'static str;
+    fn pipeline_must_be_array(&self) -> &'static str;
+    fn label_projection(&self) -> &'static str;
+    fn label_hint(&self) -> &'static str;
+    fn option_must_be_object(&self, label: &str) -> String;
+    fn key_options(&self) -> &'static str;
     fn key_run(&self) -> &'static str;
     fn key_plan(&self) -> &'static str;
     fn key_templates(&self) -> &'static str;
@@ -653,7 +683,7 @@ pub trait Messages: Sync + sealed::Sealed {
     fn acl_not_found(&self) -> &'static str;
     fn acl_saved(&self, collection: &str, rules: usize) -> String;
     fn key_copied(&self) -> &'static str;
-    fn api_key_created(&self, name: &str, saved_to: Option<&str>) -> String;
+    fn api_key_created(&self, name: &str) -> String;
     fn api_key_revoked(&self, name: &str) -> String;
     fn api_key_deleted(&self, name: &str) -> String;
     fn key_not_found(&self) -> &'static str;
@@ -772,6 +802,7 @@ pub enum Op {
     ReloadList,
     Connect,
     CheckUpdate,
+    Rename,
 }
 
 #[cfg(test)]
@@ -799,8 +830,8 @@ mod tests {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
         assert_ne!(hu.no_collections(), en.no_collections());
         assert_ne!(
-            hu.documents_title(1, 2, true),
-            en.documents_title(1, 2, true)
+            hu.documents_title(1, Some(2), true),
+            en.documents_title(1, Some(2), true)
         );
         assert_eq!(en.detail_title(Some((2, 5))), " Details [2/5] ");
         assert_eq!(hu.detail_title(None), " Részletek ");
@@ -810,7 +841,8 @@ mod tests {
     #[test]
     fn test_status_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 25] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 26] = [
+            |m| m.name_unchanged(),
             |m| m.unexpected_search_response(),
             |m| m.no_database(),
             |m| m.no_collection_selected(),
@@ -876,6 +908,7 @@ mod tests {
             Op::ReloadList,
             Op::Connect,
             Op::CheckUpdate,
+            Op::Rename,
         ];
         let mut seen = std::collections::HashSet::new();
         for op in ops {
@@ -926,7 +959,12 @@ mod tests {
     #[test]
     fn test_modal_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 68] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 81] = [
+            |m| m.distinct_no_filter(),
+            |m| m.distinct_hint(),
+            |m| m.schema_hint(),
+            |m| m.schema_conflict(),
+            |m| m.key_rename(),
             |m| m.key_save(),
             |m| m.key_cancel(),
             |m| m.key_close(),
@@ -993,8 +1031,16 @@ mod tests {
             |m| m.confirm_clear_cache_title(),
             |m| m.confirm_clear_cache(),
             |m| m.clear_button(),
+            |m| m.confirm_switch_database_title(),
+            |m| m.switch_button(),
             |m| m.confirm_cancel_job_title(),
             |m| m.cancel_job_button(),
+            |m| m.connect_title(),
+            |m| m.key_connect(),
+            |m| m.label_insecure(),
+            |m| m.connect_hint(),
+            |m| m.url_required(),
+            |m| m.stdio_needs_db_path(),
         ];
         for text in fixed {
             assert_ne!(text(hu), text(en));
@@ -1024,7 +1070,12 @@ mod tests {
         use crate::state::filter::{FilterOperator, SortDirection, ValueType};
         use crate::state::query::QueryTemplate;
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 50] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 55] = [
+            |m| m.aggregate_title(),
+            |m| m.pipeline_must_be_array(),
+            |m| m.label_projection(),
+            |m| m.label_hint(),
+            |m| m.key_options(),
             |m| m.filter_title(),
             |m| m.key_choose_field(),
             |m| m.key_next(),
@@ -1079,6 +1130,7 @@ mod tests {
         for text in fixed {
             assert_ne!(text(hu), text(en));
         }
+        assert_ne!(hu.option_must_be_object("x"), en.option_must_be_object("x"));
         // Every word operator is translated (the symbols and `regex` read
         // the same)
         for &operator in FilterOperator::all() {
@@ -1428,10 +1480,7 @@ mod tests {
             assert_ne!(text(hu), text(en));
         }
         assert_eq!(en.acl_saved("users", 1), "ACL for \"users\" saved (1 rule)");
-        assert_eq!(
-            hu.api_key_created("ci", Some("/k.txt")),
-            "A(z) „ci” API-kulcs létrehozva, mentve ide: /k.txt"
-        );
+        assert_eq!(hu.api_key_created("ci"), "A(z) „ci” API-kulcs létrehozva");
         assert_eq!(
             en.listener_created("web", true, "Restart."),
             "Listener \"web\" replaced. Restart."

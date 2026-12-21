@@ -70,8 +70,8 @@ tools! {
     DeleteOne => "delete_one", DeleteParams => DeleteResponse;
     DeleteMany => "delete_many", DeleteParams => DeleteResponse;
     Count => "count", CountParams => CountResponse;
-    Distinct => "distinct", DistinctParams;
-    Aggregate => "aggregate", AggregateParams;
+    Distinct => "distinct", DistinctParams => DistinctResponse;
+    Aggregate => "aggregate", AggregateParams => AggregateResponse;
 
     // Index management & search
     IndexCreate => "index_create", IndexCreateArgs => IndexCreateResponse;
@@ -83,15 +83,15 @@ tools! {
     FulltextSearch => "fulltext_search", FulltextSearchParams => FulltextSearchResponse;
     FulltextAnalyze => "fulltext_analyze", FulltextAnalyzeParams => FulltextAnalyzeResponse;
     Explain => "explain", ExplainParams => ExplainResponse;
-    FindWithHint => "find_with_hint", FindWithHintParams;
+    FindWithHint => "find_with_hint", FindWithHintParams => FindResponse;
 
     // Collection & schema
     CollectionList => "collection_list", NoParams => CollectionListResponse;
     CollectionCreate => "collection_create", CollectionCreateParams => CollectionCreateResponse;
     CollectionDrop => "collection_drop", CollectionDropParams => CollectionDropResponse;
-    CollectionRename => "collection_rename", CollectionRenameParams;
-    SchemaSet => "schema_set", SchemaSetParams;
-    SchemaGet => "schema_get", SchemaGetParams;
+    CollectionRename => "collection_rename", CollectionRenameParams => CollectionRenameResponse;
+    SchemaSet => "schema_set", SchemaSetParams => SchemaSetResponse;
+    SchemaGet => "schema_get", SchemaGetParams => SchemaGetResponse;
 
     // Transactions
     TransactionCommit => "transaction_commit", TransactionIdParams;

@@ -1,6 +1,6 @@
 [package]
 name = "mcp-ironbase-server"
-version = "1.0.703"
+version = "1.0.714"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -92,6 +92,8 @@ tikv-jemalloc-ctl = { version = "0.6", features = ["stats"] }
 
 [dev-dependencies]
 tempfile = "3.8"
+# Reports keys a TOML deserialization ignores (config.example.toml drift test)
+serde_ignored = "0.1"
 
 [[bin]]
 name = "mcp-ironbase-server"

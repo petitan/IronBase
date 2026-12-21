@@ -1,8 +1,9 @@
 //! Query builder modal - build and execute queries
 
 use super::render_modal_frame;
-use crate::app::{QueryState, QUERY_TEMPLATES};
+use crate::app::QueryState;
 use crate::i18n::t;
+use crate::state::{QueryField, QueryMode};
 use crate::theme::Theme;
 use crate::widgets::text_area::plain;
 use ratatui::prelude::*;
@@ -10,45 +11,65 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph};
 
 /// Render the query builder modal
 pub fn render(frame: &mut Frame, area: Rect, state: &QueryState, theme: &Theme) {
-    let inner = render_modal_frame(frame, area, t().query_title(), theme, 75, 70);
+    let title = match state.mode {
+        QueryMode::Find => t().query_title(),
+        QueryMode::Aggregate => t().aggregate_title(),
+    };
+    let inner = render_modal_frame(frame, area, title, theme, 75, 70);
+
+    // The find options: projection, sort, hint
+    let options_height = if state.mode == QueryMode::Find { 3 } else { 0 };
 
     // Split into sections
     let chunks = Layout::vertical([
-        Constraint::Length(2), // Help text
-        Constraint::Length(8), // Query editor (fixed)
-        Constraint::Min(10),   // Results list (grows)
-        Constraint::Length(1), // Status/error
+        Constraint::Length(2),              // Help text
+        Constraint::Length(8),              // Query editor (fixed)
+        Constraint::Length(options_height), // Find options
+        Constraint::Min(10),                // Results list (grows)
+        Constraint::Length(1),              // Status/error
     ])
     .split(inner);
 
     // Help text - include Explain button
-    let help = Paragraph::new(Line::from(vec![
+    let mut help_spans = vec![
         Span::styled("^S", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_run())),
-        Span::styled("^E", Style::default().fg(theme.accent)),
-        Span::raw(format!(" {}  ", t().key_plan())),
+    ];
+    if state.mode == QueryMode::Find {
+        help_spans.push(Span::styled("^E", Style::default().fg(theme.accent)));
+        help_spans.push(Span::raw(format!(" {}  ", t().key_plan())));
+        help_spans.push(Span::styled("^O", Style::default().fg(theme.accent)));
+        help_spans.push(Span::raw(format!(" {}  ", t().key_options())));
+    }
+    help_spans.extend([
+        Span::styled("^G", Style::default().fg(theme.accent)),
+        Span::raw(format!(" {}  ", t().key_switch_mode())),
         Span::styled("^j/k", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_navigate())),
         Span::styled("^T", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_templates())),
         Span::styled("Esc", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}", t().key_close())),
-    ]))
-    .style(Style::default().fg(theme.muted));
+    ]);
+    let help = Paragraph::new(Line::from(help_spans)).style(Style::default().fg(theme.muted));
     frame.render_widget(help, chunks[0]);
 
     // Query editor area
     render_editor(frame, chunks[1], state, theme);
 
+    if state.mode == QueryMode::Find {
+        render_options(frame, chunks[2], state, theme);
+    }
+
     // Results or Explain panel
     if state.show_explain && state.explain_result.is_some() {
-        render_explain(frame, chunks[2], state, theme);
+        render_explain(frame, chunks[3], state, theme);
     } else {
-        render_results(frame, chunks[2], state, theme);
+        render_results(frame, chunks[3], state, theme);
     }
 
     // Status/error line
-    render_status(frame, chunks[3], state, theme);
+    render_status(frame, chunks[4], state, theme);
 
     // Template selector overlay
     if state.show_templates {
@@ -60,7 +81,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &QueryState, theme: &Theme) 
 fn render_templates(frame: &mut Frame, area: Rect, state: &QueryState, theme: &Theme) {
     // Calculate popup size
     let popup_width = 50u16;
-    let popup_height = (QUERY_TEMPLATES.len() + 2) as u16;
+    let popup_height = (state.templates().len() + 2) as u16;
 
     let popup_area = Rect {
         x: area.x + (area.width.saturating_sub(popup_width)) / 2,
@@ -73,7 +94,8 @@ fn render_templates(frame: &mut Frame, area: Rect, state: &QueryState, theme: &T
     frame.render_widget(Clear, popup_area);
 
     // Build list items
-    let items: Vec<ListItem> = QUERY_TEMPLATES
+    let items: Vec<ListItem> = state
+        .templates()
         .iter()
         .enumerate()
         .map(|(idx, (kind, template))| {
@@ -127,6 +149,40 @@ fn truncate(s: &str, max_len: usize) -> String {
     }
 }
 
+/// The projection, sort and hint fields, one per line, labels aligned
+fn render_options(frame: &mut Frame, area: Rect, state: &QueryState, theme: &Theme) {
+    let fields = [
+        (
+            t().label_projection(),
+            &state.projection,
+            QueryField::Projection,
+        ),
+        (t().label_sort(), &state.sort, QueryField::Sort),
+        (t().label_hint(), &state.hint, QueryField::Hint),
+    ];
+    let width = fields
+        .iter()
+        .map(|(label, _, _)| label.chars().count())
+        .max()
+        .unwrap_or(0);
+    let rows = Layout::vertical([Constraint::Length(1); 3]).split(area);
+    for ((label, input, field), row) in fields.into_iter().zip(rows.iter()) {
+        let focused = state.focus == field && !state.show_templates;
+        let label_style = if focused {
+            Style::default().fg(theme.accent).bold()
+        } else {
+            Style::default().fg(theme.muted)
+        };
+        input.render_labeled(
+            frame,
+            *row,
+            Span::styled(format!("{label:<width$}: "), label_style),
+            Style::default().fg(theme.fg),
+            focused,
+        );
+    }
+}
+
 fn render_editor(frame: &mut Frame, area: Rect, state: &QueryState, theme: &Theme) {
     state.editor.render(
         frame,
@@ -135,7 +191,7 @@ fn render_editor(frame: &mut Frame, area: Rect, state: &QueryState, theme: &Them
         Some(Style::default().fg(theme.muted)),
         &plain(Style::default().fg(theme.fg)),
         // The template list is drawn over the editor
-        !state.show_templates,
+        !state.show_templates && state.focus == QueryField::Editor,
     );
 }
 

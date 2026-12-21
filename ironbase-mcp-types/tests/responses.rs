@@ -251,6 +251,36 @@ fn document_writes() {
 }
 
 #[test]
+fn aggregate() {
+    let resp = same_bytes::<<tools::Aggregate as Tool>::Resp>(
+        r#"{"results":[{"_id":null,"n":1},{"_id":"Győr","n":2},{"_id":"Pécs","n":1}],"count":3}"#,
+    );
+    assert_eq!(resp.count, resp.results.len());
+    same_bytes::<AggregateResponse>(r#"{"results":[],"count":0}"#);
+    requires::<AggregateResponse>(r#"{"results":[],"count":0}"#, "results");
+}
+
+#[test]
+fn distinct() {
+    let resp = same_bytes::<<tools::Distinct as Tool>::Resp>(
+        r#"{"values":[["rust","db"],[],["go"]],"count":3}"#,
+    );
+    assert_eq!(resp.count, resp.values.len());
+    same_bytes::<DistinctResponse>(r#"{"values":[null,"B"],"count":2}"#);
+    requires::<DistinctResponse>(r#"{"values":[],"count":0}"#, "values");
+}
+
+#[test]
+fn find_with_hint() {
+    // The same shape as `find`, never with a `total`
+    let resp = same_bytes::<<tools::FindWithHint as Tool>::Resp>(
+        r#"{"documents":[{"name":"Álmos"}],"count":1}"#,
+    );
+    assert_eq!(resp.total, None);
+    same_bytes::<<tools::FindWithHint as Tool>::Resp>(r#"{"documents":[],"count":0}"#);
+}
+
+#[test]
 fn collection_management() {
     same_bytes::<<tools::CollectionCreate as Tool>::Resp>(r#"{"success":true,"collection":"c1"}"#);
     let drop = same_bytes::<<tools::CollectionDrop as Tool>::Resp>(
@@ -261,6 +291,29 @@ fn collection_management() {
         r#"{"success":true,"dropped":"drop_me","acl_deleted":false}"#,
         "acl_deleted",
     );
+
+    let rename = same_bytes::<<tools::CollectionRename as Tool>::Resp>(
+        r#"{"success":true,"old_collection":"w","new_collection":"w_renamed","acl_entries_migrated":0,"rag_config_migrated":0}"#,
+    );
+    assert_eq!(rename.new_collection, "w_renamed");
+    requires::<CollectionRenameResponse>(
+        r#"{"success":true,"old_collection":"w","new_collection":"w_renamed","acl_entries_migrated":1,"rag_config_migrated":0}"#,
+        "new_collection",
+    );
+
+    let set =
+        same_bytes::<<tools::SchemaSet as Tool>::Resp>(r#"{"success":true,"schema_set":true}"#);
+    assert!(set.schema_set);
+    let removed = same_bytes::<SchemaSetResponse>(r#"{"success":true,"schema_set":false}"#);
+    assert!(!removed.schema_set);
+    requires::<SchemaSetResponse>(r#"{"success":true,"schema_set":true}"#, "schema_set");
+
+    let none = same_bytes::<<tools::SchemaGet as Tool>::Resp>(r#"{"schema":null}"#);
+    assert_eq!(none.schema, None);
+    let nested = same_bytes::<SchemaGetResponse>(
+        r#"{"schema":{"type":"object","properties":{"name":{"type":"string"},"address":{"type":"object","properties":{"city":{"type":"string"}}}}}}"#,
+    );
+    assert!(nested.schema.is_some());
 }
 
 #[test]

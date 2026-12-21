@@ -83,12 +83,13 @@ impl Messages for Hu {
     fn no_indexes(&self) -> &'static str {
         "Nincs index"
     }
-    fn documents_title(&self, page: usize, pages: usize, filtered: bool) -> String {
+    fn documents_title(&self, page: usize, pages: Option<usize>, filtered: bool) -> String {
         let filter = if filtered {
             " [SZŰRT – Esc: szűrő törlése]"
         } else {
             ""
         };
+        let pages = pages.map_or("?".to_string(), |p| p.to_string());
         format!(" Dokumentumok (oldal: {page}/{pages}){filter} ")
     }
     fn no_documents(&self) -> &'static str {
@@ -162,6 +163,7 @@ impl Messages for Hu {
             Op::ReloadList => "A lista újratöltése",
             Op::Connect => "Csatlakozás",
             Op::CheckUpdate => "A frissítés ellenőrzése",
+            Op::Rename => "Átnevezés",
         };
         format!("{op} sikertelen: {error}")
     }
@@ -217,6 +219,12 @@ impl Messages for Hu {
     }
     fn collection_created(&self, name: &str) -> String {
         format!("Kollekció létrehozva: {name}")
+    }
+    fn collection_renamed(&self, from: &str, to: &str) -> String {
+        format!("Kollekció átnevezve: {from} → {to}")
+    }
+    fn name_unchanged(&self) -> &'static str {
+        "Az új név megegyezik a régivel"
     }
     fn collection_dropped(&self, name: &str) -> String {
         format!("Kollekció törölve: {name}")
@@ -351,6 +359,9 @@ impl Messages for Hu {
     fn key_create(&self) -> &'static str {
         "Létrehozás"
     }
+    fn key_rename(&self) -> &'static str {
+        "Átnevezés"
+    }
     fn key_search(&self) -> &'static str {
         "Keresés"
     }
@@ -410,6 +421,36 @@ impl Messages for Hu {
     }
     fn new_collection_title(&self) -> &'static str {
         "Új kollekció"
+    }
+    fn rename_collection_title(&self, name: &str) -> String {
+        format!("Kollekció átnevezése: {name}")
+    }
+    fn distinct_title(&self, collection: &str) -> String {
+        format!("Egyedi értékek: {collection}")
+    }
+    fn distinct_filter(&self, filter: &str) -> String {
+        format!("Szűrő: {filter}")
+    }
+    fn distinct_no_filter(&self) -> &'static str {
+        "Szűrő nélkül: minden dokumentum"
+    }
+    fn distinct_hint(&self) -> &'static str {
+        "Pontozott mezőnév is megadható (cím.város)"
+    }
+    fn schema_title(&self, collection: &str) -> String {
+        format!("Séma: {collection}")
+    }
+    fn schema_hint(&self) -> &'static str {
+        "Üres szöveg vagy null: a séma eltávolítása"
+    }
+    fn schema_conflict(&self) -> &'static str {
+        "A sémát közben más is módosította – Ctrl+S újra: felülírás"
+    }
+    fn schema_saved(&self, collection: &str) -> String {
+        format!("Séma mentve: {collection}")
+    }
+    fn schema_removed(&self, collection: &str) -> String {
+        format!("Séma eltávolítva: {collection}")
     }
     fn collection_name_hint(&self) -> &'static str {
         "Adj meg egy nevet (a-z, 0-9, _, -)"
@@ -582,6 +623,38 @@ impl Messages for Hu {
     fn clear_button(&self) -> &'static str {
         "Ürítés"
     }
+    fn confirm_switch_database_title(&self) -> &'static str {
+        "Adatbázisváltás a szerveren"
+    }
+    fn confirm_switch_database(&self, path: &str, host: &str) -> String {
+        format!(
+            "A(z) {host} szerver ezután a(z) „{path}” adatbázist szolgálja ki: a váltás minden csatlakozott kliensre hat, nem csak erre a TUI-ra."
+        )
+    }
+    fn switch_button(&self) -> &'static str {
+        "Váltás"
+    }
+    fn connect_title(&self) -> &'static str {
+        "Kapcsolat a szerverhez"
+    }
+    fn key_connect(&self) -> &'static str {
+        "Csatlakozás"
+    }
+    fn label_insecure(&self) -> &'static str {
+        "TLS-tanúsítvány ellenőrzése nélkül"
+    }
+    fn connect_hint(&self) -> &'static str {
+        "Csak erre a munkamenetre szól, a konfigurációs fájl nem változik. Sikertelen csatlakozásnál a régi kapcsolat marad."
+    }
+    fn connected_to(&self, host: &str) -> String {
+        format!("Csatlakozva: {host}")
+    }
+    fn url_required(&self) -> &'static str {
+        "Add meg a szerver URL-jét"
+    }
+    fn stdio_needs_db_path(&self) -> &'static str {
+        "Stdio módban adatbázis-útvonal szükséges (pl. ./data.mlite)"
+    }
     fn confirm_cancel_job_title(&self) -> &'static str {
         "Beágyazási job megszakítása"
     }
@@ -667,6 +740,24 @@ impl Messages for Hu {
     }
     fn query_title(&self) -> &'static str {
         "Lekérdezés-építő"
+    }
+    fn aggregate_title(&self) -> &'static str {
+        "Aggregáció (pipeline)"
+    }
+    fn pipeline_must_be_array(&self) -> &'static str {
+        "A pipeline JSON tömb legyen: [{\"$match\": ...}, ...]"
+    }
+    fn label_projection(&self) -> &'static str {
+        "Projekció"
+    }
+    fn label_hint(&self) -> &'static str {
+        "Index (hint)"
+    }
+    fn option_must_be_object(&self, label: &str) -> String {
+        format!("{label}: JSON objektum legyen, pl. {{\"mező\": 1}}")
+    }
+    fn key_options(&self) -> &'static str {
+        "Opciók"
     }
     fn key_run(&self) -> &'static str {
         "Futtatás"
@@ -844,6 +935,10 @@ impl Messages for Hu {
             QueryTemplate::Regex => "Regex",
             QueryTemplate::And => "ÉS",
             QueryTemplate::Or => "VAGY",
+            QueryTemplate::MatchGroup => "$match + $group",
+            QueryTemplate::GroupCount => "Csoportosítás és darabszám",
+            QueryTemplate::SortLimit => "Rendezés és korlát",
+            QueryTemplate::Project => "Mezők kiválasztása ($project)",
         }
     }
     fn tool_category(&self, category: ToolCategory) -> &'static str {
@@ -1580,11 +1675,8 @@ impl Messages for Hu {
     fn key_copied(&self) -> &'static str {
         "A kulcs a vágólapra került"
     }
-    fn api_key_created(&self, name: &str, saved_to: Option<&str>) -> String {
-        match saved_to {
-            Some(path) => format!("A(z) „{name}” API-kulcs létrehozva, mentve ide: {path}"),
-            None => format!("A(z) „{name}” API-kulcs létrehozva"),
-        }
+    fn api_key_created(&self, name: &str) -> String {
+        format!("A(z) „{name}” API-kulcs létrehozva")
     }
     fn api_key_revoked(&self, name: &str) -> String {
         format!("A(z) „{name}” kulcs visszavonva")
@@ -1747,11 +1839,15 @@ impl Messages for Hu {
             Action::DeleteCollection => "Kollekció törlése",
             Action::EditAcl => "A kollekció ACL-jének szerkesztése",
             Action::NewCollection => "Kollekció létrehozása",
+            Action::RenameCollection => "Kollekció átnevezése",
+            Action::Schema => "Séma (JSON Schema) szerkesztése",
+            Action::Distinct => "Egy mező egyedi értékei (distinct)",
             Action::Indexes => "Indexkezelés",
             Action::Query => "Lekérdezés (JSON)",
             Action::Export => "Kollekció exportálása",
             Action::Scripts => "IronRhai scriptek",
             Action::OpenDatabase => "Adatbázis megnyitása/létrehozása",
+            Action::Connect => "Kapcsolat: szerver URL, API-kulcs",
         }
     }
     fn section_title(&self, section: Section) -> &'static str {

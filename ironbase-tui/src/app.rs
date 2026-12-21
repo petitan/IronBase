@@ -3,7 +3,7 @@
 //! State types are defined in the `state` module and re-exported here for convenience.
 
 use crate::config::Config;
-use crate::db::{CollectionInfo, DbWrapper};
+use crate::db::{sort_with_id_tiebreak, CollectionInfo, DbWrapper};
 use crate::export::{export_temp_path, ExportJob, TempFile};
 use crate::i18n::{t, Op};
 use crate::modals::confirm::{ConfirmAction, ConfirmOption, ConfirmState};
@@ -15,18 +15,20 @@ use crate::state::insert::managed_fields;
 use crate::state::open_state;
 use crate::theme::{Theme, ThemeName};
 use ironbase_mcp_types::params::{
-    AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams,
-    CountParams, DeleteParams, ExplainParams, FindParams, IndexCreateArgs, IndexCreateParams,
+    AggregateParams, AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams,
+    CollectionDropParams, CollectionRenameParams, DbOpenParams, DeleteParams, DistinctParams,
+    ExplainParams, FindParams, FindWithHintParams, IndexCreateArgs, IndexCreateParams,
     IndexDropParams, IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams,
-    ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams,
-    ScriptVersionParams, UpdateOneParams,
+    SchemaGetParams, SchemaSetParams, ScriptExecParams, ScriptHistoryParams, ScriptListParams,
+    ScriptNameParams, ScriptSaveParams, ScriptVersionParams, UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
-    AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop, Count, DbStats, DeleteOne,
-    EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, IndexCreate, IndexDrop,
-    IndexStatsRefresh, InsertOne, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList,
-    ScriptRollback, ScriptSave, UpdateOne,
+    Aggregate, AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop,
+    CollectionRename, DbOpen, DbStats, DeleteOne, Distinct, EmbedCacheClear, EmbedJobCancel,
+    EmbedJobList, Explain, Find, FindWithHint, IndexCreate, IndexDrop, IndexStatsRefresh,
+    InsertOne, SchemaGet, SchemaSet, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory,
+    ScriptList, ScriptRollback, ScriptSave, UpdateOne,
 };
 use serde_json::Value;
 use std::cell::Cell;
@@ -139,6 +141,8 @@ pub struct App {
     pub doc_scroll_offset: usize,
     pub page_size: usize,
     pub total_docs: usize,
+    /// The collection and filter `total_docs` counts (`None`: nothing counted)
+    total_docs_of: Option<(String, Option<Value>)>,
     pub active_filter: Option<Value>, // Active filter query for pagination
     pub active_sort: Option<Value>,   // Active sort for pagination
 
@@ -203,6 +207,7 @@ impl App {
             doc_scroll_offset: 0,
             page_size: 20,
             total_docs: 0,
+            total_docs_of: None,
             active_filter: None,
             active_sort: None,
             detail_scroll: 0,
@@ -588,6 +593,24 @@ impl App {
     );
     modal_state!(acl_state, acl_state_mut, Acl, crate::modals::acl::AclState);
     modal_state!(
+        connect_state,
+        connect_state_mut,
+        Connect,
+        crate::state::ConnectState
+    );
+    modal_state!(
+        schema_state,
+        schema_state_mut,
+        Schema,
+        crate::state::SchemaState
+    );
+    modal_state!(
+        distinct_state,
+        distinct_state_mut,
+        Distinct,
+        crate::state::DistinctState
+    );
+    modal_state!(
         listener_state,
         listener_state_mut,
         Listener,
@@ -904,18 +927,28 @@ impl App {
         self.filter_state.reset_inputs();
         self.set_modal(Modal::Filter);
 
-        // Load schema for field suggestions
+        // Field suggestions: the fields of a sample of documents and the ones
+        // the collection's schema declares (a declared field may be in no
+        // document yet). A failed source is shown; the other still suggests.
         if let Some(db) = &self.db {
-            match db.infer_schema(&coll_name, 100).await {
-                Ok(fields) => {
-                    let field_names: Vec<String> = fields.into_iter().map(|f| f.name).collect();
-                    self.filter_state.set_fields(field_names);
-                }
-                Err(e) => {
-                    // Non-fatal - just no suggestions
-                    self.filter_state.error = Some(t().failed(Op::LoadSchema, &e));
-                }
+            let (sampled, declared) = tokio::join!(
+                db.infer_schema(&coll_name, 100),
+                db.schema_fields(&coll_name)
+            );
+            let mut fields = std::collections::BTreeSet::new();
+            let mut failure = None;
+            match sampled {
+                Ok(found) => fields.extend(found.into_iter().map(|f| f.name)),
+                Err(e) => failure = Some(e),
             }
+            match declared {
+                Ok(found) => fields.extend(found),
+                Err(e) => failure = failure.or(Some(e)),
+            }
+            if let Some(e) = failure {
+                self.filter_state.error = Some(t().failed(Op::LoadSchema, &e));
+            }
+            self.filter_state.set_fields(fields.into_iter().collect());
         }
     }
 
@@ -945,6 +978,15 @@ impl App {
     /// Open new collection modal
     pub fn open_new_collection(&mut self) {
         self.open_modal = Some(OpenModal::NewCollection(NewCollectionState::new()));
+    }
+
+    /// Open the rename dialog for the selected collection
+    pub fn open_rename_collection(&mut self) {
+        let Some(name) = self.current_collection_name() else {
+            self.set_error(t().no_collection_selected());
+            return;
+        };
+        self.open_modal = Some(OpenModal::NewCollection(NewCollectionState::rename(name)));
     }
 
     // === IronRhai Scripts ===
@@ -1237,6 +1279,196 @@ impl App {
         }
     }
 
+    /// Rename the collection of the rename dialog (async). On success the
+    /// renamed entry keeps its place, so the selection, filter and sort of
+    /// the list stay
+    pub async fn rename_collection_async(&mut self) {
+        let Some(OpenModal::NewCollection(state)) = &self.open_modal else {
+            return;
+        };
+        let Some(from) = state.rename_from.clone() else {
+            return;
+        };
+        let to = state.name.value().trim().to_string();
+        if to.is_empty() {
+            self.set_new_collection_error(t().name_required().to_string());
+            return;
+        }
+        if to == from {
+            self.set_new_collection_error(t().name_unchanged().to_string());
+            return;
+        }
+        if self.collections.iter().any(|c| c.name == to) {
+            self.set_new_collection_error(t().collection_exists().to_string());
+            return;
+        }
+
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+
+        let args = CollectionRenameParams {
+            old_collection: from.clone(),
+            new_collection: to.clone(),
+        };
+        let error = match db.call::<CollectionRename>(&args).await {
+            Ok(_) => None,
+            Err(e) => {
+                // An error does not prove the rename did not happen (a lost
+                // answer, or a failed ACL/RAG move after it): ask the server
+                let names = db.list_collections().await.unwrap_or_default();
+                let renamed =
+                    names.iter().any(|c| c.name == to) && !names.iter().any(|c| c.name == from);
+                if !renamed {
+                    self.set_new_collection_error(t().failed(Op::Rename, &e));
+                    return;
+                }
+                Some(e)
+            }
+        };
+        self.close_modal();
+        if let Some(entry) = self.collections.iter_mut().find(|c| c.name == from) {
+            entry.name = to.clone();
+        }
+        self.set_status(t().collection_renamed(&from, &to));
+        self.reload_collections_async().await;
+        if let Some(e) = error {
+            self.set_error(t().failed(Op::Rename, &e));
+        }
+    }
+
+    /// Open the distinct values of the selected collection, under the
+    /// browser's active filter
+    pub fn open_distinct(&mut self) {
+        let Some(collection) = self.current_collection_name().map(String::from) else {
+            self.set_error(t().no_collection_selected());
+            return;
+        };
+        self.open_modal = Some(OpenModal::Distinct(crate::state::DistinctState::new(
+            collection,
+            self.active_filter.clone(),
+        )));
+    }
+
+    /// The distinct values of the modal's field (`distinct`), one more than
+    /// shown asked for to tell whether there are more
+    pub async fn run_distinct_async(&mut self) {
+        let state = open_state!(self, Distinct);
+        // A field name may start or end with a space: only an all-space
+        // name is refused, the rest is sent as typed
+        let field = state.field.value().to_string();
+        if field.trim().is_empty() {
+            state.error = Some(t().field_name_required().to_string());
+            return;
+        }
+        let args = DistinctParams {
+            collection: state.collection.clone(),
+            field,
+            query: state
+                .filter
+                .clone()
+                .unwrap_or_else(|| serde_json::json!({})),
+            limit: Some(crate::state::DISTINCT_LIMIT + 1),
+        };
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+        let result = db.call::<Distinct>(&args).await;
+        let state = open_state!(self, Distinct);
+        match result {
+            Ok(response) => state.set_values(response.values),
+            Err(e) => {
+                state.clear_values();
+                state.error = Some(t().failed(Op::Query, &e));
+            }
+        }
+    }
+
+    /// Open the schema editor for the selected collection, with its current
+    /// JSON Schema (`schema_get`)
+    pub async fn open_schema_async(&mut self) {
+        let Some(collection) = self.current_collection_name().map(String::from) else {
+            self.set_error(t().no_collection_selected());
+            return;
+        };
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+        let args = SchemaGetParams {
+            collection: collection.clone(),
+        };
+        match db.call::<SchemaGet>(&args).await {
+            Ok(resp) => {
+                self.open_modal = Some(OpenModal::Schema(crate::state::SchemaState::new(
+                    collection,
+                    resp.schema.as_ref(),
+                )));
+            }
+            Err(e) => self.set_error(t().failed(Op::LoadSchema, &e)),
+        }
+    }
+
+    /// Save the schema editor's text with `schema_set`: an empty text (or
+    /// `null`) removes the schema. An error stays in the editor.
+    pub async fn save_schema_async(&mut self) {
+        let schema = match open_state!(self, Schema).schema_to_save() {
+            Ok(schema) => schema,
+            Err(e) => {
+                open_state!(self, Schema).error = Some(t().invalid_json(&e));
+                return;
+            }
+        };
+        let collection = open_state!(self, Schema).collection.clone();
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+        // The schema now: changed by another client since it was loaded?
+        // (A collection dropped meanwhile fails here, instead of `schema_set`
+        // creating it again.)
+        let current = match db
+            .call::<SchemaGet>(&SchemaGetParams {
+                collection: collection.clone(),
+            })
+            .await
+        {
+            Ok(resp) => resp.schema,
+            Err(e) => {
+                open_state!(self, Schema).error = Some(t().failed(Op::Save, &e));
+                return;
+            }
+        };
+        let state = open_state!(self, Schema);
+        if current != state.original && !state.overwrite_armed {
+            state.overwrite_armed = true;
+            state.notice = Some(t().schema_conflict().to_string());
+            // The warning on screen is the conflict: an Esc now warns again
+            // about the unsaved edit before discarding it
+            state.discard_armed = false;
+            return;
+        }
+        let args = SchemaSetParams {
+            collection: collection.clone(),
+            schema,
+        };
+        match db.call::<SchemaSet>(&args).await {
+            Ok(resp) => {
+                self.close_modal();
+                self.set_status(if resp.schema_set {
+                    t().schema_saved(&collection)
+                } else {
+                    t().schema_removed(&collection)
+                });
+            }
+            Err(e) => {
+                open_state!(self, Schema).error = Some(t().failed(Op::Save, &e));
+            }
+        }
+    }
+
     // === Theme ===
 
     /// Cycle to next theme
@@ -1281,6 +1513,10 @@ impl App {
     /// Reset UI state for database switch (clear documents, filters, selections)
     pub fn reset_for_new_database(&mut self) {
         self.tasks.cancel(Slot::Documents);
+        // The old database's lists go too: a failed refresh must not leave
+        // them on screen as the new database's
+        self.collections.clear();
+        self.collection_indexes.clear();
         self.documents.clear();
         self.selected_collection = 0;
         self.selected_document = 0;
@@ -1288,6 +1524,7 @@ impl App {
         self.detail_scroll = 0;
         self.detail_doc = None;
         self.total_docs = 0;
+        self.total_docs_of = None;
         self.active_filter = None;
         self.active_sort = None;
     }
@@ -1407,6 +1644,7 @@ impl App {
         self.selected_document = 0;
         self.doc_scroll_offset = 0;
         self.total_docs = 0;
+        self.total_docs_of = None;
     }
 
     /// Reload the document list in the background: the screen keeps
@@ -1446,6 +1684,19 @@ impl App {
     /// Whether the document list is being reloaded (its rows are the old page)
     pub fn documents_loading(&self) -> bool {
         self.tasks.is_running(Slot::Documents)
+    }
+
+    /// Whether `total_docs` counts what the list shows now: only when it was
+    /// read for the current collection and filter. Not while a reload for
+    /// another one runs (the old count stays until the new page arrives),
+    /// nor after a load that failed.
+    pub fn total_docs_known(&self) -> bool {
+        self.total_docs_of
+            .as_ref()
+            .is_some_and(|(collection, filter)| {
+                self.current_collection_name() == Some(collection.as_str())
+                    && *filter == self.active_filter
+            })
     }
 
     /// Refresh collections + documents and surface a failure
@@ -1507,6 +1758,7 @@ impl App {
         };
         self.documents = page.documents;
         self.total_docs = page.total;
+        self.total_docs_of = Some(page.counted);
         if let Some((doc_count, index_names)) = page.details {
             // Update cached collection info
             if let Some(coll) = self.collections.get_mut(self.selected_collection) {
@@ -1874,6 +2126,126 @@ impl App {
             }
             ConfirmAction::CancelEmbedJob { job_id } => {
                 self.do_cancel_embed_job_async(&job_id).await;
+            }
+            ConfirmAction::SwitchDatabase { path, create } => {
+                self.switch_http_database_async(&path, create).await;
+            }
+        }
+    }
+
+    /// Open the connection modal with the current connection's settings;
+    /// `error` says why it opened (a failed connection at startup)
+    pub fn open_connect(&mut self, error: Option<String>) {
+        // The session's key as it is (the CLI already read IRONBASE_API_KEY
+        // into it): no environment fallback, which would bring back a key
+        // the user cleared here
+        let api_key = self.config.mcp_api_key.clone();
+        self.open_modal = Some(OpenModal::Connect(crate::state::ConnectState::new(
+            &self.config.mcp_url,
+            api_key.as_deref(),
+            self.config.mcp_insecure,
+            error,
+        )));
+    }
+
+    /// The startup connection over HTTP, to the configured server: on
+    /// failure the connection modal opens with the error, prefilled, so the
+    /// URL or the key can be corrected without a restart
+    pub async fn open_http_connection_async(&mut self) {
+        let url = self.config.mcp_url.clone();
+        let api_key = self.config.mcp_api_key.clone();
+        let insecure = self.config.mcp_insecure;
+        if let Err(e) = self.connect_http_async(&url, api_key, insecure).await {
+            let message = t().failed(Op::Connect, &e);
+            // Also in the status bar: after Esc it says there is no connection
+            self.set_error(message.clone());
+            self.open_connect(Some(message));
+        }
+    }
+
+    /// Connect to the HTTP server at `url` and make it this session's
+    /// connection: the startup connection and the connection modal's.
+    ///
+    /// On failure nothing changes (the old connection, if any, stays) and the
+    /// error is returned. On success the old connection is dropped, the
+    /// settings go to the session's config (not to the file: it is saved
+    /// without them), and the collections load; a failed load is reported in
+    /// the status bar, the connection stays.
+    pub async fn connect_http_async(
+        &mut self,
+        url: &str,
+        api_key: Option<String>,
+        insecure: bool,
+    ) -> anyhow::Result<()> {
+        if let Some(key) = &api_key {
+            // Masked in the log before the first request carries it
+            crate::logging::register_secret(key);
+        }
+        let db = DbWrapper::connect_http_with_options(url, api_key.clone(), insecure).await?;
+        // `initialize` needs no key: the server checks it per tool call, so
+        // the new server is accepted only once a tool call works (a wrong
+        // key fails here, the old connection stays)
+        db.list_collections().await?;
+        // The old connection ends cleanly (a stdio server is stopped, not
+        // killed; one that does not exit in time is killed) in the
+        // background: its shutdown does not hold up the screen
+        if let Some(old) = self.db.take() {
+            tokio::spawn(async move {
+                let _ = old.close().await;
+            });
+        }
+        self.reset_for_new_database();
+        self.db = Some(db);
+        self.db_path = None;
+        self.config.transport = crate::config::TransportMode::Http;
+        self.config.mcp_url = url.to_string();
+        self.config.mcp_api_key = api_key;
+        self.config.mcp_insecure = insecure;
+        self.connection_type = ConnectionType::from_url(url);
+        // The database path is shown in the header; without it the
+        // header says so, the connection works
+        let _ = self.fetch_db_path_async().await;
+        match self.refresh_collections_async().await {
+            Ok(()) => self.set_status(t().connected_to(&crate::logging::url_host(url))),
+            Err(e) => self.set_error(t().failed(Op::LoadCollections, &e)),
+        }
+        Ok(())
+    }
+
+    /// Open (or create) `path` as the server's database (`db_open`, HTTP),
+    /// from the database modal (open again after the confirm closed): the
+    /// outcome goes to the modal on failure, to the status line on success
+    async fn switch_http_database_async(&mut self, path: &str, create: bool) {
+        let Some(ref db) = self.db else {
+            if let Some(OpenModal::Database(state)) = self.open_modal.as_mut() {
+                state.error = Some(t().no_connection().to_string());
+            }
+            return;
+        };
+        let args = DbOpenParams {
+            path: path.to_string(),
+            create,
+        };
+        match db.call::<DbOpen>(&args).await {
+            Ok(_) => {
+                // Reset UI state and refresh collections
+                self.reset_for_new_database();
+                let refreshed = self.refresh_collections_async().await;
+                if matches!(self.open_modal, Some(OpenModal::Database(_))) {
+                    self.close_modal();
+                }
+                // set_status clears a stale error, so the load error must win
+                match refreshed {
+                    Ok(()) if create => self.set_status(t().database_created(path)),
+                    Ok(()) => self.set_status(t().database_opened(path)),
+                    Err(e) => self.set_error(t().failed(Op::LoadCollections, &e)),
+                }
+            }
+            Err(e) => {
+                if let Some(OpenModal::Database(state)) = self.open_modal.as_mut() {
+                    state.loading = false;
+                    state.error = Some(format!("{}", e));
+                }
             }
         }
     }
@@ -2361,6 +2733,14 @@ impl App {
             }
         };
 
+        let options = match open_state!(self, Query).parse_options() {
+            Ok(options) => options,
+            Err(message) => {
+                open_state!(self, Query).error = Some(message);
+                return;
+            }
+        };
+
         let collection = open_state!(self, Query).collection.clone();
 
         let Some(db) = &self.db else {
@@ -2368,22 +2748,96 @@ impl App {
             return;
         };
 
-        match find_page(db, &collection, &query, 0, QUERY_LIMIT, None).await {
-            Ok(docs) => {
-                let count = docs.len();
-                // Store total_count (may be more than returned if limit hit)
-                open_state!(self, Query).total_count = count;
-                open_state!(self, Query).result_index = 0;
-                open_state!(self, Query).results = Some(docs);
-                open_state!(self, Query).error = None;
-                if count >= QUERY_LIMIT {
-                    self.set_status(t().query_found(count, Some(QUERY_LIMIT)));
-                } else {
-                    self.set_status(t().query_found(count, None));
+        // A hinted query runs with `find_with_hint`, which has no total; the
+        // planner's own runs with `find`, which counts every match
+        let found = match options.hint {
+            Some(hint) => {
+                let args = FindWithHintParams {
+                    collection,
+                    query,
+                    hint,
+                    projection: options.projection,
+                    sort: options.sort,
+                    limit: Some(QUERY_LIMIT),
+                    skip: None,
+                };
+                db.call::<FindWithHint>(&args).await
+            }
+            None => {
+                let args = FindParams {
+                    collection,
+                    query,
+                    projection: options.projection,
+                    sort: options.sort,
+                    limit: Some(QUERY_LIMIT),
+                    skip: None,
+                    include_total: true,
+                };
+                db.call::<Find>(&args).await
+            }
+        };
+
+        match found {
+            Ok(found) => {
+                let count = found.documents.len();
+                let total = found.total.unwrap_or(count);
+                let state = open_state!(self, Query);
+                state.total_count = total;
+                state.result_index = 0;
+                state.results = Some(found.documents);
+                state.error = None;
+                match found.total {
+                    Some(total) => self.set_status(t().query_found(total, None)),
+                    None if count >= QUERY_LIMIT => {
+                        self.set_status(t().query_found(count, Some(QUERY_LIMIT)))
+                    }
+                    None => self.set_status(t().query_found(count, None)),
                 }
             }
             Err(e) => {
-                open_state!(self, Query).error = Some(t().failed(Op::Query, &e));
+                // The previous run's results are not this run's
+                let state = open_state!(self, Query);
+                state.clear_results();
+                state.error = Some(t().failed(Op::Query, &e));
+            }
+        }
+    }
+
+    /// Run the aggregate pipeline of the query modal (async)
+    pub async fn execute_aggregate_async(&mut self) {
+        let pipeline = match open_state!(self, Query).parse_pipeline() {
+            Ok(p) => p,
+            Err(message) => {
+                open_state!(self, Query).error = Some(message);
+                return;
+            }
+        };
+
+        let collection = open_state!(self, Query).collection.clone();
+
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+
+        let args = AggregateParams {
+            collection,
+            pipeline,
+        };
+        match db.call::<Aggregate>(&args).await {
+            Ok(response) => {
+                let count = response.count;
+                open_state!(self, Query).total_count = count;
+                open_state!(self, Query).result_index = 0;
+                open_state!(self, Query).results = Some(response.results);
+                open_state!(self, Query).error = None;
+                self.set_status(t().query_found(count, None));
+            }
+            Err(e) => {
+                // The previous run's results are not this run's
+                let state = open_state!(self, Query);
+                state.clear_results();
+                state.error = Some(t().failed(Op::Query, &e));
             }
         }
     }
@@ -2496,27 +2950,16 @@ impl App {
             return;
         };
 
-        // First get the total count matching the query
-        let total_count = match count_matching(db, &collection, &query).await {
-            Ok(c) => c,
-            Err(e) => {
-                self.filter_state.error = Some(t().failed(Op::Count, &e));
-                return;
+        // The first page and the number of matches, from one request
+        match find_page_counted(db, &collection, &query, 0, self.page_size, sort.as_ref()).await {
+            Ok((_, 0)) => {
+                // 0 eredmény - maradjon nyitva a modal, mutassa a query-t
+                self.filter_state.result_count = 0;
+                self.filter_state.results = Some(vec![]);
+                self.filter_state.error =
+                    Some(t().filter_no_matches(&serde_json::to_string(&query).unwrap_or_default()));
             }
-        };
-
-        if total_count == 0 {
-            // 0 eredmény - maradjon nyitva a modal, mutassa a query-t
-            self.filter_state.result_count = 0;
-            self.filter_state.results = Some(vec![]);
-            self.filter_state.error =
-                Some(t().filter_no_matches(&serde_json::to_string(&query).unwrap_or_default()));
-            return;
-        }
-
-        // Load first page of results
-        match find_page(db, &collection, &query, 0, self.page_size, sort.as_ref()).await {
-            Ok(docs) => {
+            Ok((docs, total_count)) => {
                 self.filter_state.result_count = total_count;
                 self.filter_state.results = Some(docs.clone());
                 self.filter_state.error = None;
@@ -2527,6 +2970,7 @@ impl App {
                 self.selected_document = 0;
                 self.doc_scroll_offset = 0;
                 self.total_docs = total_count; // Use actual total, not loaded count!
+                self.total_docs_of = Some((collection.clone(), Some(query.clone())));
                 self.active_filter = Some(query.clone()); // Store filter for pagination
                 self.active_sort = sort; // Store sort for pagination
 
@@ -2642,6 +3086,8 @@ struct DocumentsPage {
     total: usize,
     /// Without a filter: the collection's count and index names
     details: Option<(usize, Vec<String>)>,
+    /// The collection and filter `total` counts
+    counted: (String, Option<Value>),
 }
 
 /// Load a page of the document list and its counts
@@ -2649,31 +3095,43 @@ async fn fetch_documents(
     db: &DbWrapper,
     request: &DocumentsRequest,
 ) -> anyhow::Result<DocumentsPage> {
-    let query = request.filter.clone().unwrap_or(serde_json::json!({}));
-    let documents = find_page(
-        db,
-        &request.collection,
-        &query,
-        request.skip,
-        request.limit,
-        request.sort.as_ref(),
-    )
-    .await?;
     if let Some(filter) = &request.filter {
-        // When filter is active, count matching documents
-        let total = count_matching(db, &request.collection, filter).await?;
+        // The page and the number of matches come from one request, not two
+        // the list could be written between (the server still reads them
+        // separately: #309)
+        let (documents, total) = find_page_counted(
+            db,
+            &request.collection,
+            filter,
+            request.skip,
+            request.limit,
+            request.sort.as_ref(),
+        )
+        .await?;
         Ok(DocumentsPage {
             documents,
             total,
             details: None,
+            counted: (request.collection.clone(), request.filter.clone()),
         })
     } else {
-        // No filter - get total collection count
-        let (doc_count, index_names) = db.load_collection_details(&request.collection).await?;
+        let (documents, total) = find_page_counted(
+            db,
+            &request.collection,
+            &serde_json::json!({}),
+            request.skip,
+            request.limit,
+            request.sort.as_ref(),
+        )
+        .await?;
+        // The index names for the collection list; its count is the one the
+        // page came with
+        let (_, index_names) = db.load_collection_details(&request.collection).await?;
         Ok(DocumentsPage {
             documents,
-            total: doc_count,
-            details: Some((doc_count, index_names)),
+            total,
+            details: Some((total, index_names)),
+            counted: (request.collection.clone(), None),
         })
     }
 }
@@ -2684,6 +3142,8 @@ async fn find_by_id(db: &DbWrapper, collection: &str, id: &Value) -> anyhow::Res
     Ok(docs.into_iter().next())
 }
 
+/// `limit` documents of `collection` matching `query` after `skip`; with a
+/// sort, `_id` breaks its ties (pages of equal keys keep one order)
 async fn find_page(
     db: &DbWrapper,
     collection: &str,
@@ -2692,25 +3152,44 @@ async fn find_page(
     limit: usize,
     sort: Option<&Value>,
 ) -> anyhow::Result<Vec<Value>> {
-    let args = FindParams {
-        collection: collection.to_string(),
-        query: query.clone(),
-        projection: None,
-        sort: sort.cloned(),
-        limit: Some(limit),
-        skip: Some(skip),
-        include_total: false,
-    };
+    let args = page_params(collection, query, skip, limit, sort, false);
     Ok(db.call::<Find>(&args).await?.documents)
 }
 
-/// Number of documents of `collection` matching `query`
-async fn count_matching(db: &DbWrapper, collection: &str, query: &Value) -> anyhow::Result<usize> {
-    let args = CountParams {
+/// [`find_page`] and the number of all matching documents, from one request
+async fn find_page_counted(
+    db: &DbWrapper,
+    collection: &str,
+    query: &Value,
+    skip: usize,
+    limit: usize,
+    sort: Option<&Value>,
+) -> anyhow::Result<(Vec<Value>, usize)> {
+    let args = page_params(collection, query, skip, limit, sort, true);
+    let found = db.call::<Find>(&args).await?;
+    let total = found
+        .total
+        .ok_or_else(|| anyhow::anyhow!("find: no total in the response"))?;
+    Ok((found.documents, total))
+}
+
+fn page_params(
+    collection: &str,
+    query: &Value,
+    skip: usize,
+    limit: usize,
+    sort: Option<&Value>,
+    include_total: bool,
+) -> FindParams {
+    FindParams {
         collection: collection.to_string(),
         query: query.clone(),
-    };
-    Ok(db.call::<Count>(&args).await?.count as usize)
+        projection: None,
+        sort: sort.map(sort_with_id_tiebreak),
+        limit: Some(limit),
+        skip: Some(skip),
+        include_total,
+    }
 }
 
 #[cfg(test)]
@@ -3217,7 +3696,16 @@ mod tests {
         sort: Option<Value>,
         csv: bool,
     ) -> (String, Vec<Value>) {
-        let server = FakeServer::new(vec![("docs", docs)]);
+        export_from(name, FakeServer::new(vec![("docs", docs)]), sort, csv).await
+    }
+
+    /// [`export_of`] from `server` (its collection `docs`)
+    async fn export_from(
+        name: &str,
+        server: Arc<FakeServer>,
+        sort: Option<Value>,
+        csv: bool,
+    ) -> (String, Vec<Value>) {
         let mut app = app_with_server(&server).await;
         app.active_sort = sort;
         app.open_export_modal();
@@ -3305,24 +3793,179 @@ mod tests {
     }
 
     /// With the list's sort the pages follow it, `_id` breaking ties (so a
-    /// page boundary inside equal values neither repeats nor skips one)
+    /// page boundary inside equal values neither repeats nor skips one).
+    /// The order comes from pages of keys only (`_id` and the sort field:
+    /// the server's sort holds those, not whole documents); each key page's
+    /// documents come by `_id`, in the key order.
     #[tokio::test]
     async fn test_sorted_export_breaks_ties_by_id() {
         let docs = numbered_docs(1200);
         let (json, finds) =
             export_of("sorted", docs, Some(serde_json::json!({"even": -1})), false).await;
         let exported: Vec<Value> = serde_json::from_str(&json).unwrap();
-        assert_eq!(exported.len(), 1200);
-        let mut ids: Vec<i64> = exported
+        let ids: Vec<i64> = exported
             .iter()
             .map(|d| d["_id"].as_i64().unwrap())
             .collect();
-        assert!(exported[0]["even"] == true && exported[1199]["even"] == false);
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), 1200, "every document once");
-        assert_eq!(finds[0]["sort"], serde_json::json!({"even": -1, "_id": 1}));
-        assert_eq!(finds[1]["skip"], 1000);
+        // Evens first (`even: true` sorts after `false`, descending), each
+        // group by `_id`; whole documents
+        let want: Vec<i64> = (0..1200).step_by(2).chain((1..1200).step_by(2)).collect();
+        assert_eq!(ids, want);
+        assert_eq!(
+            exported[0],
+            serde_json::json!({"_id": 0, "n": 0, "even": true})
+        );
+
+        let (keys, by_id): (Vec<&Value>, Vec<&Value>) =
+            finds.iter().partition(|f| f["projection"].is_object());
+        assert_eq!(keys.len(), 2);
+        for (page, skip) in keys.iter().zip([0, 1000]) {
+            assert_eq!(page["sort"], serde_json::json!({"even": -1, "_id": 1}));
+            assert_eq!(page["projection"], serde_json::json!({"even": 1, "_id": 1}));
+            assert_eq!(page["skip"], skip);
+        }
+        assert_eq!(fetched_ids(&by_id), [1000, 200]);
+        // The fetch by `_id` applies the view's filter again
+        assert!(by_id
+            .iter()
+            .all(|f| f["query"]["$and"][0] == serde_json::json!({})));
+    }
+
+    /// The `_id` counts of the fetches by `_id` of a sorted export
+    fn fetched_ids(finds: &[&Value]) -> Vec<usize> {
+        finds
+            .iter()
+            .map(|f| {
+                f["query"]["$and"][1]["_id"]["$in"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            })
+            .collect()
+    }
+
+    /// A page over the server's response byte limit is asked again at half
+    /// the size, and the smaller size stays for the pages after: the sorted
+    /// export is complete and in order (it stopped with the error before)
+    #[tokio::test]
+    async fn test_sorted_export_halves_pages_over_the_byte_limit() {
+        let docs = numbered_docs(1200);
+        // 250 whole documents fit, 500 keys do not
+        let largest = docs.iter().map(|d| d.to_string().len()).max().unwrap();
+        let server = FakeServer::new(vec![("docs", docs)]);
+        *server.max_find_bytes.lock().unwrap() = Some(largest * 250);
+        let (json, finds) = export_from(
+            "sorted-limit",
+            server,
+            Some(serde_json::json!({"even": -1})),
+            false,
+        )
+        .await;
+        let exported: Vec<Value> = serde_json::from_str(&json).unwrap();
+        let ids: Vec<i64> = exported
+            .iter()
+            .map(|d| d["_id"].as_i64().unwrap())
+            .collect();
+        let want: Vec<i64> = (0..1200).step_by(2).chain((1..1200).step_by(2)).collect();
+        assert_eq!(ids, want);
+        let (keys, by_id): (Vec<&Value>, Vec<&Value>) =
+            finds.iter().partition(|f| f["projection"].is_object());
+        let limits: Vec<&Value> = keys.iter().map(|f| &f["limit"]).collect();
+        // 1000 and 500 keys are over the limit; then 250 per page
+        assert_eq!(limits, [1000, 500, 250, 250, 250, 250, 250]);
+        assert_eq!(fetched_ids(&by_id), [250, 250, 250, 250, 200]);
+    }
+
+    /// Without a sort an `_id` range page over the byte limit is halved too
+    #[tokio::test]
+    async fn test_export_by_id_halves_pages_over_the_byte_limit() {
+        let docs = numbered_docs(1200);
+        let largest = docs.iter().map(|d| d.to_string().len()).max().unwrap();
+        let server = FakeServer::new(vec![("docs", docs)]);
+        *server.max_find_bytes.lock().unwrap() = Some(largest * 300);
+        let (json, finds) = export_from("by-id-limit", server, None, false).await;
+        let exported: Vec<Value> = serde_json::from_str(&json).unwrap();
+        let ids: Vec<i64> = exported
+            .iter()
+            .map(|d| d["_id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, (0..1200).collect::<Vec<i64>>());
+        let limits: Vec<&Value> = finds.iter().map(|f| &f["limit"]).collect();
+        // 1000 and 500 over; 250 per page after (the last page is short,
+        // then the string `_id`s)
+        assert_eq!(limits, [1000, 500, 250, 250, 250, 250, 250, 250]);
+    }
+
+    /// The fetch by `_id` halves its `_id` batch while the documents are
+    /// over the byte limit (their keys fitted), keeping the key order; and
+    /// a document changed out of the view's filter is left out
+    #[tokio::test]
+    async fn test_documents_of_halves_the_batch_and_applies_the_filter() {
+        let docs: Vec<Value> = (0..8)
+            .map(|i| serde_json::json!({"_id": i, "even": i % 2 == 0, "big": "x".repeat(100)}))
+            .collect();
+        let largest = docs.iter().map(|d| d.to_string().len()).max().unwrap();
+        let server = FakeServer::new(vec![("docs", docs)]);
+        *server.max_find_bytes.lock().unwrap() = Some(largest * 3);
+        let db = crate::db::DbWrapper::with_transport(server.clone());
+        let keys: Vec<Value> = [7, 6, 5, 4, 3, 2, 1, 0]
+            .iter()
+            .map(|id| serde_json::json!({"_id": id}))
+            .collect();
+        let written = std::sync::atomic::AtomicUsize::new(0);
+        let sort = serde_json::json!({"_id": -1});
+        let query = serde_json::json!({"even": true});
+        let job = crate::export::ExportJob {
+            db: &db,
+            collection: "docs",
+            query: &query,
+            sort: Some(&sort),
+            written: &written,
+        };
+        let mut batch = 8;
+        let docs = job.documents_of(&keys, &mut batch).await.unwrap();
+        let ids: Vec<i64> = docs.iter().map(|d| d["_id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, [6, 4, 2, 0]);
+        // Of 8 `_id`s the 4 even documents come back: over the limit; of 4
+        // `_id`s 2 documents: under it
+        let finds = server.calls_to("find");
+        let fetched: Vec<usize> = finds
+            .iter()
+            .map(|f| {
+                f["query"]["$and"][1]["_id"]["$in"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            })
+            .collect();
+        assert_eq!(fetched, [8, 4, 4]);
+        assert_eq!(batch, 4);
+    }
+
+    /// A document deleted between its key page and the fetch by `_id` is
+    /// left out; the others keep their order
+    #[tokio::test]
+    async fn test_sorted_export_skips_a_document_deleted_after_its_key() {
+        let server = FakeServer::new(vec![("docs", numbered_docs(5))]);
+        let db = crate::db::DbWrapper::with_transport(server.clone());
+        // The fetch by `_id` sees the collection without `_id` 2
+        server.with_docs_mut("docs", |docs| docs.retain(|d| d["_id"] != 2));
+        let keys: Vec<Value> = [4, 2, 0]
+            .iter()
+            .map(|id| serde_json::json!({"_id": id}))
+            .collect();
+        let written = std::sync::atomic::AtomicUsize::new(0);
+        let sort = serde_json::json!({"n": -1});
+        let job = crate::export::ExportJob {
+            db: &db,
+            collection: "docs",
+            query: &serde_json::json!({}),
+            sort: Some(&sort),
+            written: &written,
+        };
+        let docs = job.documents_of(&keys, &mut 1000).await.unwrap();
+        let ids: Vec<&Value> = docs.iter().map(|d| &d["_id"]).collect();
+        assert_eq!(ids, [&serde_json::json!(4), &serde_json::json!(0)]);
     }
 
     #[test]

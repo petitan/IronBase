@@ -166,7 +166,7 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
             open_state!(app, ApiKey).is_localhost = app.connection_type.is_localhost();
             // Load API keys if admin key is available and can_admin
             if open_state!(app, ApiKey).can_admin() {
-                if let Some(ref admin_key) = open_state!(app, ApiKey).admin_key.clone() {
+                if let Some(ref admin_key) = open_state!(app, ApiKey).usable_admin_key() {
                     if let Some(ref db) = app.db {
                         open_state!(app, ApiKey).loading = true;
                         match super::api_key::load_api_keys(db, admin_key).await {
@@ -252,6 +252,9 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
 
         // The actions menu's own actions
         Action::NewCollection => app.open_new_collection(),
+        Action::RenameCollection => app.open_rename_collection(),
+        Action::Schema => app.open_schema_async().await,
+        Action::Distinct => app.open_distinct(),
         Action::Indexes => {
             app.open_index_modal();
             app.load_indexes_async().await;
@@ -264,5 +267,6 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
             app.load_scripts_async().await;
         }
         Action::OpenDatabase => handle_database_open(app),
+        Action::Connect => app.open_connect(None),
     }
 }

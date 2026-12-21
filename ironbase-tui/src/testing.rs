@@ -8,24 +8,27 @@ use crate::db::DbWrapper;
 use crate::mcp::{JsonRpcRequest, JsonRpcResponse, McpResult, Transport};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ironbase_mcp_types::params::{
-    AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams, DeleteParams,
-    FulltextSearchParams, IndexCreateArgs, IndexDropParams, IndexListParams, InsertOneParams,
-    SearchParams, UpdateOneParams, VectorSearchParams,
+    AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams, CollectionRenameParams,
+    DeleteParams, FulltextSearchParams, IndexCreateArgs, IndexDropParams, IndexListParams,
+    InsertOneParams, SchemaGetParams, SchemaSetParams, SearchParams, UpdateOneParams,
+    VectorSearchParams,
 };
 use ironbase_mcp_types::responses::{
     AutoEmbedStatusResponse, BTreeIndexCreated, CollectionCreateResponse, CollectionDropResponse,
-    CollectionListResponse, CompoundIndexCreated, CountResponse, DeleteResponse,
-    EmbedModelsListResponse, FindResponse, Flag, FulltextHit, FulltextIndexCreated,
-    FulltextSearchResponse, FuzzyIndexCreated, HnswParams, IndexCreateResponse, IndexDropResponse,
-    IndexListAll, IndexListResponse, IndexStatsRefreshResponse, InsertOneResponse, MatchScope,
-    ModelInfo, ScorePosition, SearchBody, SearchDocument, SearchPassage, SearchResponse,
+    CollectionListResponse, CollectionRenameResponse, CompoundIndexCreated, CountResponse,
+    DeleteResponse, DistinctResponse, EmbedModelsListResponse, FindResponse, Flag, FulltextHit,
+    FulltextIndexCreated, FulltextSearchResponse, FuzzyIndexCreated, HnswParams,
+    IndexCreateResponse, IndexDropResponse, IndexListAll, IndexListResponse,
+    IndexStatsRefreshResponse, InsertOneResponse, MatchScope, ModelInfo, SchemaGetResponse,
+    SchemaSetResponse, ScorePosition, SearchBody, SearchDocument, SearchPassage, SearchResponse,
     SearchVerdict, TypedIndexList, UpdateOneResponse, VectorIndexCreated, VectorSearchHit,
     VectorSearchResponse,
 };
 use ironbase_mcp_types::tools::{
-    AutoEmbedStatus, CollectionCreate, CollectionDrop, CollectionList, Count, DeleteOne,
-    EmbedModelsList, Find, FulltextSearch, IndexCreate, IndexDrop, IndexList, IndexStatsRefresh,
-    InsertOne, Search, UpdateOne, VectorSearch,
+    AutoEmbedStatus, CollectionCreate, CollectionDrop, CollectionList, CollectionRename, Count,
+    DeleteOne, Distinct, EmbedModelsList, Find, FindWithHint, FulltextSearch, IndexCreate,
+    IndexDrop, IndexList, IndexStatsRefresh, InsertOne, SchemaGet, SchemaSet, Search, UpdateOne,
+    VectorSearch,
 };
 use ironbase_mcp_types::Tool;
 use ratatui::{backend::TestBackend, Terminal};
@@ -39,12 +42,12 @@ use std::sync::{Arc, Mutex};
 /// (so their shape is the server's): just enough of collection_list / find /
 /// count / index_list (no indexes), insert_one / update_one (`$set` only) /
 /// delete_one with top-level equality filters, collection_create /
-/// collection_drop, index_create / index_drop / index_stats_refresh (echoed,
+/// collection_drop / collection_rename, index_create / index_drop / index_stats_refresh (echoed,
 /// not stored), and the searches: fulltext_search (case-insensitive substring
 /// of the field), vector_search (dot product) and search (substring of any
 /// string field; the document's `content` is its passage), and what the RAG
 /// modal loads when it opens: embed_models_list (one provider, `length`) and
-/// auto_embed_status (not configured). Any tool can be scripted with
+/// auto_embed_status (not configured), and schema_get / schema_set (stored). Any tool can be scripted with
 /// [`FakeServer::respond`] / [`FakeServer::fail`] (scripted answers win over
 /// the built-in ones); an unscripted, unknown tool is an error. Every call is
 /// logged.
@@ -54,6 +57,11 @@ pub(crate) struct FakeServer {
     pub(crate) collections: Mutex<Vec<(String, Vec<Value>)>>,
     /// `find` on this collection fails
     pub(crate) failing_find: Mutex<Option<String>>,
+    /// A `find` page longer than this many bytes (its documents' JSON)
+    /// fails with the server's response byte limit
+    pub(crate) max_find_bytes: Mutex<Option<usize>>,
+    /// collection -> the JSON Schema `schema_set` stored for it
+    pub(crate) schemas: Mutex<HashMap<String, Value>>,
     /// tool name -> canned result (`Ok`) or tool error (`Err`)
     scripted: Mutex<HashMap<String, Result<Value, String>>>,
     /// (tool name, arguments) of every call, in order
@@ -233,6 +241,24 @@ impl FakeServer {
         })
     }
 
+    fn collection_rename(&self, p: CollectionRenameParams) -> Result<Value, String> {
+        let mut collections = self.collections.lock().unwrap();
+        if collections.iter().any(|(n, _)| *n == p.new_collection) {
+            return Err(format!("Collection '{}' already exists", p.new_collection));
+        }
+        let Some(entry) = collections.iter_mut().find(|(n, _)| *n == p.old_collection) else {
+            return Err(format!("Collection '{}' not found", p.old_collection));
+        };
+        entry.0 = p.new_collection.clone();
+        to_result(CollectionRenameResponse {
+            success: true,
+            old_collection: p.old_collection,
+            new_collection: p.new_collection,
+            acl_entries_migrated: 0,
+            rag_config_migrated: 0,
+        })
+    }
+
     /// The documents of `collection` (none if it does not exist)
     fn docs(&self, collection: &str) -> Vec<Value> {
         self.with_docs(collection, |docs| docs.clone())
@@ -351,7 +377,8 @@ impl FakeServer {
                 let collections = collections.iter().map(|(n, _)| n.clone()).collect();
                 to_result(CollectionListResponse { collections })
             }
-            Find::NAME => {
+            // `find_with_hint` has no `include_total`: never a total
+            Find::NAME | FindWithHint::NAME => {
                 let collection = args["collection"].as_str().map(String::from);
                 if *self.failing_find.lock().unwrap() == collection {
                     return Err("find failed".to_string());
@@ -375,7 +402,21 @@ impl FakeServer {
                 let total = docs.len();
                 let skip = args["skip"].as_u64().unwrap_or(0) as usize;
                 let limit = args["limit"].as_u64().unwrap_or(u64::MAX) as usize;
-                let documents: Vec<Value> = docs.into_iter().skip(skip).take(limit).collect();
+                let documents: Vec<Value> = docs
+                    .into_iter()
+                    .skip(skip)
+                    .take(limit)
+                    .map(|doc| project(doc, &args["projection"]))
+                    .collect();
+                if let Some(max) = *self.max_find_bytes.lock().unwrap() {
+                    let bytes: usize = documents.iter().map(|d| d.to_string().len()).sum();
+                    if bytes > max {
+                        return Err(format!(
+                            "[Error 2] Invalid query: Response size limit exceeded: \
+                             {bytes} bytes, more than the {max} byte limit"
+                        ));
+                    }
+                }
                 to_result(FindResponse {
                     count: documents.len(),
                     documents,
@@ -385,6 +426,26 @@ impl FakeServer {
             Count::NAME => to_result(CountResponse {
                 count: self.matching(args).len() as u64,
             }),
+            // The top-level field's values in document order, first seen
+            // first, at most `limit` (as the server's scan)
+            Distinct::NAME => {
+                let field = args["field"].as_str().unwrap_or_default();
+                let mut values: Vec<Value> = Vec::new();
+                for doc in self.matching(args) {
+                    if let Some(value) = doc.get(field) {
+                        if !values.contains(value) {
+                            values.push(value.clone());
+                        }
+                    }
+                }
+                if let Some(limit) = args["limit"].as_u64() {
+                    values.truncate(limit as usize);
+                }
+                to_result(DistinctResponse {
+                    count: values.len(),
+                    values,
+                })
+            }
             // No indexes: every subtype empty, or the asked one
             IndexList::NAME => match args["type"].as_str() {
                 None => to_result(IndexListResponse::All(IndexListAll::new(
@@ -400,6 +461,7 @@ impl FakeServer {
             DeleteOne::NAME => self.delete_one(parse(args)?),
             CollectionCreate::NAME => self.collection_create(parse(args)?),
             CollectionDrop::NAME => self.collection_drop(parse(args)?),
+            CollectionRename::NAME => self.collection_rename(parse(args)?),
             IndexCreate::NAME => to_result(index_created(parse(args)?)),
             IndexDrop::NAME => {
                 let p: IndexDropParams = parse(args)?;
@@ -432,6 +494,33 @@ impl FakeServer {
                     collection: p.collection,
                     enabled: Flag,
                     config: (),
+                })
+            }
+            // The schema `schema_set` stored (none by default)
+            SchemaGet::NAME => {
+                let p: SchemaGetParams = parse(args)?;
+                let schema = self.schemas.lock().unwrap().get(&p.collection).cloned();
+                to_result(SchemaGetResponse { schema })
+            }
+            SchemaSet::NAME => {
+                let p: SchemaSetParams = parse(args)?;
+                let mut schemas = self.schemas.lock().unwrap();
+                let schema_set = match p.schema.filter(|s| !s.is_null()) {
+                    Some(schema) if !schema.is_object() => {
+                        return Err("Schema must be a JSON object".to_string())
+                    }
+                    Some(schema) => {
+                        schemas.insert(p.collection, schema);
+                        true
+                    }
+                    None => {
+                        schemas.remove(&p.collection);
+                        false
+                    }
+                };
+                to_result(SchemaSetResponse {
+                    success: true,
+                    schema_set,
                 })
             }
             other => Err(format!("unexpected tool: {}", other)),
@@ -495,8 +584,8 @@ fn parse<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, String> {
 
 /// `doc` matches a filter of top-level equalities (no filter: everything)
 /// Whether `doc` matches `filter`: top-level equalities, `$and`, and the
-/// field operators `$type` ("number" / "string") and `$gt` (one type only,
-/// as the engine compares)
+/// field operators `$type` ("number" / "string"), `$gt` (one type only,
+/// as the engine compares) and `$in`
 fn matches(doc: &Value, filter: &Value) -> bool {
     filter.as_object().is_none_or(|f| {
         f.iter().all(|(k, v)| match (k.as_str(), v) {
@@ -512,6 +601,9 @@ fn matches(doc: &Value, filter: &Value) -> bool {
                     "$gt" => value.is_some_and(|value| {
                         compare_same_type(value, arg) == Some(std::cmp::Ordering::Greater)
                     }),
+                    "$in" => value.is_some_and(|value| {
+                        arg.as_array().is_some_and(|items| items.contains(value))
+                    }),
                     _ => false,
                 })
             }
@@ -520,11 +612,27 @@ fn matches(doc: &Value, filter: &Value) -> bool {
     })
 }
 
-/// Numbers with numbers, strings with strings; other pairs do not compare
+/// An inclusion projection of top-level fields (`_id` always kept); no
+/// projection: the whole document
+fn project(doc: Value, projection: &Value) -> Value {
+    let (Some(fields), Value::Object(doc)) = (projection.as_object(), &doc) else {
+        return doc;
+    };
+    Value::Object(
+        doc.iter()
+            .filter(|(key, _)| *key == "_id" || fields.contains_key(*key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    )
+}
+
+/// Numbers with numbers, strings with strings, booleans with booleans
+/// (`false` first); other pairs do not compare
 fn compare_same_type(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => a.as_f64()?.partial_cmp(&b.as_f64()?),
         (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
+        (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
         _ => None,
     }
 }
@@ -648,4 +756,101 @@ pub(crate) fn render_to_string(app: &App, width: u16, height: u16) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// A [`FakeServer`] behind a real HTTP endpoint on loopback, for the code
+/// that connects by URL: `initialize` and notifications are accepted,
+/// `tools/call` goes to the fake server. One request per connection.
+pub(crate) struct HttpFront {
+    /// `http://127.0.0.1:<port>/mcp`
+    pub(crate) url: String,
+    /// The `Authorization` header of every request, in order
+    pub(crate) auth: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+pub(crate) async fn serve_http(server: Arc<FakeServer>) -> HttpFront {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let auth: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let seen = auth.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let (server, seen) = (server.clone(), seen.clone());
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let header_end = loop {
+                    let n = socket.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                let header = |name: &str| {
+                    head.lines().find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case(name)
+                            .then(|| value.trim().to_string())
+                    })
+                };
+                let length: usize = header("content-length")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                while buf.len() < header_end + length {
+                    let n = socket.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                seen.lock().unwrap().push(header("authorization"));
+                let request: Value =
+                    serde_json::from_slice(&buf[header_end..header_end + length]).unwrap();
+                let body = match (&request["id"], request["method"].as_str()) {
+                    (Value::Null, _) => String::new(),
+                    (id, Some("tools/call")) => {
+                        let params = &request["params"];
+                        let name = params["name"].as_str().unwrap_or_default();
+                        let (text, is_error) = match server.call(name, &params["arguments"]) {
+                            Ok(value) => (value.to_string(), false),
+                            Err(message) => (message, true),
+                        };
+                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {
+                            "content": [{"type": "text", "text": text}],
+                            "isError": is_error
+                        }})
+                        .to_string()
+                    }
+                    (id, _) => {
+                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string()
+                    }
+                };
+                let status = if body.is_empty() {
+                    "202 Accepted"
+                } else {
+                    "200 OK"
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    HttpFront { url, auth }
+}
+
+/// A loopback URL where nothing listens (the port was free a moment ago)
+pub(crate) async fn dead_url() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    format!("http://{addr}/mcp")
 }

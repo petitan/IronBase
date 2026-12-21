@@ -42,6 +42,46 @@ out: {"documents":[],"count":0,"total":0}
 in:  {"collection":"nope"}
 err: CollectionNotFound Collection 'nope' not found
 
+## find_with_hint / index hint
+in:  {"collection":"users","query":{"age":{"$gte":25}},"hint":"users_age"}
+out: {"documents":[{"_id":1,"address":{"geo":{"lat":47.68,"lon":17.63},"zip":"9021"},"age":30,"bio":"Rust fejlesztő és király","city":"Győr","email":"almos@example.hu","emb":[0.1,0.2,0.3],"name":"Álmos","nick":null,"tags":["rust","db"]},{"_id":2,"address":{"zip":"7621"},"age":25,"bio":"Adatbázis szakértő","city":"Pécs","email":"bea@example.com","emb":[0.3,0.2,0.1],"name":"Bea","nick":"B","tags":[]},{"_id":3,"address":null,"age":41,"bio":"Király a backendben","city":"Győr","email":"csaba@example.com","emb":[0.0,1.0,0.0],"name":"Csaba","tags":["go"]},{"_id":4,"age":25.5,"email":"dora@example.com","meta":{"active":true,"note":"ünnep"},"name":"Dóra","scores":[1,2.5,-3]}],"count":4}
+
+## find_with_hint / compound hint
+in:  {"collection":"users","query":{"city":"Győr"},"hint":"users_city_age"}
+out: {"documents":[{"_id":1,"address":{"geo":{"lat":47.68,"lon":17.63},"zip":"9021"},"age":30,"bio":"Rust fejlesztő és király","city":"Győr","email":"almos@example.hu","emb":[0.1,0.2,0.3],"name":"Álmos","nick":null,"tags":["rust","db"]},{"_id":3,"address":null,"age":41,"bio":"Király a backendben","city":"Győr","email":"csaba@example.com","emb":[0.0,1.0,0.0],"name":"Csaba","tags":["go"]}],"count":2}
+
+## find_with_hint / sort skip limit
+in:  {"collection":"users","query":{},"hint":"users_age","sort":{"age":-1},"skip":1,"limit":2}
+err: IndexError Cannot use index 'users_age' for this query
+
+## find_with_hint / projection
+in:  {"collection":"users","query":{"age":30},"hint":"users_age","projection":{"name":1,"_id":0}}
+out: {"documents":[{"name":"Álmos"}],"count":1}
+
+## find_with_hint / filter alias
+in:  {"collection":"users","filter":{"age":25},"hint":"users_age"}
+err: IndexError Cannot use index 'users_age' for this query
+
+## find_with_hint / no match
+in:  {"collection":"users","query":{"age":{"$gt":100}},"hint":"users_age"}
+out: {"documents":[],"count":0}
+
+## find_with_hint / unknown index
+in:  {"collection":"users","query":{},"hint":"users_nope"}
+err: IndexError Index 'users_nope' not found (hint)
+
+## find_with_hint / empty collection
+in:  {"collection":"empty","query":{},"hint":"empty_id"}
+err: IndexError Cannot use index 'empty_id' for this query
+
+## find_with_hint / missing collection
+in:  {"collection":"nope","query":{},"hint":"users_age"}
+err: CollectionNotFound Collection 'nope' not found
+
+## find_with_hint / missing hint param
+in:  {"collection":"users","query":{}}
+err: InvalidParams missing field `hint`
+
 ## count / all
 in:  {"collection":"users"}
 out: {"count":4}
@@ -57,6 +97,90 @@ out: {"count":0}
 ## count / missing collection
 in:  {"collection":"nope"}
 err: CollectionNotFound Collection 'nope' not found
+
+## aggregate / match project sort
+in:  {"collection":"users","pipeline":[{"$match":{"city":"Győr"}},{"$project":{"name":1,"_id":0}},{"$sort":{"name":1}}]}
+out: {"results":[{"name":"Csaba"},{"name":"Álmos"}],"count":2}
+
+## aggregate / group count sorted
+in:  {"collection":"users","pipeline":[{"$group":{"_id":"$city","n":{"$sum":1}}},{"$sort":{"_id":1}}]}
+out: {"results":[{"_id":null,"n":1},{"_id":"Győr","n":2},{"_id":"Pécs","n":1}],"count":3}
+
+## aggregate / sort limit
+in:  {"collection":"users","pipeline":[{"$sort":{"age":-1}},{"$limit":2},{"$project":{"name":1}}]}
+out: {"results":[{"_id":3,"name":"Csaba"},{"_id":1,"name":"Álmos"}],"count":2}
+
+## aggregate / empty pipeline
+in:  {"collection":"users","pipeline":[]}
+err: AggregationError Pipeline cannot be empty
+
+## aggregate / empty collection
+in:  {"collection":"empty","pipeline":[{"$match":{}}]}
+out: {"results":[],"count":0}
+
+## aggregate / unknown stage
+in:  {"collection":"users","pipeline":[{"$foo":{}}]}
+err: AggregationError Unknown pipeline stage: $foo
+
+## aggregate / pipeline not an array
+in:  {"collection":"users","pipeline":{"$match":{}}}
+err: InvalidParams invalid type: map, expected a sequence
+
+## aggregate / missing collection
+in:  {"collection":"nope","pipeline":[]}
+err: CollectionNotFound Collection 'nope' not found
+
+## distinct / indexed field
+in:  {"collection":"users","field":"city"}
+out: {"values":["Győr","Pécs"],"count":2}
+
+## distinct / array elements
+in:  {"collection":"users","field":"tags"}
+out: {"values":[["rust","db"],[],["go"]],"count":3}
+
+## distinct / nested field
+in:  {"collection":"users","field":"address.zip"}
+out: {"values":["9021","7621"],"count":2}
+
+## distinct / mixed numbers
+in:  {"collection":"users","field":"age"}
+out: {"values":[25,30,41,25.5],"count":4}
+
+## distinct / null and missing
+in:  {"collection":"users","field":"nick"}
+out: {"values":[null,"B"],"count":2}
+
+## distinct / filtered
+in:  {"collection":"users","field":"name","query":{"city":"Győr"}}
+out: {"values":["Álmos","Csaba"],"count":2}
+
+## distinct / filter alias
+in:  {"collection":"users","field":"name","filter":{"age":25}}
+out: {"values":["Bea"],"count":1}
+
+## distinct / limit
+in:  {"collection":"users","field":"name","limit":2}
+out: {"values":["Álmos","Bea"],"count":2}
+
+## distinct / limit zero
+in:  {"collection":"users","field":"name","limit":0}
+out: {"values":[],"count":0}
+
+## distinct / unknown field
+in:  {"collection":"users","field":"nope"}
+out: {"values":[],"count":0}
+
+## distinct / empty collection
+in:  {"collection":"empty","field":"x"}
+out: {"values":[],"count":0}
+
+## distinct / missing collection
+in:  {"collection":"nope","field":"x"}
+err: CollectionNotFound Collection 'nope' not found
+
+## distinct / missing field param
+in:  {"collection":"users"}
+err: InvalidParams missing field `field`
 
 ## index_list / all types
 in:  {"collection":"users"}
@@ -621,6 +745,94 @@ err: CollectionNotFound Collection 'c2_missing' not found
 ## index_stats_refresh / missing collection param
 in:  {}
 err: InvalidParams missing field `collection`
+
+## schema_get / no schema
+in:  {"collection":"w"}
+out: {"schema":null}
+
+## schema_get / unknown collection
+in:  {"collection":"c2_missing"}
+err: CollectionNotFound Collection 'c2_missing' not found
+
+## schema_get / missing collection param
+in:  {}
+err: InvalidParams missing field `collection`
+
+## schema_set / nested schema
+in:  {"collection":"w","schema":{"type":"object","properties":{"name":{"type":"string"},"address":{"type":"object","properties":{"city":{"type":"string"}}}}}}
+out: {"success":true,"schema_set":true}
+
+## schema_get / nested schema
+in:  {"collection":"w"}
+out: {"schema":{"type":"object","properties":{"name":{"type":"string"},"address":{"type":"object","properties":{"city":{"type":"string"}}}}}}
+
+## schema_set / remove
+in:  {"collection":"w","schema":null}
+out: {"success":true,"schema_set":false}
+
+## schema_get / after remove
+in:  {"collection":"w"}
+out: {"schema":null}
+
+## schema_set / set again
+in:  {"collection":"w","schema":{"type":"object"}}
+out: {"success":true,"schema_set":true}
+
+## schema_set / omitted schema removes
+in:  {"collection":"w"}
+out: {"success":true,"schema_set":false}
+
+## schema_get / after the omitted schema
+in:  {"collection":"w"}
+out: {"schema":null}
+
+## schema_set / unknown collection creates it
+in:  {"collection":"c2_missing","schema":{"type":"object"}}
+out: {"success":true,"schema_set":true}
+
+## schema_set / not an object
+in:  {"collection":"w","schema":"x"}
+err: ValidationError Schema must be a JSON object
+
+## schema_set / unknown type
+in:  {"collection":"w","schema":{"type":"nope"}}
+err: ValidationError Only object schemas are supported
+
+## schema_set / missing collection param
+in:  {"schema":null}
+err: InvalidParams missing field `collection`
+
+## schema_get / after the failed sets
+in:  {"collection":"w"}
+out: {"schema":null}
+
+## schema_get / collection created by schema_set
+in:  {"collection":"c2_missing"}
+out: {"schema":{"type":"object"}}
+
+## collection_rename / renamed
+in:  {"old_collection":"w","new_collection":"w_renamed"}
+out: {"success":true,"old_collection":"w","new_collection":"w_renamed","acl_entries_migrated":0,"rag_config_migrated":0}
+
+## collection_rename / back
+in:  {"old_collection":"w_renamed","new_collection":"w"}
+out: {"success":true,"old_collection":"w_renamed","new_collection":"w","acl_entries_migrated":0,"rag_config_migrated":0}
+
+## collection_rename / missing source
+in:  {"old_collection":"nope","new_collection":"nope2"}
+err: CollectionNotFound Collection 'nope' not found
+
+## collection_rename / target exists
+in:  {"old_collection":"w","new_collection":"u"}
+err: ValidationError Collection 'u' already exists
+
+## collection_rename / empty new name
+in:  {"old_collection":"w","new_collection":""}
+err: InvalidParams Collection name cannot be empty
+
+## collection_rename / missing new name
+in:  {"old_collection":"w"}
+err: InvalidParams missing field `new_collection`
 
 ## insert_one / auto-embedded
 in:  {"collection":"kb","document":{"_id":10,"content":"hello"}}

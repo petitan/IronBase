@@ -144,17 +144,17 @@ fn check(path: &Path, model: &Model, why: &str) -> Result<(), TestCaseError> {
             .filter(|(_, v)| v.1 == w)
             .map(|(id, _)| *id)
             .collect();
-        let found = ids(c
-            .fulltext_search("t", word, None, None, None, None)
-            .unwrap()
-            .into_iter()
-            .map(|(d, _, _)| d));
+        // Without a limit the search returns at most 10 hits; one over the
+        // model's size lets a repeated hit show in the count
+        let hits = c
+            .fulltext_search("t", word, Some(model.len() + 1), None, None, None)
+            .unwrap();
+        prop_assert_eq!(hits.len(), want.len(), "{}: fulltext hits, {}", why, word);
+        let found = ids(hits.into_iter().map(|(d, _, _)| d));
         prop_assert_eq!(&found, &want, "{}: fulltext index, {}", why, word);
-        let found = ids(c
-            .fuzzy_search("w", word, Some(1.0), None)
-            .unwrap()
-            .into_iter()
-            .map(|(d, _)| d));
+        let hits = c.fuzzy_search("w", word, Some(1.0), None).unwrap();
+        prop_assert_eq!(hits.len(), want.len(), "{}: fuzzy hits, {}", why, word);
+        let found = ids(hits.into_iter().map(|(d, _)| d));
         prop_assert_eq!(&found, &want, "{}: fuzzy index, {}", why, word);
     }
     let live: BTreeSet<i64> = model.keys().cloned().collect();
