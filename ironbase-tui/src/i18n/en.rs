@@ -159,6 +159,7 @@ impl Messages for En {
             Op::LoadModels => "Loading the models",
             Op::LoadAutoEmbedStatus => "Loading the auto-embed status",
             Op::LoadFulltextIndexes => "Loading the full-text indexes",
+            Op::LoadFuzzyIndexes => "Loading the fuzzy indexes",
             Op::LoadCollections => "Loading the collections",
             Op::ReloadList => "Reloading the list",
             Op::Connect => "Connecting",
@@ -751,6 +752,15 @@ impl Messages for En {
     }
     fn max_vectors_hint(&self) -> &'static str {
         "100000 = derived from the RAM"
+    }
+    fn fuzzy_title(&self) -> &'static str {
+        "Fuzzy (similarity) search"
+    }
+    fn no_fuzzy_index(&self) -> &'static str {
+        "No fuzzy index on this collection (index modal: a → x, Ctrl+T)"
+    }
+    fn fuzzy_index_default(&self, algorithm: &str, threshold: f64) -> String {
+        format!("the index's ({algorithm}, {threshold})")
     }
     fn qualified_documents(&self, count: usize) -> String {
         if count == 1 {
@@ -2189,6 +2199,7 @@ impl Messages for En {
             Action::RenameCollection => "Rename the collection",
             Action::Schema => "Edit the schema (JSON Schema)",
             Action::Distinct => "Distinct values of a field",
+            Action::FuzzySearch => "Fuzzy (similarity) search",
             Action::Transaction => "Transaction (begin, commit, roll back)",
             Action::BulkWrite => "Bulk write (update/delete/insert_many, upsert)",
             Action::Indexes => "Index management",

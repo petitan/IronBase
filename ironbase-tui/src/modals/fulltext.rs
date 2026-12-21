@@ -261,7 +261,7 @@ fn first_snippet(hit: &FulltextHit) -> Option<(&str, &str)> {
 
 /// A snippet split at the server's `<mark>`…`</mark>` tags: the parts in
 /// order, each with whether it is a matched term; line breaks become spaces
-fn snippet_parts(snippet: &str) -> Vec<(String, bool)> {
+pub(super) fn snippet_parts(snippet: &str) -> Vec<(String, bool)> {
     let flat = snippet.replace(['\n', '\r'], " ");
     let mut parts = Vec::new();
     let mut rest = flat.as_str();
@@ -341,7 +341,10 @@ fn render_analysis(
 }
 
 /// BUG FIX: Use char count instead of byte length for UTF-8 safety
-fn format_doc_preview(doc: &serde_json::Map<String, serde_json::Value>, max_len: usize) -> String {
+pub(super) fn format_doc_preview(
+    doc: &serde_json::Map<String, serde_json::Value>,
+    max_len: usize,
+) -> String {
     // Skip _id and other `_`-prefixed fields, show the first few document fields
     let preview = doc
         .iter()

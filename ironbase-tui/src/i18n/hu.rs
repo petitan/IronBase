@@ -159,6 +159,7 @@ impl Messages for Hu {
             Op::LoadModels => "A modellek betöltése",
             Op::LoadAutoEmbedStatus => "Az automatikus beágyazás állapotának betöltése",
             Op::LoadFulltextIndexes => "A fulltext indexek lekérdezése",
+            Op::LoadFuzzyIndexes => "A fuzzy indexek lekérdezése",
             Op::LoadCollections => "A kollekciók betöltése",
             Op::ReloadList => "A lista újratöltése",
             Op::Connect => "Csatlakozás",
@@ -725,6 +726,15 @@ impl Messages for Hu {
     }
     fn max_vectors_hint(&self) -> &'static str {
         "100000 = a memória alapján"
+    }
+    fn fuzzy_title(&self) -> &'static str {
+        "Hasonlósági (fuzzy) keresés"
+    }
+    fn no_fuzzy_index(&self) -> &'static str {
+        "Nincs fuzzy index ezen a kollekción (index ablak: a → x, Ctrl+T)"
+    }
+    fn fuzzy_index_default(&self, algorithm: &str, threshold: f64) -> String {
+        format!("az indexé ({algorithm}, {threshold})")
     }
     fn qualified_documents(&self, count: usize) -> String {
         format!("{count} dokumentum felelt meg")
@@ -2116,6 +2126,7 @@ impl Messages for Hu {
             Action::RenameCollection => "Kollekció átnevezése",
             Action::Schema => "Séma (JSON Schema) szerkesztése",
             Action::Distinct => "Egy mező egyedi értékei (distinct)",
+            Action::FuzzySearch => "Hasonlósági (fuzzy) keresés",
             Action::Transaction => "Tranzakció (indítás, commit, rollback)",
             Action::BulkWrite => "Tömeges írás (update/delete/insert_many, upsert)",
             Action::Indexes => "Indexkezelés",

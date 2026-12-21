@@ -1358,7 +1358,8 @@ async fn test_uppercase_j_and_c_go_into_export_path() {
 
 // === Rendering smoke test ===
 
-const ALL_MODALS: [Modal; 26] = [
+const ALL_MODALS: [Modal; 27] = [
+    Modal::Fuzzy,
     Modal::Transaction,
     Modal::Bulk,
     Modal::Distinct,
@@ -6010,4 +6011,152 @@ async fn test_vector_index_create_sends_the_hnsw_parameters() {
         ),
         (100_000, 16, 200, 50)
     );
+}
+
+/// An `index_list` answer with `type: fuzzy`: one jaro-winkler index (0.8)
+/// per field
+fn fuzzy_index_list(fields: &[&str]) -> serde_json::Value {
+    let indexes = fields
+        .iter()
+        .map(|field| FuzzyIndexInfo {
+            name: format!("users_{field}_fuzzy"),
+            field: field.to_string(),
+            algorithm: "jarowinkler".into(),
+            threshold: 0.8,
+            num_entries: 3,
+        })
+        .collect();
+    to_value(IndexListResponse::Fuzzy(TypedIndexList::new(indexes))).unwrap()
+}
+
+/// a → z opens the fuzzy search on the collection's fuzzy indexes; it
+/// sends the index's own algorithm and threshold by leaving them out, and
+/// the chosen ones otherwise (golden "fuzzy_search / levenshtein")
+#[tokio::test]
+async fn test_fuzzy_search_sends_the_options() {
+    let server = two_collections();
+    server.respond(
+        "fuzzy_search",
+        wire(
+            r#"{"results":[{"_id":3,"heading":"Python Guide","title":"Python Guide","_score":0.9166666666666666,"_matched_value":"Python Guide"}],"count":1}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    server.respond("index_list", fuzzy_index_list(&["name", "city"]));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    assert_eq!(app.modal(), Some(Modal::Fuzzy), "{:?}", app.error_message);
+    assert_eq!(
+        server.calls_to("index_list").last().unwrap()["type"],
+        "fuzzy"
+    );
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains(&t().fuzzy_index_default("jarowinkler", 0.8)),
+        "{screen}"
+    );
+
+    type_text(&mut app, "Pyton").await;
+    press(&mut app, KeyCode::Enter).await;
+    let call = server.calls_to("fuzzy_search").last().unwrap().clone();
+    assert_eq!(call["field"], "name");
+    assert_eq!(call["query"], "Pyton");
+    assert!(call.get("algorithm").is_none(), "{call}");
+    assert!(call.get("threshold").is_none(), "{call}");
+    assert_eq!(call["highlight"], false);
+    assert_eq!(call["limit"], crate::state::FUZZY_LIMIT);
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("0.92  Python Guide"), "{screen}");
+
+    // levenshtein (^G twice), threshold 0.5, highlight, the second field
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "0.5").await;
+    assert_eq!(app.fuzzy_state().unwrap().query.value(), "Pyton");
+    press(&mut app, KeyCode::Tab).await;
+    assert!(app.fuzzy_state().unwrap().results.is_empty());
+    press(&mut app, KeyCode::Enter).await;
+    let call = server.calls_to("fuzzy_search").last().unwrap().clone();
+    assert_eq!(call["field"], "city");
+    assert_eq!(call["algorithm"], "levenshtein");
+    assert_eq!(call["threshold"], 0.5);
+    assert_eq!(call["highlight"], true);
+
+    // Round the algorithms back to the index's own
+    for _ in 0..2 {
+        press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    }
+    assert_eq!(app.fuzzy_state().unwrap().algorithm, None);
+}
+
+/// A highlighted hit shows its matched value with the term marked (golden
+/// "fuzzy_search / highlight")
+#[tokio::test]
+async fn test_fuzzy_search_shows_the_highlight() {
+    let server = two_collections();
+    server.respond(
+        "fuzzy_search",
+        wire(
+            r#"{"results":[{"_id":5,"heading":"Gardening","_score":0.9777777777777777,"_matched_value":"Gardening","_highlight":"<mark>Gardening</mark>"}],"count":1}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    server.respond("index_list", fuzzy_index_list(&["heading"]));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "Gardenin").await;
+    press(&mut app, KeyCode::Enter).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("0.98  Gardening"), "{screen}");
+    assert!(!screen.contains("<mark>"), "{screen}");
+    let small = render_to_string(&app, 80, 24);
+    assert!(small.contains("0.98  Gardening"), "{small}");
+    assert!(small.contains("^G"), "{small}");
+}
+
+/// Opening without a fuzzy index, or with a failed listing, says why; a
+/// bad threshold is not sent; a failed search is shown
+#[tokio::test]
+async fn test_fuzzy_search_failures() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    server.fail("index_list", "connection reset by peer");
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    assert_eq!(app.modal(), None);
+    let error = app.error_message.clone().unwrap_or_default();
+    assert!(error.contains("connection reset by peer"), "{error}");
+
+    server.respond("index_list", fuzzy_index_list(&[]));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.error_message.as_deref(), Some(t().no_fuzzy_index()));
+
+    server.respond("index_list", fuzzy_index_list(&["name"]));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    type_text(&mut app, "x").await;
+    for bad in ["1.5", "abc", "-1"] {
+        app.fuzzy_state_mut().unwrap().threshold = crate::widgets::TextInput::new(bad);
+        press(&mut app, KeyCode::Enter).await;
+        assert!(server.calls_to("fuzzy_search").is_empty());
+        assert_eq!(
+            app.fuzzy_state().unwrap().error.as_deref(),
+            Some(t().invalid_threshold(bad).as_str())
+        );
+    }
+    app.fuzzy_state_mut().unwrap().threshold = crate::widgets::TextInput::default();
+    server.fail("fuzzy_search", "Fuzzy index not found");
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.fuzzy_state().unwrap();
+    assert!(state
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("Fuzzy index not found"));
+    assert!(!state.loading);
 }

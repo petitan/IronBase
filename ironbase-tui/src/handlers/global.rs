@@ -2,6 +2,7 @@
 
 use super::database::handle_database_open;
 use super::fulltext::handle_fulltext_open;
+use super::fuzzy::handle_fuzzy_open;
 use super::rag::handle_rag_open;
 use super::server_info::handle_server_info_open;
 use super::update::handle_update_open;
@@ -253,6 +254,7 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
         Action::RenameCollection => app.open_rename_collection(),
         Action::Schema => app.open_schema_async().await,
         Action::Distinct => app.open_distinct(),
+        Action::FuzzySearch => handle_fuzzy_open(app).await,
         Action::BulkWrite => app.open_bulk(),
         Action::Indexes => {
             app.open_index_modal();

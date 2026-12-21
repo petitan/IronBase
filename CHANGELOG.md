@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: fuzzy search window (tuti-tui 0.3.531)
+
+- Fuzzy (similarity) search from the actions menu (`a` then `z`) on the collection's fuzzy indexes
+  (`fuzzy_search`): `Tab` switches the field, `Ctrl+G` the algorithm, `Ctrl+N` focuses the threshold, `Ctrl+T`
+  asks for the matched value highlighted. Unset algorithm and threshold are left out of the call, so the
+  index's own apply (shown as the placeholder); a threshold outside 0–1 is refused before the call. A hit
+  shows its score, the matched value and a preview of the document.
+
 ### Added — Tuti TUI: fulltext and fuzzy index creation, HNSW parameters (tuti-tui 0.3.530)
 
 - The index management create form (`a` then `x`, `n`) makes fulltext and fuzzy indexes too, not only B+ tree
