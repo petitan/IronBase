@@ -2,7 +2,7 @@
 
 use super::render_modal_frame;
 use crate::i18n::t;
-use crate::state::rag::{RagState, RagTab};
+use crate::state::rag::{AutoEmbedField, AutoEmbedForm, RagState, RagTab, CHUNK_MODES};
 use crate::theme::Theme;
 use crate::widgets::text_area::plain;
 use crate::widgets::{choice, marked};
@@ -586,11 +586,15 @@ fn render_models_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
         render_embed_test(frame, area, state, theme);
         return;
     }
+    if let Some(ref form) = state.auto_embed_form {
+        render_auto_embed_form(frame, area, state, form, theme);
+        return;
+    }
 
     let chunks = Layout::vertical([
         Constraint::Length(2), // Help
         Constraint::Min(6),    // Models list
-        Constraint::Length(5), // Auto-embed & cache info
+        Constraint::Length(6), // Auto-embed & cache info
     ])
     .split(area);
 
@@ -644,7 +648,7 @@ fn render_models_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
     }
 
     // Auto-embed & cache info
-    let info_chunks = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+    let info_chunks = Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)])
         .split(chunks[2]);
 
     // Auto-embed status
@@ -655,7 +659,8 @@ fn render_models_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
     let ae_text = auto_embed_text(state.auto_embed_config.as_ref());
     let ae_para = Paragraph::new(ae_text)
         .block(ae_block)
-        .style(Style::default().fg(theme.fg));
+        .style(Style::default().fg(theme.fg))
+        .wrap(Wrap { trim: true });
     frame.render_widget(ae_para, info_chunks[0]);
 
     // Cache stats
@@ -668,6 +673,99 @@ fn render_models_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
         .block(cache_block)
         .style(Style::default().fg(theme.fg));
     frame.render_widget(cache_para, info_chunks[1]);
+}
+
+/// The auto-embedding form: the selected provider, then one row per field
+fn render_auto_embed_form(
+    frame: &mut Frame,
+    area: Rect,
+    state: &RagState,
+    form: &AutoEmbedForm,
+    theme: &Theme,
+) {
+    let rows = Layout::vertical([Constraint::Length(1); 10]).split(area);
+    let muted = Style::default().fg(theme.muted);
+    let style_of = |field: AutoEmbedField| {
+        if form.field == field {
+            Style::default().fg(theme.accent).bold()
+        } else {
+            Style::default().fg(theme.fg)
+        }
+    };
+    let checkbox = |on: bool| if on { "[X]" } else { "[ ]" };
+
+    let provider = state.models.get(state.selected_model);
+    let provider_line = match provider {
+        Some(m) => t().auto_embed_form_provider(&m.provider, Some(&m.model)),
+        None => t().auto_embed_form_provider(t().server_default_provider(), None),
+    };
+    frame.render_widget(
+        Paragraph::new(format!(" {provider_line}")).style(Style::default().fg(theme.fg).bold()),
+        rows[0],
+    );
+
+    form.source.render_labeled(
+        frame,
+        rows[1],
+        format!(" {}: ", t().label_text_field()),
+        style_of(AutoEmbedField::Source),
+        form.field == AutoEmbedField::Source,
+    );
+    form.target.render_labeled(
+        frame,
+        rows[2],
+        format!(" {}: ", t().label_embedding_field()),
+        style_of(AutoEmbedField::Target),
+        form.field == AutoEmbedField::Target,
+    );
+    let chunking = match form.chunking {
+        Some(mode) => CHUNK_MODES[mode],
+        None => t().chunking_whole_text(),
+    };
+    let lines = [
+        Line::from(vec![
+            Span::raw(format!(" {}: ", t().label_dimension())),
+            Span::styled(
+                form.dimension.to_string(),
+                style_of(AutoEmbedField::Dimension),
+            ),
+            Span::styled(format!("  {}", t().dimension_from_provider()), muted),
+        ]),
+        Line::from(vec![
+            Span::raw(format!(" {}: ", t().label_skip_if_exists())),
+            Span::styled(
+                checkbox(form.skip_if_exists),
+                style_of(AutoEmbedField::SkipIfExists),
+            ),
+        ]),
+        Line::from(vec![
+            Span::raw(format!(" {}: ", t().label_chunking())),
+            Span::styled(chunking, style_of(AutoEmbedField::Chunking)),
+        ]),
+        Line::from(vec![
+            Span::raw(format!(" {}: ", t().label_chunk_size())),
+            Span::styled(
+                form.chunk_size.to_string(),
+                style_of(AutoEmbedField::ChunkSize),
+            ),
+        ]),
+        Line::from(vec![
+            Span::raw(format!(" {}: ", t().label_overlap())),
+            Span::styled(form.overlap.to_string(), style_of(AutoEmbedField::Overlap)),
+        ]),
+    ];
+    for (line, row) in lines.into_iter().zip(&rows[3..8]) {
+        frame.render_widget(Paragraph::new(line), *row);
+    }
+    let hint = Paragraph::new(format!(
+        " [Enter] {}  [↑/↓] {}  [Space] {}  [Esc] {}",
+        t().key_enable(),
+        t().key_next(),
+        t().key_toggle(),
+        t().key_cancel()
+    ))
+    .style(muted);
+    frame.render_widget(hint, rows[9]);
 }
 
 fn render_embed_test(frame: &mut Frame, area: Rect, state: &RagState, theme: &Theme) {
@@ -845,16 +943,38 @@ fn auto_embed_text(status: Option<&AutoEmbedStatusResponse>) -> String {
             enabled,
             config,
             reembed_pending,
+            reembed_field,
             requires_reconfiguration,
+            reconfiguration_reason,
             ..
-        }) => t().auto_embed_status(
-            *enabled,
-            &config.source_field,
-            &config.target_field,
-            &config.provider,
-            *reembed_pending,
-            requires_reconfiguration.unwrap_or(false),
-        ),
+        }) => {
+            let mut lines = vec![
+                t().auto_embed_status(
+                    *enabled,
+                    &config.source_field,
+                    &config.target_field,
+                    &config.provider,
+                    *reembed_pending,
+                    requires_reconfiguration.unwrap_or(false),
+                ),
+                t().auto_embed_space(
+                    config.model.as_deref(),
+                    config.dimension,
+                    config
+                        .chunking
+                        .as_ref()
+                        .map(|c| (c.mode.as_str(), c.chunk_size, c.overlap)),
+                    config.skip_if_exists,
+                ),
+            ];
+            if let Some(field) = reembed_field {
+                lines.push(t().auto_embed_reembed_field(field));
+            }
+            if let Some(reason) = reconfiguration_reason {
+                lines.push(reason.clone());
+            }
+            lines.join("\n")
+        }
     }
 }
 
@@ -964,11 +1084,46 @@ mod tests {
     fn auto_embed_text_reads_the_nested_config() {
         assert_eq!(
             auto_embed_text(Some(&configured(false, false))),
-            "Bekapcsolva: content -> embedding (vllm)"
+            "Bekapcsolva: content -> embedding (vllm)\nbge-m3, 1024 dim, darabolás nélkül"
         );
         assert_eq!(
             auto_embed_text(Some(&configured(true, true))),
-            "Bekapcsolva: content -> embedding (vllm) | újrabeágyazás folyamatban | a szolgáltató megszűnt: kapcsold be újra"
+            "Bekapcsolva: content -> embedding (vllm) | újrabeágyazás folyamatban | a szolgáltató megszűnt: kapcsold be újra\nbge-m3, 1024 dim, darabolás nélkül"
+        );
+        // The shadow field of a running re-embed, the server's reason, the
+        // chunking and the skip flag
+        let AutoEmbedStatusResponse::Configured {
+            mut config,
+            reembed_pending,
+            requires_reconfiguration,
+            ..
+        } = configured(true, true)
+        else {
+            unreachable!()
+        };
+        config.chunking = Some(ironbase_mcp_types::responses::AutoEmbedChunking {
+            mode: "markdown".to_string(),
+            chunk_size: 800,
+            overlap: 80,
+        });
+        config.skip_if_exists = true;
+        config.model = None;
+        config.dimension = None;
+        let status = AutoEmbedStatusResponse::Configured {
+            collection: "kb".to_string(),
+            enabled: false,
+            config,
+            reembed_pending,
+            reembed_field: Some("embedding__next".to_string()),
+            requires_reconfiguration,
+            reconfiguration_reason: Some("provider 'vllm' was removed".to_string()),
+        };
+        assert_eq!(
+            auto_embed_text(Some(&status)),
+            "Beállítva, kikapcsolva: content -> embedding (vllm) | újrabeágyazás folyamatban | a szolgáltató megszűnt: kapcsold be újra\n\
+             ismeretlen modell, ? dim, darabolás: markdown 800/80, meglévő vektort megtart\n\
+             Újrabeágyazás ide: embedding__next\n\
+             provider 'vllm' was removed"
         );
         let none = AutoEmbedStatusResponse::NotConfigured {
             collection: "kb".to_string(),

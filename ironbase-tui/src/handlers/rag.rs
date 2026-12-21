@@ -4,12 +4,12 @@ use crate::app::{App, OpenModal, RagState};
 use crate::i18n::{t, Op};
 use crate::runtime::{Slot, Update};
 use crate::state::open_state;
+use crate::state::rag::AutoEmbedForm;
 use crate::widgets::{push_digits, Input};
 use crossterm::event::{KeyCode, KeyModifiers};
 use ironbase_mcp_types::params::{
-    AutoEmbedEnableParams, AutoEmbedStatusParams, EmbedTextParams, JobListParams, NoParams,
-    RagCollectionCreateParams, RagCollectionStatsParams, RagDocumentImportParams,
-    RagLoadAllChunksParams,
+    AutoEmbedStatusParams, EmbedTextParams, JobListParams, NoParams, RagCollectionCreateParams,
+    RagCollectionStatsParams, RagDocumentImportParams, RagLoadAllChunksParams,
 };
 use ironbase_mcp_types::responses::{EmbedCacheStatsResponse, RagCollectionCreateResponse};
 use ironbase_mcp_types::tools::{
@@ -74,6 +74,10 @@ pub(crate) async fn handle_rag_key_async(app: &mut App, key: KeyCode, modifiers:
                 open_state!(app, Rag).creating = false;
                 return;
             }
+            if open_state!(app, Rag).auto_embed_form.is_some() {
+                open_state!(app, Rag).auto_embed_form = None;
+                return;
+            }
             if open_state!(app, Rag).chunks.is_some() {
                 open_state!(app, Rag).chunks = None;
                 return;
@@ -89,13 +93,16 @@ pub(crate) async fn handle_rag_key_async(app: &mut App, key: KeyCode, modifiers:
         (KeyCode::Tab, KeyModifiers::NONE)
             if !open_state!(app, Rag).creating
                 && open_state!(app, Rag).models_mode == 0
+                && open_state!(app, Rag).auto_embed_form.is_none()
                 && open_state!(app, Rag).active_tab != RagTab::Search
                 && open_state!(app, Rag).active_tab != RagTab::Import =>
         {
             open_state!(app, Rag).next_tab();
         }
         (KeyCode::BackTab, _)
-            if !open_state!(app, Rag).creating && open_state!(app, Rag).models_mode == 0 =>
+            if !open_state!(app, Rag).creating
+                && open_state!(app, Rag).models_mode == 0
+                && open_state!(app, Rag).auto_embed_form.is_none() =>
         {
             open_state!(app, Rag).prev_tab();
         }
@@ -557,6 +564,10 @@ pub(crate) async fn handle_rag_collections_key(
 
 /// Models tab key handler
 pub(crate) async fn handle_rag_models_key(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
+    if open_state!(app, Rag).auto_embed_form.is_some() {
+        return handle_auto_embed_form_key(app, key, modifiers);
+    }
+
     // If in test mode
     if open_state!(app, Rag).models_mode == 1 {
         match (key, modifiers) {
@@ -616,67 +627,13 @@ pub(crate) async fn handle_rag_models_key(app: &mut App, key: KeyCode, modifiers
         (KeyCode::Up, _) | (KeyCode::Char('k'), _) => open_state!(app, Rag).model_up(),
         (KeyCode::Down, _) | (KeyCode::Char('j'), _) => open_state!(app, Rag).model_down(),
 
-        // Enable auto-embed
+        // The auto-embedding form, from the collection's configuration
         (KeyCode::Char('e'), _) => {
-            // One request at a time: a second `e` would cancel the first
-            if app.tasks.writing() {
-                return;
-            }
-            let Some(db) = app.db.clone() else {
-                return;
-            };
-            let collection = open_state!(app, Rag).collection.clone();
-            let args = AutoEmbedEnableParams {
-                collection: collection.clone(),
-                source_field: "content".to_string(),
-                target_field: "embedding".to_string(),
-                provider: open_state!(app, Rag).selected_provider(),
-                model: None,
-                dimension: None,
-                skip_if_exists: false,
-                chunking: None,
-            };
-            open_state!(app, Rag).is_loading = true;
-            open_state!(app, Rag).error = None;
-
-            // In the background: the server probes the provider first
-            app.tasks.spawn_write(async move {
-                let response = db.call::<AutoEmbedEnable>(&args).await;
-                let status = match response {
-                    Ok(_) => Some(load_auto_embed_status(&db, &collection).await),
-                    Err(_) => None,
-                };
-                Box::new(move |app: &mut App| {
-                    let Some(state) = app.rag_state_mut() else {
-                        return;
-                    };
-                    state.is_loading = false;
-                    let response = match response {
-                        Ok(response) => response,
-                        Err(e) => {
-                            state.error = Some(format!("{}", e));
-                            return;
-                        }
-                    };
-                    // What the server started (backfill / re-embed) and
-                    // why the vectors may differ, not a bare "enabled"
-                    let mut message = response
-                        .message
-                        .unwrap_or_else(|| t().auto_embed_enabled().to_string());
-                    if let Some(job_id) = response.backfill_job_id {
-                        message.push_str(&t().job_suffix(&job_id));
-                    }
-                    if let Some(warning) = response.warning {
-                        message.push_str(&t().warning_suffix(&warning));
-                    }
-                    state.message = Some(message);
-                    match status {
-                        Some(Ok(status)) => state.auto_embed_config = Some(status),
-                        Some(Err(e)) => state.error = Some(t().failed(Op::LoadAutoEmbedStatus, &e)),
-                        None => {}
-                    }
-                }) as Update
-            });
+            let form = AutoEmbedForm::new(open_state!(app, Rag).auto_embed_config.as_ref());
+            let state = open_state!(app, Rag);
+            state.auto_embed_form = Some(form);
+            state.error = None;
+            state.message = None;
         }
 
         // Disable auto-embed (with confirmation)
@@ -774,4 +731,92 @@ fn rag_created_message(response: &RagCollectionCreateResponse) -> String {
         response.config.dimension,
         &response.config.provider,
     )
+}
+
+/// The auto-embedding form: Tab/↓ and Shift+Tab/↑ move, Space switches,
+/// Enter enables (Esc: the modal's handler)
+fn handle_auto_embed_form_key(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
+    let Some(form) = open_state!(app, Rag).auto_embed_form.as_mut() else {
+        return;
+    };
+    match key {
+        KeyCode::Enter => return enable_auto_embed(app),
+        KeyCode::Tab | KeyCode::Down => form.next_field(),
+        KeyCode::BackTab | KeyCode::Up => form.prev_field(),
+        KeyCode::Char(' ') if form.input_mut().is_none() && form.number_mut().is_none() => {
+            form.toggle()
+        }
+        KeyCode::Char(c) if form.number_mut().is_some() => {
+            let number = form.number_mut().unwrap();
+            *number = push_digits(*number, &c.to_string());
+        }
+        KeyCode::Backspace if form.number_mut().is_some() => {
+            *form.number_mut().unwrap() /= 10;
+        }
+        _ => {
+            open_state!(app, Rag).handle_text_input(Input::Key(key, modifiers));
+            return;
+        }
+    }
+    open_state!(app, Rag).error = None;
+}
+
+/// Enable auto-embedding with the form, in the background; on success the
+/// form closes and the status reloads
+fn enable_auto_embed(app: &mut App) {
+    // One request at a time: a second Enter would cancel the first
+    if app.tasks.writing() {
+        return;
+    }
+    let Some(db) = app.db.clone() else {
+        return;
+    };
+    let state = open_state!(app, Rag);
+    let collection = state.collection.clone();
+    let Some(ref form) = state.auto_embed_form else {
+        return;
+    };
+    let args = form.params(&collection, state.selected_provider());
+    state.is_loading = true;
+    state.error = None;
+
+    // In the background: the server probes the provider first
+    app.tasks.spawn_write(async move {
+        let response = db.call::<AutoEmbedEnable>(&args).await;
+        let status = match response {
+            Ok(_) => Some(load_auto_embed_status(&db, &collection).await),
+            Err(_) => None,
+        };
+        Box::new(move |app: &mut App| {
+            let Some(state) = app.rag_state_mut() else {
+                return;
+            };
+            state.is_loading = false;
+            let response = match response {
+                Ok(response) => response,
+                Err(e) => {
+                    state.error = Some(format!("{}", e));
+                    return;
+                }
+            };
+            state.auto_embed_form = None;
+            // What the server started (backfill / re-embed) and
+            // why the vectors may differ, not a bare "enabled"
+            let mut message = response
+                .message
+                .unwrap_or_else(|| t().auto_embed_enabled().to_string());
+            if let Some(job_id) = response.backfill_job_id {
+                message.push_str(&t().job_suffix(&job_id));
+            }
+            if let Some(warning) = response.warning {
+                message.push_str(&t().warning_suffix(&warning));
+            }
+            state.message = Some(message);
+            match status {
+                Some(Ok(status)) => state.auto_embed_config = Some(status),
+                Some(Err(e)) => state.error = Some(t().failed(Op::LoadAutoEmbedStatus, &e)),
+                None => {}
+            }
+        }) as Update
+    });
 }
