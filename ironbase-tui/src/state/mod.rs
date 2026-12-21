@@ -3,6 +3,7 @@
 //! This module contains all the state structs and enums for the TUI application.
 //! The main App struct remains in app.rs and imports from this module.
 
+pub mod bulk;
 pub mod connect;
 pub mod database;
 pub mod distinct;
@@ -20,6 +21,7 @@ pub mod types;
 pub mod vector;
 
 // Re-export all types for convenience
+pub use bulk::*;
 pub use connect::*;
 pub use database::*;
 pub use distinct::*;

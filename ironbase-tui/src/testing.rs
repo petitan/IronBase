@@ -10,8 +10,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ironbase_mcp_types::params::{
     AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams, CollectionRenameParams,
     DeleteParams, FulltextSearchParams, IndexCreateArgs, IndexDropParams, IndexListParams,
-    InsertOneParams, SchemaGetParams, SchemaSetParams, SearchParams, UpdateOneParams,
-    VectorSearchParams,
+    InsertManyParams, InsertOneParams, SchemaGetParams, SchemaSetParams, SearchParams,
+    UpdateManyParams, UpdateOneParams, VectorSearchParams,
 };
 use ironbase_mcp_types::responses::{
     AutoEmbedStatusResponse, BTreeIndexCreated, CollectionCreateResponse, CollectionDropResponse,
@@ -19,20 +19,20 @@ use ironbase_mcp_types::responses::{
     DeleteResponse, DistinctResponse, EmbedModelsListResponse, FindResponse, Flag, FulltextHit,
     FulltextIndexCreated, FulltextSearchResponse, FuzzyIndexCreated, HnswParams,
     IndexCreateResponse, IndexDropResponse, IndexListAll, IndexListResponse,
-    IndexStatsRefreshResponse, InsertOneResponse, MatchScope, ModelInfo, SchemaGetResponse,
-    SchemaSetResponse, ScorePosition, SearchBody, SearchDocument, SearchPassage, SearchResponse,
-    SearchVerdict, TypedIndexList, UpdateOneResponse, VectorIndexCreated, VectorSearchHit,
-    VectorSearchResponse,
+    IndexStatsRefreshResponse, InsertManyResponse, InsertOneResponse, MatchScope, ModelInfo,
+    SchemaGetResponse, SchemaSetResponse, ScorePosition, SearchBody, SearchDocument, SearchPassage,
+    SearchResponse, SearchVerdict, TypedIndexList, UpdateManyResponse, UpdateOneResponse,
+    VectorIndexCreated, VectorSearchHit, VectorSearchResponse,
 };
 use ironbase_mcp_types::tools::{
     AutoEmbedStatus, CollectionCreate, CollectionDrop, CollectionList, CollectionRename, Count,
-    DeleteOne, Distinct, EmbedModelsList, Find, FindWithHint, FulltextSearch, IndexCreate,
-    IndexDrop, IndexList, IndexStatsRefresh, InsertOne, SchemaGet, SchemaSet, Search, UpdateOne,
-    VectorSearch,
+    DeleteMany, DeleteOne, Distinct, EmbedModelsList, Find, FindWithHint, FulltextSearch,
+    IndexCreate, IndexDrop, IndexList, IndexStatsRefresh, InsertMany, InsertOne, SchemaGet,
+    SchemaSet, Search, UpdateMany, UpdateOne, VectorSearch,
 };
 use ironbase_mcp_types::Tool;
 use ratatui::{backend::TestBackend, Terminal};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -181,25 +181,83 @@ impl FakeServer {
     }
 
     fn update_one(&self, p: UpdateOneParams) -> Result<Value, String> {
-        let (matched_count, modified_count) = self.with_docs(&p.collection, |docs| {
-            let Some(doc) = docs.iter_mut().find(|doc| matches(doc, &p.filter)) else {
-                return (0, 0);
-            };
-            let before = doc.clone();
-            if let Some(set) = p.update["$set"].as_object() {
-                for (k, v) in set {
-                    doc[k] = v.clone();
-                }
-            }
-            (1, u64::from(*doc != before))
-        })?;
+        let (matched_count, modified_count, upserted_id) =
+            self.with_docs(&p.collection, |docs| {
+                let Some(doc) = docs.iter_mut().find(|doc| matches(doc, &p.filter)) else {
+                    if !p.upsert {
+                        return (0, 0, None);
+                    }
+                    // As the server: the filter's plain fields, then the `$set`
+                    let mut doc = json!({});
+                    for (k, v) in p.filter.as_object().into_iter().flatten() {
+                        if !k.starts_with('$') && !v.is_object() {
+                            doc[k] = v.clone();
+                        }
+                    }
+                    apply_set(&mut doc, &p.update);
+                    let next = docs.iter().filter_map(|d| d["_id"].as_i64()).max();
+                    doc["_id"] = Value::from(next.map_or(1, |n| n + 1));
+                    let id = doc["_id"].to_string();
+                    docs.push(doc);
+                    return (0, 0, Some(id));
+                };
+                let before = doc.clone();
+                apply_set(doc, &p.update);
+                (1, u64::from(*doc != before), None)
+            })?;
         to_result(UpdateOneResponse {
             matched_count,
             modified_count,
-            upserted_id: None,
+            upserted_id,
             auto_embedded: None,
             auto_embedded_count: None,
             auto_embed_error: None,
+        })
+    }
+
+    fn update_many(&self, p: UpdateManyParams) -> Result<Value, String> {
+        let (matched_count, modified_count) = self.with_docs(&p.collection, |docs| {
+            let (mut matched, mut modified) = (0, 0);
+            for doc in docs.iter_mut().filter(|doc| matches(doc, &p.filter)) {
+                let before = doc.clone();
+                apply_set(doc, &p.update);
+                matched += 1;
+                modified += u64::from(*doc != before);
+            }
+            (matched, modified)
+        })?;
+        to_result(UpdateManyResponse {
+            matched_count,
+            modified_count,
+            auto_embedded_count: None,
+            auto_embed_error: None,
+        })
+    }
+
+    fn delete_many(&self, p: DeleteParams) -> Result<Value, String> {
+        let deleted_count = self.with_docs(&p.collection, |docs| {
+            let before = docs.len();
+            docs.retain(|doc| !matches(doc, &p.filter));
+            (before - docs.len()) as u64
+        })?;
+        to_result(DeleteResponse { deleted_count })
+    }
+
+    fn insert_many(&self, p: InsertManyParams) -> Result<Value, String> {
+        let mut inserted_ids = Vec::new();
+        for document in p.documents {
+            let inserted: InsertOneResponse =
+                serde_json::from_value(self.insert_one(InsertOneParams {
+                    collection: p.collection.clone(),
+                    document,
+                })?)
+                .map_err(|e| e.to_string())?;
+            inserted_ids.push(inserted.inserted_id);
+        }
+        to_result(InsertManyResponse {
+            inserted_count: inserted_ids.len(),
+            inserted_ids,
+            auto_embedded_count: None,
         })
     }
 
@@ -363,7 +421,7 @@ impl FakeServer {
         })
     }
 
-    fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+    pub(crate) fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
         self.calls
             .lock()
             .unwrap()
@@ -459,6 +517,9 @@ impl FakeServer {
             InsertOne::NAME => self.insert_one(parse(args)?),
             UpdateOne::NAME => self.update_one(parse(args)?),
             DeleteOne::NAME => self.delete_one(parse(args)?),
+            UpdateMany::NAME => self.update_many(parse(args)?),
+            DeleteMany::NAME => self.delete_many(parse(args)?),
+            InsertMany::NAME => self.insert_many(parse(args)?),
             CollectionCreate::NAME => self.collection_create(parse(args)?),
             CollectionDrop::NAME => self.collection_drop(parse(args)?),
             CollectionRename::NAME => self.collection_rename(parse(args)?),
@@ -610,6 +671,15 @@ fn matches(doc: &Value, filter: &Value) -> bool {
             _ => doc.get(k) == Some(v),
         })
     })
+}
+
+/// The top-level fields of an update's `$set`
+fn apply_set(doc: &mut Value, update: &Value) {
+    if let Some(set) = update["$set"].as_object() {
+        for (k, v) in set {
+            doc[k] = v.clone();
+        }
+    }
 }
 
 /// An inclusion projection of top-level fields (`_id` always kept); no

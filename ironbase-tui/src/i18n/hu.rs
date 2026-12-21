@@ -437,6 +437,92 @@ impl Messages for Hu {
     fn distinct_hint(&self) -> &'static str {
         "Pontozott mezőnév is megadható (cím.város)"
     }
+    fn bulk_title(&self, collection: &str) -> String {
+        format!("Tömeges írás: {collection}")
+    }
+    fn bulk_op(&self, op: crate::state::BulkOp) -> &'static str {
+        match op {
+            crate::state::BulkOp::Update => "Módosítás (update_many)",
+            crate::state::BulkOp::Delete => "Törlés (delete_many)",
+            crate::state::BulkOp::Insert => "Beszúrás (insert_many)",
+        }
+    }
+    fn bulk_hint(&self) -> &'static str {
+        "A ^S előbb megszámolja az érintett dokumentumokat, és csak megerősítés után ír"
+    }
+    fn bulk_delete_hint(&self) -> &'static str {
+        "A szűrőnek megfelelő összes dokumentum törlődik. Üres szűrő: a kollekció minden dokumentuma."
+    }
+    fn bulk_every_document(&self) -> &'static str {
+        "(üres: minden dokumentum)"
+    }
+    fn bulk_nothing_matches(&self) -> &'static str {
+        "Egy dokumentum sem felel meg a szűrőnek – nincs mit írni"
+    }
+    fn bulk_updated(&self, matched: u64, modified: u64) -> String {
+        format!("{matched} dokumentum egyezett, {modified} módosult")
+    }
+    fn bulk_deleted(&self, count: u64) -> String {
+        format!("{count} dokumentum törölve")
+    }
+    fn bulk_inserted(&self, count: usize) -> String {
+        format!("{count} dokumentum beszúrva")
+    }
+    fn bulk_vector_stale(&self, error: &dyn Display) -> String {
+        format!("Az írás megtörtént, de az újrabeágyazás hibázott (a vektorok elavultak): {error}")
+    }
+    fn confirm_bulk_title(&self) -> &'static str {
+        "Tömeges írás megerősítése"
+    }
+    fn confirm_bulk_write(
+        &self,
+        collection: &str,
+        write: &crate::state::BulkWrite,
+        count: u64,
+    ) -> String {
+        use crate::state::BulkWrite;
+        match write {
+            BulkWrite::UpdateMany { .. } => {
+                format!("{collection}: {count} dokumentum módosul (update_many).")
+            }
+            BulkWrite::Upsert { .. } if count == 0 => format!(
+                "{collection}: egy dokumentum sem felel meg a szűrőnek, egy új dokumentum jön létre (upsert)."
+            ),
+            BulkWrite::Upsert { .. } => format!(
+                "{collection}: {count} egyező dokumentumból csak az első módosul (update_one, upsert)."
+            ),
+            BulkWrite::DeleteMany { .. } => format!(
+                "{collection}: {count} dokumentum törlődik (delete_many). Ez nem vonható vissza!"
+            ),
+            BulkWrite::InsertMany { .. } => {
+                format!("{collection}: {count} dokumentum beszúrása (insert_many).")
+            }
+        }
+    }
+    fn key_preview(&self) -> &'static str {
+        "Előnézet"
+    }
+    fn key_operation(&self) -> &'static str {
+        "Művelet"
+    }
+    fn label_operation(&self) -> &'static str {
+        "Művelet"
+    }
+    fn label_filter(&self) -> &'static str {
+        "Szűrő"
+    }
+    fn label_update(&self) -> &'static str {
+        "Módosítás"
+    }
+    fn label_documents(&self) -> &'static str {
+        "Dokumentumok (JSON tömb)"
+    }
+    fn documents_must_be_array(&self) -> &'static str {
+        "A dokumentumok nem üres JSON tömbben legyenek: [{...}, {...}]"
+    }
+    fn array_item_must_be_object(&self, position: usize) -> String {
+        format!("A(z) {position}. elem nem JSON objektum")
+    }
     fn schema_title(&self, collection: &str) -> String {
         format!("Séma: {collection}")
     }
@@ -1842,6 +1928,7 @@ impl Messages for Hu {
             Action::RenameCollection => "Kollekció átnevezése",
             Action::Schema => "Séma (JSON Schema) szerkesztése",
             Action::Distinct => "Egy mező egyedi értékei (distinct)",
+            Action::BulkWrite => "Tömeges írás (update/delete/insert_many, upsert)",
             Action::Indexes => "Indexkezelés",
             Action::Query => "Lekérdezés (JSON)",
             Action::Export => "Kollekció exportálása",

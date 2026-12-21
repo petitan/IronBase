@@ -3,6 +3,7 @@
 pub mod acl;
 pub mod actions;
 pub mod api_key;
+pub mod bulk;
 pub mod confirm;
 pub mod connect;
 pub mod database;

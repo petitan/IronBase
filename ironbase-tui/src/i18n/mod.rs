@@ -258,6 +258,31 @@ pub trait Messages: Sync + sealed::Sealed {
     fn distinct_filter(&self, filter: &str) -> String;
     fn distinct_no_filter(&self) -> &'static str;
     fn distinct_hint(&self) -> &'static str;
+    fn bulk_title(&self, collection: &str) -> String;
+    fn bulk_op(&self, op: crate::state::BulkOp) -> &'static str;
+    fn bulk_hint(&self) -> &'static str;
+    fn bulk_delete_hint(&self) -> &'static str;
+    fn bulk_every_document(&self) -> &'static str;
+    fn bulk_nothing_matches(&self) -> &'static str;
+    fn bulk_updated(&self, matched: u64, modified: u64) -> String;
+    fn bulk_deleted(&self, count: u64) -> String;
+    fn bulk_inserted(&self, count: usize) -> String;
+    fn bulk_vector_stale(&self, error: &dyn Display) -> String;
+    fn confirm_bulk_title(&self) -> &'static str;
+    fn confirm_bulk_write(
+        &self,
+        collection: &str,
+        write: &crate::state::BulkWrite,
+        count: u64,
+    ) -> String;
+    fn key_preview(&self) -> &'static str;
+    fn key_operation(&self) -> &'static str;
+    fn label_operation(&self) -> &'static str;
+    fn label_filter(&self) -> &'static str;
+    fn label_update(&self) -> &'static str;
+    fn label_documents(&self) -> &'static str;
+    fn documents_must_be_array(&self) -> &'static str;
+    fn array_item_must_be_object(&self, position: usize) -> String;
     fn schema_title(&self, collection: &str) -> String;
     fn schema_hint(&self) -> &'static str;
     fn schema_conflict(&self) -> &'static str;
@@ -959,7 +984,18 @@ mod tests {
     #[test]
     fn test_modal_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 81] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 92] = [
+            |m| m.bulk_hint(),
+            |m| m.bulk_delete_hint(),
+            |m| m.bulk_every_document(),
+            |m| m.bulk_nothing_matches(),
+            |m| m.confirm_bulk_title(),
+            |m| m.key_preview(),
+            |m| m.key_operation(),
+            |m| m.label_operation(),
+            |m| m.label_filter(),
+            |m| m.label_update(),
+            |m| m.label_documents(),
             |m| m.distinct_no_filter(),
             |m| m.distinct_hint(),
             |m| m.schema_hint(),
@@ -1045,6 +1081,43 @@ mod tests {
         for text in fixed {
             assert_ne!(text(hu), text(en));
         }
+        // The bulk write texts with values, every write kind
+        use crate::state::{BulkOp, BulkWrite};
+        for op in [BulkOp::Update, BulkOp::Delete, BulkOp::Insert] {
+            assert_ne!(hu.bulk_op(op), en.bulk_op(op));
+        }
+        let (filter, update) = (serde_json::json!({}), serde_json::json!({}));
+        for write in [
+            BulkWrite::UpdateMany {
+                filter: filter.clone(),
+                update: update.clone(),
+            },
+            BulkWrite::Upsert {
+                filter: filter.clone(),
+                update,
+            },
+            BulkWrite::DeleteMany { filter },
+            BulkWrite::InsertMany { documents: vec![] },
+        ] {
+            for count in [0, 1, 2] {
+                let (h, e) = (
+                    hu.confirm_bulk_write("c", &write, count),
+                    en.confirm_bulk_write("c", &write, count),
+                );
+                assert_ne!(h, e);
+                assert!(h.starts_with("c: ") && e.starts_with("c: "), "{h} / {e}");
+            }
+        }
+        assert_eq!(en.bulk_deleted(1), "1 document deleted");
+        assert_eq!(en.bulk_inserted(2), "2 documents inserted");
+        assert_ne!(hu.bulk_updated(1, 2), en.bulk_updated(1, 2));
+        assert_ne!(hu.bulk_vector_stale(&"x"), en.bulk_vector_stale(&"x"));
+        assert_ne!(
+            hu.array_item_must_be_object(2),
+            en.array_item_must_be_object(2)
+        );
+        assert_ne!(hu.documents_must_be_array(), en.documents_must_be_array());
+        assert_ne!(hu.bulk_title("c"), en.bulk_title("c"));
         assert_ne!(
             hu.confirm_drop_collection("a", 2),
             en.confirm_drop_collection("a", 2)

@@ -13,22 +13,24 @@ use crate::runtime::{Slot, Tasks, Update};
 use crate::state::index::IndexEntry;
 use crate::state::insert::managed_fields;
 use crate::state::open_state;
+use crate::state::BulkWrite;
 use crate::theme::{Theme, ThemeName};
 use ironbase_mcp_types::params::{
     AggregateParams, AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams,
-    CollectionDropParams, CollectionRenameParams, DbOpenParams, DeleteParams, DistinctParams,
-    ExplainParams, FindParams, FindWithHintParams, IndexCreateArgs, IndexCreateParams,
-    IndexDropParams, IndexListParams, InsertOneParams, JobCancelParams, JobListParams, NoParams,
-    SchemaGetParams, SchemaSetParams, ScriptExecParams, ScriptHistoryParams, ScriptListParams,
-    ScriptNameParams, ScriptSaveParams, ScriptVersionParams, UpdateOneParams,
+    CollectionDropParams, CollectionRenameParams, CountParams, DbOpenParams, DeleteParams,
+    DistinctParams, ExplainParams, FindParams, FindWithHintParams, IndexCreateArgs,
+    IndexCreateParams, IndexDropParams, IndexListParams, InsertManyParams, InsertOneParams,
+    JobCancelParams, JobListParams, NoParams, SchemaGetParams, SchemaSetParams, ScriptExecParams,
+    ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams, ScriptVersionParams,
+    UpdateManyParams, UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
     Aggregate, AutoEmbedDisable, AutoEmbedStatus, CollectionCreate, CollectionDrop,
-    CollectionRename, DbOpen, DbStats, DeleteOne, Distinct, EmbedCacheClear, EmbedJobCancel,
-    EmbedJobList, Explain, Find, FindWithHint, IndexCreate, IndexDrop, IndexStatsRefresh,
-    InsertOne, SchemaGet, SchemaSet, ScriptDelete, ScriptExec, ScriptGet, ScriptHistory,
-    ScriptList, ScriptRollback, ScriptSave, UpdateOne,
+    CollectionRename, Count, DbOpen, DbStats, DeleteMany, DeleteOne, Distinct, EmbedCacheClear,
+    EmbedJobCancel, EmbedJobList, Explain, Find, FindWithHint, IndexCreate, IndexDrop,
+    IndexStatsRefresh, InsertMany, InsertOne, SchemaGet, SchemaSet, ScriptDelete, ScriptExec,
+    ScriptGet, ScriptHistory, ScriptList, ScriptRollback, ScriptSave, UpdateMany, UpdateOne,
 };
 use serde_json::Value;
 use std::cell::Cell;
@@ -610,6 +612,7 @@ impl App {
         Distinct,
         crate::state::DistinctState
     );
+    modal_state!(bulk_state, bulk_state_mut, Bulk, crate::state::BulkState);
     modal_state!(
         listener_state,
         listener_state_mut,
@@ -1349,6 +1352,152 @@ impl App {
             collection,
             self.active_filter.clone(),
         )));
+    }
+
+    /// Open the bulk write modal on the selected collection; its filter
+    /// starts as the browser's active filter
+    pub fn open_bulk(&mut self) {
+        let Some(collection) = self.current_collection_name().map(String::from) else {
+            self.set_error(t().no_collection_selected());
+            return;
+        };
+        self.open_modal = Some(OpenModal::Bulk(crate::state::BulkState::new(
+            collection,
+            self.active_filter.as_ref(),
+        )));
+    }
+
+    /// Check the bulk write, count the documents it changes (`count`) and
+    /// ask for confirmation; nothing to change is said in the modal
+    pub async fn preview_bulk_write_async(&mut self) {
+        let state = open_state!(self, Bulk);
+        let write = match state.prepare() {
+            Ok(write) => write,
+            Err(message) => {
+                state.error = Some(message);
+                state.result = None;
+                return;
+            }
+        };
+        let collection = state.collection.clone();
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+        let count = match (&write, write.filter()) {
+            (BulkWrite::InsertMany { documents }, _) => documents.len() as u64,
+            (_, Some(filter)) => {
+                let args = CountParams {
+                    collection: collection.clone(),
+                    query: filter.clone(),
+                };
+                match db.call::<Count>(&args).await {
+                    Ok(counted) => counted.count,
+                    Err(e) => {
+                        let state = open_state!(self, Bulk);
+                        state.error = Some(t().failed(Op::Count, &e));
+                        state.result = None;
+                        return;
+                    }
+                }
+            }
+            (_, None) => 0,
+        };
+        // An upsert with no match inserts: only update and delete can have
+        // nothing to do
+        if count == 0
+            && matches!(
+                write,
+                BulkWrite::UpdateMany { .. } | BulkWrite::DeleteMany { .. }
+            )
+        {
+            let state = open_state!(self, Bulk);
+            state.error = None;
+            state.result = Some(t().bulk_nothing_matches().to_string());
+            return;
+        }
+        self.open_confirm(ConfirmState::bulk_write(collection, write, count));
+    }
+
+    /// Run a confirmed bulk write; the outcome goes to the bulk modal (back
+    /// under the closed confirm dialog) and the status bar
+    async fn do_bulk_write_async(&mut self, collection: String, write: BulkWrite) {
+        let Some(db) = &self.db else {
+            self.set_error(t().no_database());
+            return;
+        };
+        let outcome: anyhow::Result<(String, Option<String>)> = match write {
+            BulkWrite::UpdateMany { filter, update } => {
+                let args = UpdateManyParams {
+                    collection,
+                    filter,
+                    update,
+                };
+                db.call::<UpdateMany>(&args).await.map(|updated| {
+                    (
+                        t().bulk_updated(updated.matched_count, updated.modified_count),
+                        updated.auto_embed_error,
+                    )
+                })
+            }
+            BulkWrite::Upsert { filter, update } => {
+                let args = UpdateOneParams {
+                    collection,
+                    filter,
+                    update,
+                    upsert: true,
+                };
+                db.call::<UpdateOne>(&args).await.map(|updated| {
+                    let message = match &updated.upserted_id {
+                        Some(id) => t().document_inserted(id),
+                        None => t().bulk_updated(updated.matched_count, updated.modified_count),
+                    };
+                    (message, updated.auto_embed_error)
+                })
+            }
+            BulkWrite::DeleteMany { filter } => {
+                let args = DeleteParams { collection, filter };
+                db.call::<DeleteMany>(&args)
+                    .await
+                    .map(|deleted| (t().bulk_deleted(deleted.deleted_count), None))
+            }
+            BulkWrite::InsertMany { documents } => {
+                let args = InsertManyParams {
+                    collection,
+                    documents,
+                };
+                db.call::<InsertMany>(&args)
+                    .await
+                    .map(|inserted| (t().bulk_inserted(inserted.inserted_count), None))
+            }
+        };
+        match outcome {
+            Ok((message, vector_error)) => {
+                if let Some(state) = self.bulk_state_mut() {
+                    if state.op == crate::state::BulkOp::Insert {
+                        state.inserted();
+                    }
+                    state.error = vector_error.as_ref().map(|e| t().bulk_vector_stale(e));
+                    state.result = Some(message.clone());
+                }
+                match vector_error {
+                    // The write is stored; only the vectors are stale
+                    Some(e) => self.set_error(t().bulk_vector_stale(&e)),
+                    None => self.set_status(message),
+                }
+                self.reload_collections_async().await;
+            }
+            Err(e) => {
+                let message = t().failed(Op::Write, &e);
+                match self.bulk_state_mut() {
+                    Some(state) => {
+                        state.error = Some(message);
+                        state.result = None;
+                    }
+                    None => self.set_error(message),
+                }
+            }
+        }
     }
 
     /// The distinct values of the modal's field (`distinct`), one more than
@@ -2129,6 +2278,9 @@ impl App {
             }
             ConfirmAction::SwitchDatabase { path, create } => {
                 self.switch_http_database_async(&path, create).await;
+            }
+            ConfirmAction::BulkWrite { collection, write } => {
+                self.do_bulk_write_async(collection, write).await;
             }
         }
     }
