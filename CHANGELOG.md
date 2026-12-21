@@ -7,13 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.716, ironbase 0.3.530)
+### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.716, ironbase 0.3.533)
 
 - **Bug:** with `--stdio --config x.toml`, or with `config.toml` only next to the executable (e.g. Claude Desktop launching the binary from another working directory), the `[embedding]` and `[compaction]` sections were not loaded. The embedding / RAG tools ran without an embedding manager, and auto-compaction used its defaults.
 - **Root cause:** `run_stdio_server` read the path straight from the `MCP_CONFIG` env var (default `config.toml` in the working directory), in two places. `--config` is parsed into `cli.config`, but only the HTTP path copied it into `MCP_CONFIG`, after the stdio branch had returned. The executable-directory fallback lived only in the HTTP loader (`load_config`).
 - **Fix:** one shared helper, `http_server::resolve_config_path`, resolves the path for both modes: the requested path (`--config` / `MCP_CONFIG`, default `config.toml` in the working directory) if it exists, else `config.toml` next to the executable. `load_config` uses it; stdio passes `cli.config`, reads the file once and takes `[embedding]` and `[compaction]` from it, and logs the file it loaded. An unreadable or unparsable file is reported on stderr (it was silently treated as absent); stdio still starts on defaults, while HTTP mode exits as before.
 - **Docs:** the header of `mcp-server/config.example.toml` (rewritten in #306) said stdio reads only the `MCP_CONFIG` path; it now gives the one lookup order both modes share.
 - **Tests:** `stdio_config_table_uses_cli_config_path` (fails on the old `MCP_CONFIG` lookup; checks the loaded values), `read_config_table_is_none_for_*` (missing file, invalid TOML), `resolve_config_path_*` (requested path, executable-directory fallback, neither exists).
+
+### Added — Tuti TUI: search filter, context block, diagnostics, whole document (tuti-tui 0.3.532)
+
+- The RAG search tab (`Shift+E`) sends a metadata filter (`filter`, JSON; `Tab` reaches it after the limit), asks
+  for the citation-marked context block (`Ctrl+B`, `format: context_block`) and for the diagnostics (`Ctrl+G`,
+  `debug: true`). It shows the context block, the diagnostics and the server's degraded-search notice; a body of
+  the other format is an error, as before.
+- `Ctrl+D` loads every chunk of the selected document in document order (`rag_chunks_load`, adjacent chunks
+  merged) with the collection's text field from its RAG configuration (`content` without one), shown in place
+  of the results until `Esc`.
+- The search tab's help names `Tab` as moving between the fields (it never switched the tab there).
+
+### Added — Tuti TUI: fuzzy search window (tuti-tui 0.3.531)
+
+- Fuzzy (similarity) search from the actions menu (`a` then `z`) on the collection's fuzzy indexes
+  (`fuzzy_search`): `Tab` switches the field, `Ctrl+G` the algorithm, `Ctrl+N` focuses the threshold, `Ctrl+T`
+  asks for the matched value highlighted. Unset algorithm and threshold are left out of the call, so the
+  index's own apply (shown as the placeholder); a threshold outside 0–1 is refused before the call. A hit
+  shows its score, the matched value and a preview of the document.
+
+### Added — Tuti TUI: fulltext and fuzzy index creation, HNSW parameters (tuti-tui 0.3.530)
+
+- The index management create form (`a` then `x`, `n`) makes fulltext and fuzzy indexes too, not only B+ tree
+  ones: `Ctrl+T` switches the kind. Fulltext: language (`none`, the server's default, `hungarian`, `english`,
+  `german`), minimum word length, accent folding. Fuzzy: algorithm (`jaro_winkler`, `levenshtein`,
+  `damerau_levenshtein`) and threshold; a threshold outside 0–1 is refused before the call. The form starts from
+  the server's defaults.
+- The vector index create form (`Shift+V`, create tab) sends `max_vectors` and the HNSW parameters (`m`,
+  `ef_construction`, `ef_search`), starting at the server's defaults; `ironbase-mcp-types` names these defaults
+  (`DEFAULT_HNSW_M`, `DEFAULT_HNSW_EF_CONSTRUCTION`, `DEFAULT_HNSW_EF_SEARCH`; the wire format is unchanged).
+
+### Fixed — Tuti TUI: the vector index form's fields were unreachable (tuti-tui 0.3.530)
+
+- In the vector modal's create tab only the field name could be edited: `Tab`, the key the help named for the next
+  field, was taken by the modal's tab switch before the form saw it, so the dimension (0, which the form refuses)
+  and the metric could not be reached and no vector index could be created from the keyboard. The form's fields
+  are now reached with `↑`/`↓` (`Tab` keeps switching the tab, as on the other two tabs), and the help says so.
+- The dimension's label said "0 = auto", but the server requires a dimension and the form refused 0; the label no
+  longer says it.
 
 ### Added — Tuti TUI: fulltext search options and query analysis (tuti-tui 0.3.529)
 

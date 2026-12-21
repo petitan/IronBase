@@ -1,7 +1,8 @@
 //! Index management state
 
 use crate::state::vector::DistanceMetric;
-use crate::widgets::{Input, InputOutcome, TextInput};
+use crate::widgets::{push_digits, Input, InputOutcome, TextInput};
+use crossterm::event::{KeyCode, KeyModifiers};
 use ironbase_mcp_types::responses::{BTreeIndexStats, IndexListAll};
 
 /// Index statistics for a single index
@@ -115,15 +116,40 @@ impl IndexEntry {
 }
 
 /// Index type
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum IndexKind {
+    #[default]
     BTree,
     Fulltext,
     Fuzzy,
     Vector,
 }
 
+/// `fulltext` index languages, as `index_create` takes them; the first is the
+/// server's default
+pub const FULLTEXT_LANGUAGES: [&str; 4] = ["none", "hungarian", "english", "german"];
+
+/// `fuzzy` index algorithms, as `index_create` takes them; the first is the
+/// server's default
+pub const FUZZY_ALGORITHMS: [&str; 3] = ["jaro_winkler", "levenshtein", "damerau_levenshtein"];
+
+/// The server's default `min_word_length` of a fulltext index
+pub const DEFAULT_MIN_WORD_LENGTH: usize = 2;
+
+/// The server's default `threshold` of a fuzzy index
+pub const DEFAULT_FUZZY_THRESHOLD: &str = "0.8";
+
 impl IndexKind {
+    /// The kind the create form offers after this one (a vector index is
+    /// created in the vector modal)
+    pub fn next_creatable(&self) -> Self {
+        match self {
+            IndexKind::BTree => IndexKind::Fulltext,
+            IndexKind::Fulltext => IndexKind::Fuzzy,
+            IndexKind::Fuzzy | IndexKind::Vector => IndexKind::BTree,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             IndexKind::BTree => "B+",
@@ -143,7 +169,13 @@ pub struct IndexState {
     pub index_entries: Vec<IndexEntry>,
     pub selected_index: usize,
     pub is_creating: bool,
-    pub form_field: usize, // 0 = field name, 1 = compound, 2 = unique, 3 = sparse
+    /// The kind the create form makes (B+ tree, fulltext or fuzzy)
+    pub create_kind: IndexKind,
+    /// The focused form field: 0 = field name, then per kind
+    /// B+ tree: 1 = compound, 2 = unique, 3 = sparse;
+    /// fulltext: 1 = language, 2 = minimum word length, 3 = accent folding;
+    /// fuzzy: 1 = algorithm, 2 = threshold
+    pub form_field: usize,
     pub field_input: TextInput,
     /// Multiple fields for compound index (comma-separated in input, parsed here)
     pub compound_fields: Vec<String>,
@@ -152,6 +184,13 @@ pub struct IndexState {
     pub unique: bool,
     /// Sparse index: only indexes documents where the field exists
     pub sparse: bool,
+    /// Fulltext: index into [`FULLTEXT_LANGUAGES`]
+    pub language_idx: usize,
+    pub min_word_length: usize,
+    pub accent_folding: bool,
+    /// Fuzzy: index into [`FUZZY_ALGORITHMS`]
+    pub algorithm_idx: usize,
+    pub threshold: TextInput,
     pub error: Option<String>,
     pub message: Option<String>,
     /// Detailed statistics for each index
@@ -173,12 +212,18 @@ impl IndexState {
             index_entries: Vec::new(),
             selected_index: 0,
             is_creating: false,
+            create_kind: IndexKind::BTree,
             form_field: 0,
             field_input: TextInput::default(),
             compound_fields: Vec::new(),
             is_compound: false,
             unique: false,
             sparse: false,
+            language_idx: 0,
+            min_word_length: DEFAULT_MIN_WORD_LENGTH,
+            accent_folding: true,
+            algorithm_idx: 0,
+            threshold: TextInput::new(DEFAULT_FUZZY_THRESHOLD),
             error: None,
             message: None,
             statistics: Vec::new(),
@@ -219,28 +264,88 @@ impl IndexState {
     }
 
     pub fn start_create(&mut self) {
+        self.reset_form();
         self.is_creating = true;
+    }
+
+    pub fn cancel_create(&mut self) {
+        self.reset_form();
+        self.is_creating = false;
+    }
+
+    /// The form's values back to their defaults (a B+ tree index)
+    fn reset_form(&mut self) {
+        self.create_kind = IndexKind::BTree;
         self.form_field = 0;
         self.field_input.clear();
         self.compound_fields.clear();
         self.is_compound = false;
         self.unique = false;
         self.sparse = false;
+        self.language_idx = 0;
+        self.min_word_length = DEFAULT_MIN_WORD_LENGTH;
+        self.accent_folding = true;
+        self.algorithm_idx = 0;
+        self.threshold = TextInput::new(DEFAULT_FUZZY_THRESHOLD);
         self.error = None;
     }
 
-    pub fn cancel_create(&mut self) {
-        self.is_creating = false;
-        self.field_input.clear();
-        self.compound_fields.clear();
-        self.is_compound = false;
-        self.unique = false;
-        self.sparse = false;
-        self.error = None;
+    /// The fields of the form for the kind being created
+    pub fn form_field_count(&self) -> usize {
+        match self.create_kind {
+            IndexKind::Fuzzy => 3,
+            _ => 4,
+        }
     }
 
     pub fn next_form_field(&mut self) {
-        self.form_field = (self.form_field + 1) % 4; // 0=fields, 1=compound, 2=unique, 3=sparse
+        self.form_field = (self.form_field + 1) % self.form_field_count();
+    }
+
+    /// Switch the kind to create; the field name stays, a compound list
+    /// is the B+ tree's (the other kinds index one field)
+    pub fn next_create_kind(&mut self) {
+        self.create_kind = self.create_kind.next_creatable();
+        if self.create_kind != IndexKind::BTree {
+            self.is_compound = false;
+        }
+        self.form_field = 0;
+        self.error = None;
+    }
+
+    /// Space on the focused field: toggles or cycles its value
+    pub fn toggle_focused(&mut self) {
+        match (self.create_kind, self.form_field) {
+            (IndexKind::BTree, 1) => self.toggle_compound(),
+            (IndexKind::BTree, 2) => self.toggle_unique(),
+            (IndexKind::BTree, 3) => self.toggle_sparse(),
+            (IndexKind::Fulltext, 1) => {
+                self.language_idx = (self.language_idx + 1) % FULLTEXT_LANGUAGES.len()
+            }
+            (IndexKind::Fulltext, 3) => self.accent_folding = !self.accent_folding,
+            (IndexKind::Fuzzy, 1) => {
+                self.algorithm_idx = (self.algorithm_idx + 1) % FUZZY_ALGORITHMS.len()
+            }
+            _ => {}
+        }
+    }
+
+    pub fn language(&self) -> &'static str {
+        FULLTEXT_LANGUAGES[self.language_idx]
+    }
+
+    pub fn algorithm(&self) -> &'static str {
+        FUZZY_ALGORITHMS[self.algorithm_idx]
+    }
+
+    /// The fuzzy threshold: a number from 0 to 1, or `Err` with the text
+    /// that is not one
+    pub fn parsed_threshold(&self) -> Result<f64, String> {
+        let text = self.threshold.value().trim();
+        match text.parse::<f64>() {
+            Ok(threshold) if (0.0..=1.0).contains(&threshold) => Ok(threshold),
+            _ => Err(text.to_string()),
+        }
     }
 
     pub fn toggle_unique(&mut self) {
@@ -258,16 +363,41 @@ impl IndexState {
     /// An editing key for the field name(s); a change re-parses the fields
     /// and clears the error
     pub fn handle_input(&mut self, input: Input) -> InputOutcome {
-        // The field input is the create form's first field
-        if !self.is_creating || self.form_field != 0 {
+        if !self.is_creating {
             return InputOutcome::Ignored;
         }
-        let outcome = self.field_input.apply(input);
+        let outcome = match (self.create_kind, self.form_field) {
+            // The field input is the create form's first field
+            (_, 0) => {
+                let outcome = self.field_input.apply(input);
+                if outcome == InputOutcome::Changed {
+                    self.parse_fields();
+                }
+                outcome
+            }
+            (IndexKind::Fulltext, 2) => self.edit_min_word_length(input),
+            (IndexKind::Fuzzy, 2) => self.threshold.apply(input),
+            _ => InputOutcome::Ignored,
+        };
         if outcome == InputOutcome::Changed {
-            self.parse_fields();
             self.error = None;
         }
         outcome
+    }
+
+    /// Digits (typed or pasted) and Backspace edit the minimum word length
+    fn edit_min_word_length(&mut self, input: Input) -> InputOutcome {
+        match input {
+            Input::Paste(text) => self.min_word_length = push_digits(self.min_word_length, text),
+            Input::Key(KeyCode::Char(c), modifiers)
+                if c.is_ascii_digit() && !modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                self.min_word_length = push_digits(self.min_word_length, &c.to_string())
+            }
+            Input::Key(KeyCode::Backspace, _) => self.min_word_length /= 10,
+            Input::Key(..) => return InputOutcome::Ignored,
+        }
+        InputOutcome::Changed
     }
 
     /// Parse comma-separated field input into compound_fields

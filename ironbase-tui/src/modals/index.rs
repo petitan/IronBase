@@ -2,9 +2,9 @@
 
 use super::render_modal_frame;
 use crate::i18n::t;
-use crate::state::index::{IndexState, IndexStatistics};
+use crate::state::index::{IndexKind, IndexState, IndexStatistics};
 use crate::theme::Theme;
-use crate::widgets::{marked, selection_mark};
+use crate::widgets::{choice, marked, selection_mark};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
 
@@ -15,9 +15,9 @@ pub fn render(frame: &mut Frame, area: Rect, state: &IndexState, theme: &Theme) 
     // Split into sections
     let chunks = Layout::vertical([
         Constraint::Length(2), // Help text
-        Constraint::Min(6),    // Existing indexes list
+        Constraint::Min(3),    // Existing indexes list
         Constraint::Length(4), // Statistics for selected index
-        Constraint::Length(7), // Create new index form
+        Constraint::Length(8), // Create new index form
         Constraint::Length(1), // Status/error
     ])
     .split(inner);
@@ -243,21 +243,50 @@ fn render_create_form(frame: &mut Frame, area: Rect, state: &IndexState, theme: 
     frame.render_widget(block, area);
 
     let form_chunks = Layout::vertical([
+        Constraint::Length(1), // Index kind
         Constraint::Length(1), // Field name input
-        Constraint::Length(1), // Compound checkbox
-        Constraint::Length(1), // Unique checkbox
-        Constraint::Length(1), // Sparse checkbox
+        Constraint::Length(1), // Option 1
+        Constraint::Length(1), // Option 2
+        Constraint::Length(1), // Option 3
         Constraint::Length(1), // Create button hint
     ])
     .split(inner);
 
-    // Field name input
-    let field_style = if state.is_creating && state.form_field == 0 {
-        Style::default().fg(theme.accent)
-    } else {
-        Style::default().fg(theme.muted)
+    // The style of form field `n`: accented while it has the focus
+    let style_of = |n: usize| {
+        if state.is_creating && state.form_field == n {
+            Style::default().fg(theme.accent)
+        } else {
+            Style::default().fg(theme.muted)
+        }
     };
+    let checkbox = |on: bool| if on { "[X]" } else { "[ ]" };
+    let muted = Style::default().fg(theme.muted);
 
+    // Index kind (Ctrl+T)
+    let mut kind_line = vec![
+        Span::raw(format!(" {} ", t().label_type())),
+        Span::styled("[^T]", Style::default().fg(theme.accent)),
+        Span::raw(":"),
+    ];
+    for (kind, label) in [
+        (IndexKind::BTree, "B+ tree"),
+        (IndexKind::Fulltext, "fulltext"),
+        (IndexKind::Fuzzy, "fuzzy"),
+    ] {
+        let style = if kind == state.create_kind {
+            Style::default().fg(theme.fg).bold()
+        } else {
+            muted
+        };
+        kind_line.push(Span::styled(
+            choice(label, kind == state.create_kind),
+            style,
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(kind_line)), form_chunks[0]);
+
+    // Field name input
     let field_label = if state.is_compound {
         format!(" {}: ", t().label_fields_comma())
     } else {
@@ -265,65 +294,72 @@ fn render_create_form(frame: &mut Frame, area: Rect, state: &IndexState, theme: 
     };
     state.field_input.render_labeled(
         frame,
-        form_chunks[0],
+        form_chunks[1],
         field_label,
-        field_style,
+        style_of(0),
         state.is_creating && state.form_field == 0,
     );
 
-    // Compound checkbox (form_field == 1)
-    let compound_style = if state.is_creating && state.form_field == 1 {
-        Style::default().fg(theme.accent)
-    } else {
-        Style::default().fg(theme.muted)
+    let options: Vec<Line> = match state.create_kind {
+        IndexKind::Fulltext => vec![
+            Line::from(vec![
+                Span::raw(format!(" {}: ", t().label_language())),
+                Span::styled(state.language(), style_of(1)),
+            ]),
+            Line::from(vec![
+                Span::raw(format!(" {}: ", t().label_min_word_length())),
+                Span::styled(state.min_word_length.to_string(), style_of(2)),
+            ]),
+            Line::from(vec![
+                Span::raw(format!(" {}: ", t().label_accent_folding())),
+                Span::styled(checkbox(state.accent_folding), style_of(3)),
+            ]),
+        ],
+        IndexKind::Fuzzy => vec![
+            Line::from(vec![
+                Span::raw(format!(" {}: ", t().label_algorithm())),
+                Span::styled(state.algorithm(), style_of(1)),
+            ]),
+            Line::default(),
+            Line::default(),
+        ],
+        IndexKind::BTree | IndexKind::Vector => vec![
+            Line::from(vec![
+                Span::raw(format!(" {}: ", t().label_compound())),
+                Span::styled(checkbox(state.is_compound), style_of(1)),
+                Span::styled(
+                    if state.is_compound {
+                        t().compound_field_count(state.compound_fields.len())
+                    } else {
+                        String::new()
+                    },
+                    muted,
+                ),
+            ]),
+            Line::from(vec![
+                Span::raw(format!(" {}: ", t().label_unique())),
+                Span::styled(checkbox(state.unique), style_of(2)),
+            ]),
+            Line::from(vec![
+                Span::raw(format!(" {}: ", t().label_sparse())),
+                Span::styled(checkbox(state.sparse), style_of(3)),
+                Span::styled(format!(" {}", t().sparse_hint()), muted),
+            ]),
+        ],
     };
-
-    let compound_checkbox = if state.is_compound { "[X]" } else { "[ ]" };
-    let compound_line = Line::from(vec![
-        Span::raw(format!(" {}: ", t().label_compound())),
-        Span::styled(compound_checkbox, compound_style),
-        Span::styled(
-            if state.is_compound {
-                t().compound_field_count(state.compound_fields.len())
-            } else {
-                String::new()
-            },
-            Style::default().fg(theme.muted),
-        ),
-    ]);
-    frame.render_widget(Paragraph::new(compound_line), form_chunks[1]);
-
-    // Unique checkbox (form_field == 2)
-    let unique_style = if state.is_creating && state.form_field == 2 {
-        Style::default().fg(theme.accent)
-    } else {
-        Style::default().fg(theme.muted)
-    };
-
-    let unique_checkbox = if state.unique { "[X]" } else { "[ ]" };
-    let unique_line = Line::from(vec![
-        Span::raw(format!(" {}: ", t().label_unique())),
-        Span::styled(unique_checkbox, unique_style),
-    ]);
-    frame.render_widget(Paragraph::new(unique_line), form_chunks[2]);
-
-    // Sparse checkbox (form_field == 3)
-    let sparse_style = if state.is_creating && state.form_field == 3 {
-        Style::default().fg(theme.accent)
-    } else {
-        Style::default().fg(theme.muted)
-    };
-
-    let sparse_checkbox = if state.sparse { "[X]" } else { "[ ]" };
-    let sparse_line = Line::from(vec![
-        Span::raw(format!(" {}: ", t().label_sparse())),
-        Span::styled(sparse_checkbox, sparse_style),
-        Span::styled(
-            format!(" {}", t().sparse_hint()),
-            Style::default().fg(theme.muted),
-        ),
-    ]);
-    frame.render_widget(Paragraph::new(sparse_line), form_chunks[3]);
+    for (line, area) in options.into_iter().zip(&form_chunks[2..5]) {
+        frame.render_widget(Paragraph::new(line), *area);
+    }
+    // The fuzzy threshold is an input
+    if state.create_kind == IndexKind::Fuzzy {
+        state.threshold.render_labeled(
+            frame,
+            form_chunks[3],
+            format!(" {}: ", t().label_threshold()),
+            style_of(2),
+            state.is_creating && state.form_field == 2,
+        );
+    }
 
     // Create hint
     if state.is_creating {
@@ -333,8 +369,8 @@ fn render_create_form(frame: &mut Frame, area: Rect, state: &IndexState, theme: 
             t().key_next(),
             t().key_cancel()
         ))
-        .style(Style::default().fg(theme.muted));
-        frame.render_widget(hint, form_chunks[4]);
+        .style(muted);
+        frame.render_widget(hint, form_chunks[5]);
     }
 }
 

@@ -1,11 +1,48 @@
 //! RAG & Embedding state
 
 use crate::widgets::{push_digits, Input, InputOutcome, TextArea, TextInput};
+use ironbase_mcp_types::params::SearchParams;
 use ironbase_mcp_types::responses::{
     AutoEmbedStatusResponse, EmbedCacheStatsResponse, EmbedTextResponse, JobInfo, ModelInfo,
-    RagCollectionStatsResponse, RagDocumentImportResponse, SearchBody, SearchDocument,
-    SearchResponse,
+    RagChunksLoadResponse, RagCollectionStatsResponse, RagDocumentImportResponse, SearchBody,
+    SearchDiagnostics, SearchDocument, SearchResponse,
 };
+
+/// The `search` formats: the documents with their passages, or one
+/// citation-marked text block
+pub const SEARCH_FORMAT_STRUCTURED: &str = "structured";
+pub const SEARCH_FORMAT_CONTEXT_BLOCK: &str = "context_block";
+
+/// Every chunk of one search document (`rag_chunks_load`, pure load: in
+/// document order, adjacent chunks merged)
+#[derive(Debug, Clone, PartialEq)]
+pub struct RagChunksView {
+    pub doc_id: String,
+    /// The collection's text field: the chunks' body
+    pub text_field: String,
+    pub response: RagChunksLoadResponse,
+    /// First line shown
+    pub scroll: u16,
+}
+
+impl RagChunksView {
+    /// The body texts of the chunks, in order
+    pub fn texts(&self) -> Vec<&str> {
+        self.response
+            .results
+            .iter()
+            .filter_map(|chunk| chunk.get(&self.text_field).and_then(|v| v.as_str()))
+            .collect()
+    }
+
+    pub fn scroll_up(&mut self, lines: u16) {
+        self.scroll = self.scroll.saturating_sub(lines);
+    }
+
+    pub fn scroll_down(&mut self, lines: u16) {
+        self.scroll = self.scroll.saturating_add(lines);
+    }
+}
 
 /// Active tab in RAG modal
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -61,8 +98,24 @@ pub struct RagState {
     /// Documents that matched but had no body text
     pub search_dropped_empty: usize,
     pub selected_result: usize,
-    /// Focus: 0=query, 1=limit
+    /// Focus: 0=query, 1=limit, 2=filter
     pub search_focus: usize,
+    /// Structured metadata filter (JSON; empty: none)
+    pub search_filter: TextInput,
+    /// Ask for one citation-marked text block (`format: context_block`)
+    pub search_context_block: bool,
+    /// Ask for the diagnostics block (`debug: true`)
+    pub search_debug: bool,
+    /// Documents the last search returned (in a context block: rendered)
+    pub search_count: usize,
+    /// The last `context_block` search's text
+    pub search_context: Option<String>,
+    /// The last search's diagnostics (`debug: true`)
+    pub search_diagnostics: Option<SearchDiagnostics>,
+    /// Why the last search ran degraded (BM25 only)
+    pub search_degraded: Option<String>,
+    /// Every chunk of the selected document, shown in place of the results
+    pub chunks: Option<RagChunksView>,
 
     // === Import tab ===
     pub import_content: TextArea,
@@ -130,6 +183,7 @@ impl RagState {
     fn focused_input(&mut self) -> Option<&mut TextInput> {
         match self.active_tab {
             RagTab::Search if self.search_focus == 0 => Some(&mut self.search_query),
+            RagTab::Search if self.search_focus == 2 => Some(&mut self.search_filter),
             RagTab::Import if self.import_form_field == 1 => Some(&mut self.import_title),
             RagTab::Collections if self.creating => match self.create_form_field {
                 0 => Some(&mut self.create_collection_name),
@@ -279,12 +333,64 @@ impl RagState {
             .map(|m| m.provider.clone())
     }
 
-    /// Take a `search` response: its documents and what the server left out
-    pub fn set_search_response(&mut self, response: SearchResponse) -> Result<(), String> {
-        let SearchBody::Documents(documents) = response.body else {
-            return Err(crate::i18n::t().unexpected_search_response().to_string());
+    /// Query → limit → filter → query
+    pub fn next_search_focus(&mut self) {
+        self.search_focus = (self.search_focus + 1) % 3;
+    }
+
+    pub fn toggle_context_block(&mut self) {
+        self.search_context_block = !self.search_context_block;
+    }
+
+    pub fn toggle_debug(&mut self) {
+        self.search_debug = !self.search_debug;
+    }
+
+    /// The `search` arguments; `Err` with an invalid filter
+    pub fn search_params(&self) -> Result<SearchParams, String> {
+        Ok(SearchParams {
+            collection: self.collection.clone(),
+            query: self.search_query.value().to_string(),
+            filter: super::parse_optional_filter(self.search_filter.value())?,
+            limit: self.search_limit,
+            format: if self.search_context_block {
+                SEARCH_FORMAT_CONTEXT_BLOCK
+            } else {
+                SEARCH_FORMAT_STRUCTURED
+            }
+            .to_string(),
+            debug: self.search_debug,
+        })
+    }
+
+    /// The selected document's `doc_id`, the key `rag_chunks_load` takes
+    /// (`None`: no document selected, or its `doc_id` is not a string)
+    pub fn selected_doc_id(&self) -> Option<String> {
+        self.search_results
+            .get(self.selected_result)
+            .and_then(|doc| doc.doc_id.as_str())
+            .map(String::from)
+    }
+
+    /// Take a `search` response: its documents (or, asked for, its context
+    /// block), what the server left out, its diagnostics; a body of the
+    /// other format is an error
+    pub fn set_search_response(
+        &mut self,
+        response: SearchResponse,
+        context_block: bool,
+    ) -> Result<(), String> {
+        let (documents, context) = match (response.body, context_block) {
+            (SearchBody::Documents(documents), false) => (documents, None),
+            (SearchBody::Context(context), true) => (Vec::new(), Some(context)),
+            _ => return Err(crate::i18n::t().unexpected_search_response().to_string()),
         };
         self.search_results = documents;
+        self.search_context = context;
+        self.search_count = response.count;
+        self.search_diagnostics = response.diagnostics;
+        self.search_degraded = response.degraded;
+        self.chunks = None;
         self.search_trimmed = response.trimmed;
         self.search_dropped_due_to_budget = response.dropped_due_to_budget.unwrap_or(0);
         self.search_dropped_empty = response.dropped_empty_documents.unwrap_or(0);
@@ -296,6 +402,11 @@ impl RagState {
     /// search: they do not belong to the query shown)
     pub fn clear_search_response(&mut self) {
         self.search_results.clear();
+        self.search_context = None;
+        self.search_count = 0;
+        self.search_diagnostics = None;
+        self.search_degraded = None;
+        self.chunks = None;
         self.search_trimmed = false;
         self.search_dropped_due_to_budget = 0;
         self.search_dropped_empty = 0;
@@ -312,7 +423,7 @@ impl RagState {
     /// The result count with what the server left out (in the UI language)
     pub fn search_summary(&self) -> String {
         crate::i18n::t().search_summary(
-            self.search_results.len(),
+            self.search_count,
             self.search_dropped_due_to_budget,
             self.search_dropped_empty,
             self.search_trimmed,

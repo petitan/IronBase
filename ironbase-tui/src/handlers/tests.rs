@@ -1358,7 +1358,8 @@ async fn test_uppercase_j_and_c_go_into_export_path() {
 
 // === Rendering smoke test ===
 
-const ALL_MODALS: [Modal; 26] = [
+const ALL_MODALS: [Modal; 27] = [
+    Modal::Fuzzy,
     Modal::Transaction,
     Modal::Bulk,
     Modal::Distinct,
@@ -2795,11 +2796,13 @@ async fn test_rag_search_has_no_dead_mode_or_rrf_k_controls() {
     assert!(!screen.contains("RRF K"), "{screen}");
     assert!(!screen.contains(" Mód "), "{screen}");
 
-    // Tab: query → limit → query
+    // Tab: query → limit → filter → query
     press(&mut app, KeyCode::Tab).await;
     assert_eq!(app.rag_state_mut().unwrap().search_focus, 1);
     press(&mut app, KeyCode::Up).await;
     assert_eq!(app.rag_state_mut().unwrap().search_limit, 11);
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.rag_state_mut().unwrap().search_focus, 2);
     press(&mut app, KeyCode::Tab).await;
     assert_eq!(app.rag_state_mut().unwrap().search_focus, 0);
 
@@ -5809,4 +5812,550 @@ async fn test_fulltext_help_fits_a_small_terminal() {
     for key in ["^F", "^O", "^G", "^T", "^N", "^R", "Esc"] {
         assert!(screen.contains(key), "{key}: {screen}");
     }
+}
+
+/// The create form makes fulltext and fuzzy indexes too (Ctrl+T), with
+/// their options (golden "fulltext full" / "fuzzy full" arguments)
+#[tokio::test]
+async fn test_index_create_fulltext_and_fuzzy() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_index_create_form(&mut app, "bio").await;
+
+    // Fulltext: language english, min word length 3, no accent folding
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.index_state().unwrap().create_kind,
+        crate::state::index::IndexKind::Fulltext
+    );
+    assert_eq!(app.index_state().unwrap().field_input.value(), "bio");
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Backspace).await;
+    type_text(&mut app, "3x").await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("[fulltext]"), "{screen}");
+    assert!(screen.contains("english"), "{screen}");
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("index_create").last().unwrap(),
+        &json!({"type": "fulltext", "collection": "users", "field": "bio",
+                "language": "english", "min_word_length": 3, "accent_folding": false})
+    );
+    let state = app.index_state().unwrap();
+    assert_eq!(state.error, None);
+    let message = state.message.clone().unwrap();
+    assert!(
+        message.contains("users_bio_fts") && message.contains("english"),
+        "{message}"
+    );
+    // The form is back to a B+ tree's defaults
+    assert!(!state.is_creating);
+    assert_eq!(state.create_kind, crate::state::index::IndexKind::BTree);
+
+    // Fuzzy: levenshtein, threshold 0.65
+    press(&mut app, KeyCode::Char('n')).await;
+    type_text(&mut app, "name").await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.index_state().unwrap().create_kind,
+        crate::state::index::IndexKind::Fuzzy
+    );
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Tab).await;
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "0.65").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("index_create").last().unwrap(),
+        &json!({"type": "fuzzy", "collection": "users", "field": "name",
+                "algorithm": "levenshtein", "threshold": 0.65})
+    );
+    assert_eq!(app.index_state().unwrap().error, None);
+
+    // Defaults: the server's (golden "fulltext defaults" / "fuzzy defaults")
+    for (presses, expected) in [
+        (
+            1,
+            json!({"type": "fulltext", "collection": "users", "field": "x",
+                   "language": "none", "min_word_length": 2, "accent_folding": true}),
+        ),
+        (
+            2,
+            json!({"type": "fuzzy", "collection": "users", "field": "x",
+                   "algorithm": "jaro_winkler", "threshold": 0.8}),
+        ),
+    ] {
+        press(&mut app, KeyCode::Char('n')).await;
+        type_text(&mut app, "x").await;
+        for _ in 0..presses {
+            press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+        }
+        press(&mut app, KeyCode::Enter).await;
+        assert_eq!(server.calls_to("index_create").last().unwrap(), &expected);
+    }
+}
+
+/// A fuzzy threshold outside 0–1 is not sent
+#[tokio::test]
+async fn test_index_create_fuzzy_rejects_a_bad_threshold() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_index_create_form(&mut app, "name").await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    for bad in ["1.5", "-0.1", "x", ""] {
+        app.index_state_mut().unwrap().threshold = crate::widgets::TextInput::new(bad);
+        press(&mut app, KeyCode::Enter).await;
+        assert!(server.calls_to("index_create").is_empty(), "{bad}");
+        assert_eq!(
+            app.index_state().unwrap().error.as_deref(),
+            Some(t().invalid_threshold(bad).as_str())
+        );
+    }
+}
+
+/// The kind cycles B+ tree → fulltext → fuzzy → B+ tree; a compound list
+/// is the B+ tree's, and Tab goes round the kind's own fields
+#[tokio::test]
+async fn test_index_create_kind_switch() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_index_create_form(&mut app, "a, b").await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    assert!(app.index_state().unwrap().is_compound);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    let state = app.index_state().unwrap();
+    assert!(!state.is_compound);
+    assert_eq!(state.form_field, 0);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Tab).await;
+    }
+    assert_eq!(app.index_state().unwrap().form_field, 0);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.index_state().unwrap().create_kind,
+        crate::state::index::IndexKind::BTree
+    );
+    // Space on an option is not typed into the field name
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    assert_eq!(app.index_state().unwrap().field_input.value(), "a, b");
+}
+
+/// The vector index form sends the dimension, the metric, `max_vectors` and
+/// the HNSW parameters typed (or pasted) into it, and starts again from the
+/// server's defaults. Its fields are reached with the arrows: Tab switched
+/// the modal's tab before the form saw it, so only the name was reachable
+#[tokio::test]
+async fn test_vector_index_create_sends_the_hnsw_parameters() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    shift(&mut app, 'V').await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "emb").await;
+    press(&mut app, KeyCode::Down).await;
+    type_text(&mut app, "3").await;
+    // The metric: Space cycles it, Up comes back to it
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Up).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    // Tab switches the tab, not the field
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::BackTab).await;
+    assert_eq!(app.vector_state().unwrap().create_form_field, 2);
+    // max_vectors: 100000 → 5000
+    press(&mut app, KeyCode::Down).await;
+    for _ in 0..6 {
+        press(&mut app, KeyCode::Backspace).await;
+    }
+    type_text(&mut app, "5000").await;
+    // m: 16 → 32
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Backspace).await;
+    press(&mut app, KeyCode::Backspace).await;
+    type_text(&mut app, "32").await;
+    // ef_construction: 200 → 2000
+    press(&mut app, KeyCode::Down).await;
+    type_text(&mut app, "0").await;
+    // ef_search: 50 → 5064 (a paste keeps its digits)
+    press(&mut app, KeyCode::Down).await;
+    crate::handlers::handle_paste(&mut app, "6x4");
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("[5064]"), "{screen}");
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("index_create"),
+        vec![
+            json!({"type": "vector", "collection": "users", "field": "emb", "dim": 3,
+                    "metric": "euclidean", "max_vectors": 5000, "m": 32,
+                    "ef_construction": 2000, "ef_search": 5064})
+        ]
+    );
+    let state = app.vector_state().unwrap();
+    assert_eq!(state.error, None);
+    assert_eq!(
+        (
+            state.max_vectors,
+            state.m,
+            state.ef_construction,
+            state.ef_search
+        ),
+        (100_000, 16, 200, 50)
+    );
+}
+
+/// An `index_list` answer with `type: fuzzy`: one jaro-winkler index (0.8)
+/// per field
+fn fuzzy_index_list(fields: &[&str]) -> serde_json::Value {
+    let indexes = fields
+        .iter()
+        .map(|field| FuzzyIndexInfo {
+            name: format!("users_{field}_fuzzy"),
+            field: field.to_string(),
+            algorithm: "jarowinkler".into(),
+            threshold: 0.8,
+            num_entries: 3,
+        })
+        .collect();
+    to_value(IndexListResponse::Fuzzy(TypedIndexList::new(indexes))).unwrap()
+}
+
+/// a → z opens the fuzzy search on the collection's fuzzy indexes; it
+/// sends the index's own algorithm and threshold by leaving them out, and
+/// the chosen ones otherwise (golden "fuzzy_search / levenshtein")
+#[tokio::test]
+async fn test_fuzzy_search_sends_the_options() {
+    let server = two_collections();
+    server.respond(
+        "fuzzy_search",
+        wire(
+            r#"{"results":[{"_id":3,"heading":"Python Guide","title":"Python Guide","_score":0.9166666666666666,"_matched_value":"Python Guide"}],"count":1}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    server.respond("index_list", fuzzy_index_list(&["name", "city"]));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    assert_eq!(app.modal(), Some(Modal::Fuzzy), "{:?}", app.error_message);
+    assert_eq!(
+        server.calls_to("index_list").last().unwrap()["type"],
+        "fuzzy"
+    );
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains(&t().fuzzy_index_default("jarowinkler", 0.8)),
+        "{screen}"
+    );
+
+    type_text(&mut app, "Pyton").await;
+    press(&mut app, KeyCode::Enter).await;
+    let call = server.calls_to("fuzzy_search").last().unwrap().clone();
+    assert_eq!(call["field"], "name");
+    assert_eq!(call["query"], "Pyton");
+    assert!(call.get("algorithm").is_none(), "{call}");
+    assert!(call.get("threshold").is_none(), "{call}");
+    assert_eq!(call["highlight"], false);
+    assert_eq!(call["limit"], crate::state::FUZZY_LIMIT);
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("0.92  Python Guide"), "{screen}");
+
+    // levenshtein (^G twice), threshold 0.5, highlight, the second field
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "0.5").await;
+    assert_eq!(app.fuzzy_state().unwrap().query.value(), "Pyton");
+    press(&mut app, KeyCode::Tab).await;
+    assert!(app.fuzzy_state().unwrap().results.is_empty());
+    press(&mut app, KeyCode::Enter).await;
+    let call = server.calls_to("fuzzy_search").last().unwrap().clone();
+    assert_eq!(call["field"], "city");
+    assert_eq!(call["algorithm"], "levenshtein");
+    assert_eq!(call["threshold"], 0.5);
+    assert_eq!(call["highlight"], true);
+
+    // Round the algorithms back to the index's own
+    for _ in 0..2 {
+        press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    }
+    assert_eq!(app.fuzzy_state().unwrap().algorithm, None);
+}
+
+/// A highlighted hit shows its matched value with the term marked (golden
+/// "fuzzy_search / highlight")
+#[tokio::test]
+async fn test_fuzzy_search_shows_the_highlight() {
+    let server = two_collections();
+    server.respond(
+        "fuzzy_search",
+        wire(
+            r#"{"results":[{"_id":5,"heading":"Gardening","_score":0.9777777777777777,"_matched_value":"Gardening","_highlight":"<mark>Gardening</mark>"}],"count":1}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    server.respond("index_list", fuzzy_index_list(&["heading"]));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "Gardenin").await;
+    press(&mut app, KeyCode::Enter).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("0.98  Gardening"), "{screen}");
+    assert!(!screen.contains("<mark>"), "{screen}");
+    let small = render_to_string(&app, 80, 24);
+    assert!(small.contains("0.98  Gardening"), "{small}");
+    assert!(small.contains("^G"), "{small}");
+}
+
+/// Opening without a fuzzy index, or with a failed listing, says why; a
+/// bad threshold is not sent; a failed search is shown
+#[tokio::test]
+async fn test_fuzzy_search_failures() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    server.fail("index_list", "connection reset by peer");
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    assert_eq!(app.modal(), None);
+    let error = app.error_message.clone().unwrap_or_default();
+    assert!(error.contains("connection reset by peer"), "{error}");
+
+    server.respond("index_list", fuzzy_index_list(&[]));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.error_message.as_deref(), Some(t().no_fuzzy_index()));
+
+    server.respond("index_list", fuzzy_index_list(&["name"]));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    type_text(&mut app, "x").await;
+    for bad in ["1.5", "abc", "-1"] {
+        app.fuzzy_state_mut().unwrap().threshold = crate::widgets::TextInput::new(bad);
+        press(&mut app, KeyCode::Enter).await;
+        assert!(server.calls_to("fuzzy_search").is_empty());
+        assert_eq!(
+            app.fuzzy_state().unwrap().error.as_deref(),
+            Some(t().invalid_threshold(bad).as_str())
+        );
+    }
+    app.fuzzy_state_mut().unwrap().threshold = crate::widgets::TextInput::default();
+    server.fail("fuzzy_search", "Fuzzy index not found");
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.fuzzy_state().unwrap();
+    assert!(state
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("Fuzzy index not found"));
+    assert!(!state.loading);
+}
+
+/// The search tab sends the metadata filter (typed or pasted), the context
+/// block format and the diagnostics flag; a bad filter is not sent
+#[tokio::test]
+async fn test_rag_search_sends_filter_format_and_debug() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    type_text(&mut app, "rust").await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "{\"year\": ").await;
+    crate::handlers::handle_paste(&mut app, "2026}");
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("search").last().unwrap(),
+        &json!({"collection": "users", "query": "rust", "filter": {"year": 2026}, "limit": 10, "format": "structured", "debug": true})
+    );
+
+    // An unparsable filter: no call, the reason shown
+    app.rag_state_mut().unwrap().search_filter = crate::widgets::TextInput::new("{year");
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(server.calls_to("search").len(), 1);
+    let parse_error = serde_json::from_str::<serde_json::Value>("{year").unwrap_err();
+    assert_eq!(
+        app.rag_state_mut().unwrap().error,
+        Some(t().invalid_filter(&parse_error))
+    );
+
+    // The context block (^B), no filter
+    app.rag_state_mut().unwrap().search_filter = crate::widgets::TextInput::default();
+    press_with(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    server.respond(
+        "search",
+        wire(
+            r#"{"verdict":"unknown","context":"[1] Rust is a language.\n\n[2] Cargo builds it.","count":2,"trimmed":false,"degraded":"no embedding provider"}"#,
+        ),
+    );
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("search").last().unwrap(),
+        &json!({"collection": "users", "query": "rust", "limit": 10, "format": "context_block", "debug": false})
+    );
+    let state = app.rag_state_mut().unwrap();
+    assert_eq!(state.error, None);
+    assert_eq!(state.message, Some(t().search_summary(2, 0, 0, false)));
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("[1] Rust is a language."), "{screen}");
+    assert!(screen.contains("[2] Cargo builds it."), "{screen}");
+    assert!(
+        screen.contains(t().context_block_title(2).trim()),
+        "{screen}"
+    );
+    assert!(
+        screen.contains(&t().search_degraded("no embedding provider")),
+        "{screen}"
+    );
+
+    // Asked for the context block, got documents: an error, nothing stale
+    server.respond("search", trimmed_search_response());
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.rag_state_mut().unwrap();
+    assert_eq!(
+        state.error.as_deref(),
+        Some(t().unexpected_search_response())
+    );
+    assert_eq!(state.search_context, None);
+    assert!(state.search_results.is_empty());
+}
+
+/// `debug: true` shows the diagnostics block above the documents
+#[tokio::test]
+async fn test_rag_search_shows_the_diagnostics() {
+    let server = two_collections();
+    server.respond(
+        "search",
+        wire(
+            r#"{"verdict":"unknown","documents":[{"doc_id":"b00","title":"Needles","relevance":0.05,"passages":[{"text":"needle"}]}],"count":1,"trimmed":false,"diagnostics":{"stage":"A","fusion":"rrf","calibration":"none","hyde":"off","total_chunks":3,"qualified_doc_ids":null}}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "needle").await;
+    press(&mut app, KeyCode::Enter).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains(&t().search_diagnostics("A", "rrf", "none", "off", 3)),
+        "{screen}"
+    );
+    assert!(screen.contains("[Needles] needle"), "{screen}");
+    let small = render_to_string(&app, 80, 24);
+    assert!(small.contains("^D"), "{small}");
+    assert!(small.contains("[Needles] needle"), "{small}");
+}
+
+/// ^D loads every chunk of the selected document with the collection's
+/// text field (`rag_chunks_load`, pure load) and shows them in order; Esc
+/// goes back to the results
+#[tokio::test]
+async fn test_rag_search_loads_the_whole_document() {
+    let server = two_collections();
+    server.respond("search", trimmed_search_response());
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    type_text(&mut app, "needle").await;
+    press(&mut app, KeyCode::Enter).await;
+
+    server.respond(
+        "rag_collection_stats",
+        wire(
+            r#"{"collection":"users","rag_enabled":true,"config":{"embedding_field":"embedding","text_field":"body","text_fields":["body"],"provider":"ollama","language":"english","dimension":768,"created_at":"2026-12-01T00:00:00Z"},"stats":{"chunk_count":3,"source_document_count":1,"vector_indexes":[],"fulltext_indexes":[]},"provider_info":null}"#,
+        ),
+    );
+    server.respond(
+        "rag_chunks_load",
+        wire(
+            r#"{"results":[{"_id":1,"doc_id":"b00","chunk_index":0,"body":"First part."},{"_id":2,"doc_id":"b00","chunk_index":1,"body":"Second part."}],"count":2,"chunks_merged":1,"scored":false}"#,
+        ),
+    );
+    let ctrl_d = crossterm::event::KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    crate::handlers::handle_key(&mut app, ctrl_d).await;
+    assert!(app.rag_state().unwrap().is_loading);
+    app.settle().await;
+    assert!(!app.rag_state().unwrap().is_loading);
+    assert_eq!(
+        server.calls_to("rag_chunks_load").last().unwrap(),
+        &json!({"collection": "users", "doc_ids": ["b00"], "text_field": "body", "merge_chunks": true})
+    );
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("First part."), "{screen}");
+    assert!(screen.contains("Second part."), "{screen}");
+    assert!(
+        screen.contains(t().document_chunks_title("b00", 2, 1).trim()),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Down).await;
+    assert_eq!(
+        app.rag_state_mut().unwrap().chunks.as_ref().unwrap().scroll,
+        1
+    );
+    press(&mut app, KeyCode::Up).await;
+    press(&mut app, KeyCode::Up).await;
+    assert_eq!(
+        app.rag_state_mut().unwrap().chunks.as_ref().unwrap().scroll,
+        0
+    );
+
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), Some(Modal::Rag));
+    assert!(app.rag_state_mut().unwrap().chunks.is_none());
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("[Needles]"), "{screen}");
+
+    // Without a RAG configuration the default text field; a failure is shown
+    server.respond(
+        "rag_collection_stats",
+        wire(
+            r#"{"collection":"users","rag_enabled":false,"config":null,"stats":{"chunk_count":3,"source_document_count":1,"vector_indexes":[],"fulltext_indexes":[]},"provider_info":null}"#,
+        ),
+    );
+    server.fail("rag_chunks_load", "Collection not found");
+    press_with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("rag_chunks_load").last().unwrap()["text_field"],
+        "content"
+    );
+    let state = app.rag_state_mut().unwrap();
+    assert!(state.chunks.is_none());
+    assert!(!state.is_loading);
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.contains("Collection not found"), "{error}");
+}
+
+/// A document whose `doc_id` is not a string cannot be loaded: said, no call
+#[tokio::test]
+async fn test_rag_search_whole_document_needs_a_string_doc_id() {
+    let server = two_collections();
+    server.respond(
+        "search",
+        wire(
+            r#"{"verdict":"unknown","documents":[{"doc_id":7,"relevance":0.05,"passages":[{"text":"seven"}]}],"count":1,"trimmed":false}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    type_text(&mut app, "seven").await;
+    press(&mut app, KeyCode::Enter).await;
+    press_with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("rag_chunks_load").is_empty());
+    assert_eq!(
+        app.rag_state_mut().unwrap().error.as_deref(),
+        Some(t().no_string_doc_id())
+    );
 }

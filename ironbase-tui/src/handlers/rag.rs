@@ -8,12 +8,13 @@ use crate::widgets::{push_digits, Input};
 use crossterm::event::{KeyCode, KeyModifiers};
 use ironbase_mcp_types::params::{
     AutoEmbedEnableParams, AutoEmbedStatusParams, EmbedTextParams, JobListParams, NoParams,
-    RagCollectionCreateParams, RagCollectionStatsParams, RagDocumentImportParams, SearchParams,
+    RagCollectionCreateParams, RagCollectionStatsParams, RagDocumentImportParams,
+    RagLoadAllChunksParams,
 };
 use ironbase_mcp_types::responses::{EmbedCacheStatsResponse, RagCollectionCreateResponse};
 use ironbase_mcp_types::tools::{
     AutoEmbedEnable, AutoEmbedStatus, EmbedCacheStats, EmbedJobList, EmbedModelsList, EmbedText,
-    RagCollectionCreate, RagCollectionStats, RagDocumentImport, Search,
+    RagChunksLoad, RagCollectionCreate, RagCollectionStats, RagDocumentImport, Search,
 };
 
 /// Open RAG & Embedding modal
@@ -73,6 +74,10 @@ pub(crate) async fn handle_rag_key_async(app: &mut App, key: KeyCode, modifiers:
                 open_state!(app, Rag).creating = false;
                 return;
             }
+            if open_state!(app, Rag).chunks.is_some() {
+                open_state!(app, Rag).chunks = None;
+                return;
+            }
             if open_state!(app, Rag).models_mode == 1 {
                 open_state!(app, Rag).models_mode = 0;
                 return;
@@ -107,69 +112,41 @@ pub(crate) async fn handle_rag_key_async(app: &mut App, key: KeyCode, modifiers:
 
 /// Search tab key handler
 pub(crate) async fn handle_rag_search_key(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
+    // The whole document's chunks take the arrows while shown
+    if let Some(chunks) = open_state!(app, Rag).chunks.as_mut() {
+        match key {
+            KeyCode::Up => return chunks.scroll_up(1),
+            KeyCode::Down => return chunks.scroll_down(1),
+            KeyCode::PageUp => return chunks.scroll_up(10),
+            KeyCode::PageDown => return chunks.scroll_down(10),
+            _ => {}
+        }
+    }
     match (key, modifiers) {
-        // Execute search
-        (KeyCode::Enter, _) if open_state!(app, Rag).search_focus == 0 => {
-            if open_state!(app, Rag).search_query.value().trim().is_empty() {
-                open_state!(app, Rag).error = Some(t().query_empty().to_string());
-                return;
-            }
+        // Execute search (from the query or the filter)
+        (KeyCode::Enter, _) if open_state!(app, Rag).search_focus != 1 => rag_search(app),
 
-            let args = SearchParams {
-                collection: open_state!(app, Rag).collection.clone(),
-                query: open_state!(app, Rag).search_query.value().to_string(),
-                filter: None,
-                limit: open_state!(app, Rag).search_limit,
-                format: "structured".to_string(),
-                debug: false,
-            };
+        // Query → limit → filter
+        (KeyCode::Tab, KeyModifiers::NONE) => open_state!(app, Rag).next_search_focus(),
 
-            let Some(db) = app.db.clone() else {
-                return;
-            };
-            // A running write (import, creation) is not replaced by a search
-            if app.tasks.writing() {
-                return;
-            }
-            open_state!(app, Rag).is_loading = true;
-            open_state!(app, Rag).error = None;
-
-            // In the background: the screen keeps drawing
-            app.tasks.spawn(Slot::Modal, async move {
-                let response = db.call::<Search>(&args).await.map_err(|e| e.to_string());
-                Box::new(move |app: &mut App| {
-                    let Some(state) = app.rag_state_mut() else {
-                        return;
-                    };
-                    let result = response.and_then(|response| state.set_search_response(response));
-                    state.is_loading = false;
-                    match result {
-                        Ok(()) => state.message = Some(state.search_summary()),
-                        Err(e) => {
-                            // The previous search's results and summary are stale
-                            state.clear_search_response();
-                            state.message = None;
-                            state.error = Some(e);
-                        }
-                    }
-                }) as Update
-            });
+        // Options of the next search
+        (KeyCode::Char('b'), KeyModifiers::CONTROL) => {
+            open_state!(app, Rag).toggle_context_block();
         }
+        (KeyCode::Char('g'), KeyModifiers::CONTROL) => open_state!(app, Rag).toggle_debug(),
 
-        // Switch focus between query and limit
-        (KeyCode::Tab, KeyModifiers::NONE) => {
-            open_state!(app, Rag).search_focus = 1 - open_state!(app, Rag).search_focus.min(1);
-        }
+        // Every chunk of the selected document
+        (KeyCode::Char('d'), KeyModifiers::CONTROL) => load_document_chunks(app),
 
         // Navigate results (plain j/k belong to the query input)
         (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::CONTROL)
-            if open_state!(app, Rag).search_focus == 0
+            if open_state!(app, Rag).search_focus != 1
                 && !open_state!(app, Rag).search_results.is_empty() =>
         {
             open_state!(app, Rag).search_result_up();
         }
         (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::CONTROL)
-            if open_state!(app, Rag).search_focus == 0
+            if open_state!(app, Rag).search_focus != 1
                 && !open_state!(app, Rag).search_results.is_empty() =>
         {
             open_state!(app, Rag).search_result_down();
@@ -187,11 +164,124 @@ pub(crate) async fn handle_rag_search_key(app: &mut App, key: KeyCode, modifiers
             }
         }
 
-        // The query input takes the rest
+        // The query or filter input takes the rest
         _ => {
             open_state!(app, Rag).handle_text_input(Input::Key(key, modifiers));
         }
     }
+}
+
+/// Run `search` with the tab's query and options, in the background
+fn rag_search(app: &mut App) {
+    if open_state!(app, Rag).search_query.value().trim().is_empty() {
+        open_state!(app, Rag).error = Some(t().query_empty().to_string());
+        return;
+    }
+    let args = match open_state!(app, Rag).search_params() {
+        Ok(args) => args,
+        Err(e) => {
+            open_state!(app, Rag).error = Some(e);
+            return;
+        }
+    };
+    let context_block = open_state!(app, Rag).search_context_block;
+
+    let Some(db) = app.db.clone() else {
+        return;
+    };
+    // A running write (import, creation) is not replaced by a search
+    if app.tasks.writing() {
+        return;
+    }
+    open_state!(app, Rag).is_loading = true;
+    open_state!(app, Rag).error = None;
+
+    // In the background: the screen keeps drawing
+    app.tasks.spawn(Slot::Modal, async move {
+        let response = db.call::<Search>(&args).await.map_err(|e| e.to_string());
+        Box::new(move |app: &mut App| {
+            let Some(state) = app.rag_state_mut() else {
+                return;
+            };
+            let result =
+                response.and_then(|response| state.set_search_response(response, context_block));
+            state.is_loading = false;
+            match result {
+                Ok(()) => state.message = Some(state.search_summary()),
+                Err(e) => {
+                    // The previous search's results and summary are stale
+                    state.clear_search_response();
+                    state.message = None;
+                    state.error = Some(e);
+                }
+            }
+        }) as Update
+    });
+}
+
+/// Load every chunk of the selected document (`rag_chunks_load`, in
+/// document order) with the collection's text field, in the background
+fn load_document_chunks(app: &mut App) {
+    if open_state!(app, Rag).search_results.is_empty() {
+        return;
+    }
+    let Some(doc_id) = open_state!(app, Rag).selected_doc_id() else {
+        open_state!(app, Rag).error = Some(t().no_string_doc_id().to_string());
+        return;
+    };
+    let collection = open_state!(app, Rag).collection.clone();
+    let Some(db) = app.db.clone() else {
+        return;
+    };
+    if app.tasks.writing() {
+        return;
+    }
+    open_state!(app, Rag).is_loading = true;
+    open_state!(app, Rag).error = None;
+
+    app.tasks.spawn(Slot::Modal, async move {
+        let response = async {
+            // The body field is the collection's (its RAG configuration)
+            let stats = db
+                .call::<RagCollectionStats>(&RagCollectionStatsParams {
+                    collection: collection.clone(),
+                })
+                .await?;
+            let text_field = stats
+                .config
+                .map(|config| config.text_field)
+                .unwrap_or_else(|| ironbase_mcp_types::defaults::DEFAULT_TEXT_FIELD.to_string());
+            let response = db
+                .call::<RagChunksLoad>(&RagLoadAllChunksParams {
+                    collection,
+                    doc_ids: vec![doc_id.clone()],
+                    query: None,
+                    text_field: text_field.clone(),
+                    projection: None,
+                    merge_chunks: true,
+                    max_chunks_per_doc: None,
+                })
+                .await?;
+            anyhow::Ok(crate::state::RagChunksView {
+                doc_id,
+                text_field,
+                response,
+                scroll: 0,
+            })
+        }
+        .await
+        .map_err(|e| t().failed(Op::LoadDocumentChunks, &e));
+        Box::new(move |app: &mut App| {
+            let Some(state) = app.rag_state_mut() else {
+                return;
+            };
+            state.is_loading = false;
+            match response {
+                Ok(chunks) => state.chunks = Some(chunks),
+                Err(e) => state.error = Some(e),
+            }
+        }) as Update
+    });
 }
 
 /// Import tab key handler

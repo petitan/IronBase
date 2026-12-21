@@ -346,6 +346,36 @@ pub trait Messages: Sync + sealed::Sealed {
         min_word_length: usize,
     ) -> String;
     fn qualified_documents(&self, count: usize) -> String;
+    fn label_language(&self) -> &'static str;
+    fn label_min_word_length(&self) -> &'static str;
+    fn label_accent_folding(&self) -> &'static str;
+    fn label_algorithm(&self) -> &'static str;
+    fn label_threshold(&self) -> &'static str;
+    fn invalid_threshold(&self, text: &str) -> String;
+    /// `max_vectors` at the server's default is no fixed ceiling
+    fn max_vectors_hint(&self) -> &'static str;
+    fn fuzzy_title(&self) -> &'static str;
+    fn key_context_block(&self) -> &'static str;
+    fn key_diagnostics(&self) -> &'static str;
+    fn key_whole_document(&self) -> &'static str;
+    /// A `search` document whose `doc_id` `rag_chunks_load` cannot take
+    fn no_string_doc_id(&self) -> &'static str;
+    fn document_chunks_title(&self, doc_id: &str, count: usize, merged: usize) -> String;
+    fn context_block_title(&self, documents: usize) -> String;
+    /// The `search` diagnostics block in one line (the values are the server's)
+    fn search_diagnostics(
+        &self,
+        stage: &str,
+        fusion: &str,
+        calibration: &str,
+        hyde: &str,
+        total_chunks: usize,
+    ) -> String;
+    /// Why the search ran with BM25 only (the reason is the server's)
+    fn search_degraded(&self, reason: &str) -> String;
+    fn no_fuzzy_index(&self) -> &'static str;
+    /// The index's own algorithm and threshold, used when none is chosen
+    fn fuzzy_index_default(&self, algorithm: &str, threshold: f64) -> String;
     fn confirm_title(&self) -> &'static str;
     fn confirm_message(&self) -> &'static str;
     fn yes(&self) -> &'static str;
@@ -888,6 +918,8 @@ pub enum Op {
     LoadModels,
     LoadAutoEmbedStatus,
     LoadFulltextIndexes,
+    LoadFuzzyIndexes,
+    LoadDocumentChunks,
     LoadCollections,
     ReloadList,
     Connect,
@@ -996,6 +1028,8 @@ mod tests {
             Op::LoadModels,
             Op::LoadAutoEmbedStatus,
             Op::LoadFulltextIndexes,
+            Op::LoadFuzzyIndexes,
+            Op::LoadDocumentChunks,
             Op::LoadCollections,
             Op::ReloadList,
             Op::Connect,
@@ -1635,6 +1669,34 @@ mod tests {
         assert_eq!(en.qualified_documents(1), "1 document qualified");
         assert_eq!(en.qualified_documents(2), "2 documents qualified");
         assert_eq!(hu.qualified_documents(2), "2 dokumentum felelt meg");
+    }
+
+    /// The index create form's fulltext and fuzzy options are translated
+    #[test]
+    fn test_index_option_texts_differ_between_the_languages() {
+        let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
+        let fixed: [fn(&dyn Messages) -> &'static str; 6] = [
+            |m| m.max_vectors_hint(),
+            |m| m.label_language(),
+            |m| m.label_min_word_length(),
+            |m| m.label_accent_folding(),
+            |m| m.label_algorithm(),
+            |m| m.label_threshold(),
+        ];
+        for text in fixed {
+            assert_ne!(text(hu), text(en));
+        }
+        assert_ne!(hu.invalid_threshold("2"), en.invalid_threshold("2"));
+        assert_ne!(hu.fuzzy_title(), en.fuzzy_title());
+        assert_ne!(hu.no_fuzzy_index(), en.no_fuzzy_index());
+        assert_eq!(
+            hu.fuzzy_index_default("jarowinkler", 0.8),
+            "az indexé (jarowinkler, 0.8)"
+        );
+        assert_eq!(
+            en.fuzzy_index_default("jarowinkler", 0.8),
+            "the index's (jarowinkler, 0.8)"
+        );
     }
 
     /// The ACL modal's texts are translated (it was English only); the

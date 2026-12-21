@@ -159,6 +159,8 @@ impl Messages for Hu {
             Op::LoadModels => "A modellek betöltése",
             Op::LoadAutoEmbedStatus => "Az automatikus beágyazás állapotának betöltése",
             Op::LoadFulltextIndexes => "A fulltext indexek lekérdezése",
+            Op::LoadFuzzyIndexes => "A fuzzy indexek lekérdezése",
+            Op::LoadDocumentChunks => "A dokumentum darabjainak betöltése",
             Op::LoadCollections => "A kollekciók betöltése",
             Op::ReloadList => "A lista újratöltése",
             Op::Connect => "Csatlakozás",
@@ -705,6 +707,70 @@ impl Messages for Hu {
         let folding = if accent_folding { "igen" } else { "nem" };
         format!("Nyelv: {language} · ékezetek nélkül: {folding} · min. szóhossz: {min_word_length}")
     }
+    fn label_language(&self) -> &'static str {
+        "Nyelv"
+    }
+    fn label_min_word_length(&self) -> &'static str {
+        "Min. szóhossz"
+    }
+    fn label_accent_folding(&self) -> &'static str {
+        "Ékezetek nélkül"
+    }
+    fn label_algorithm(&self) -> &'static str {
+        "Algoritmus"
+    }
+    fn label_threshold(&self) -> &'static str {
+        "Küszöb (0–1)"
+    }
+    fn invalid_threshold(&self, text: &str) -> String {
+        format!("A küszöb 0 és 1 közötti szám legyen: {text}")
+    }
+    fn max_vectors_hint(&self) -> &'static str {
+        "100000 = a memória alapján"
+    }
+    fn fuzzy_title(&self) -> &'static str {
+        "Hasonlósági (fuzzy) keresés"
+    }
+    fn key_context_block(&self) -> &'static str {
+        "kontextusblokk"
+    }
+    fn key_diagnostics(&self) -> &'static str {
+        "diagnosztika"
+    }
+    fn key_whole_document(&self) -> &'static str {
+        "teljes dokumentum"
+    }
+    fn no_string_doc_id(&self) -> &'static str {
+        "A kijelölt dokumentum doc_id-je nem szöveg, a darabjai nem tölthetők be"
+    }
+    fn document_chunks_title(&self, doc_id: &str, count: usize, merged: usize) -> String {
+        format!(" {doc_id}: {count} darab ({merged} összevonva) ")
+    }
+    fn context_block_title(&self, documents: usize) -> String {
+        format!(" Kontextusblokk ({documents} dokumentum) ")
+    }
+    fn search_diagnostics(
+        &self,
+        stage: &str,
+        fusion: &str,
+        calibration: &str,
+        hyde: &str,
+        total_chunks: usize,
+    ) -> String {
+        format!(
+            "Diagnosztika: szakasz {stage}, fúzió {fusion}, kalibráció {calibration}, \
+             HyDE {hyde}, {total_chunks} darab"
+        )
+    }
+    fn search_degraded(&self, reason: &str) -> String {
+        format!("Csökkentett keresés (csak BM25): {reason}")
+    }
+    fn no_fuzzy_index(&self) -> &'static str {
+        "Nincs fuzzy index ezen a kollekción (index ablak: a → x, Ctrl+T)"
+    }
+    fn fuzzy_index_default(&self, algorithm: &str, threshold: f64) -> String {
+        format!("az indexé ({algorithm}, {threshold})")
+    }
     fn qualified_documents(&self, count: usize) -> String {
         format!("{count} dokumentum felelt meg")
     }
@@ -1241,7 +1307,7 @@ impl Messages for Hu {
         "Metrikaváltás"
     }
     fn label_dimension(&self) -> &'static str {
-        "Dimenzió (0 = automatikus)"
+        "Dimenzió"
     }
     fn label_distance_metric(&self) -> &'static str {
         "Távolságmetrika [Space: váltás]"
@@ -2095,6 +2161,7 @@ impl Messages for Hu {
             Action::RenameCollection => "Kollekció átnevezése",
             Action::Schema => "Séma (JSON Schema) szerkesztése",
             Action::Distinct => "Egy mező egyedi értékei (distinct)",
+            Action::FuzzySearch => "Hasonlósági (fuzzy) keresés",
             Action::Transaction => "Tranzakció (indítás, commit, rollback)",
             Action::BulkWrite => "Tömeges írás (update/delete/insert_many, upsert)",
             Action::Indexes => "Indexkezelés",

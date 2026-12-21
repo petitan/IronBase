@@ -159,6 +159,8 @@ impl Messages for En {
             Op::LoadModels => "Loading the models",
             Op::LoadAutoEmbedStatus => "Loading the auto-embed status",
             Op::LoadFulltextIndexes => "Loading the full-text indexes",
+            Op::LoadFuzzyIndexes => "Loading the fuzzy indexes",
+            Op::LoadDocumentChunks => "Loading the document's chunks",
             Op::LoadCollections => "Loading the collections",
             Op::ReloadList => "Reloading the list",
             Op::Connect => "Connecting",
@@ -731,6 +733,70 @@ impl Messages for En {
             "Language: {language} · accent folding: {folding} · min word length: {min_word_length}"
         )
     }
+    fn label_language(&self) -> &'static str {
+        "Language"
+    }
+    fn label_min_word_length(&self) -> &'static str {
+        "Min word length"
+    }
+    fn label_accent_folding(&self) -> &'static str {
+        "Accent folding"
+    }
+    fn label_algorithm(&self) -> &'static str {
+        "Algorithm"
+    }
+    fn label_threshold(&self) -> &'static str {
+        "Threshold (0–1)"
+    }
+    fn invalid_threshold(&self, text: &str) -> String {
+        format!("The threshold must be a number from 0 to 1: {text}")
+    }
+    fn max_vectors_hint(&self) -> &'static str {
+        "100000 = derived from the RAM"
+    }
+    fn key_context_block(&self) -> &'static str {
+        "context block"
+    }
+    fn key_diagnostics(&self) -> &'static str {
+        "diagnostics"
+    }
+    fn key_whole_document(&self) -> &'static str {
+        "whole document"
+    }
+    fn no_string_doc_id(&self) -> &'static str {
+        "The selected document's doc_id is not a string: its chunks cannot be loaded"
+    }
+    fn document_chunks_title(&self, doc_id: &str, count: usize, merged: usize) -> String {
+        format!(" {doc_id}: {count} chunks ({merged} merged) ")
+    }
+    fn context_block_title(&self, documents: usize) -> String {
+        format!(" Context block ({documents} documents) ")
+    }
+    fn search_diagnostics(
+        &self,
+        stage: &str,
+        fusion: &str,
+        calibration: &str,
+        hyde: &str,
+        total_chunks: usize,
+    ) -> String {
+        format!(
+            "Diagnostics: stage {stage}, fusion {fusion}, calibration {calibration}, \
+             HyDE {hyde}, {total_chunks} chunks"
+        )
+    }
+    fn search_degraded(&self, reason: &str) -> String {
+        format!("Degraded search (BM25 only): {reason}")
+    }
+    fn fuzzy_title(&self) -> &'static str {
+        "Fuzzy (similarity) search"
+    }
+    fn no_fuzzy_index(&self) -> &'static str {
+        "No fuzzy index on this collection (index modal: a → x, Ctrl+T)"
+    }
+    fn fuzzy_index_default(&self, algorithm: &str, threshold: f64) -> String {
+        format!("the index's ({algorithm}, {threshold})")
+    }
     fn qualified_documents(&self, count: usize) -> String {
         if count == 1 {
             "1 document qualified".to_string()
@@ -1281,7 +1347,7 @@ impl Messages for En {
         "Toggle metric"
     }
     fn label_dimension(&self) -> &'static str {
-        "Dimension (0 = auto)"
+        "Dimension"
     }
     fn label_distance_metric(&self) -> &'static str {
         "Distance metric [Space: change]"
@@ -2168,6 +2234,7 @@ impl Messages for En {
             Action::RenameCollection => "Rename the collection",
             Action::Schema => "Edit the schema (JSON Schema)",
             Action::Distinct => "Distinct values of a field",
+            Action::FuzzySearch => "Fuzzy (similarity) search",
             Action::Transaction => "Transaction (begin, commit, roll back)",
             Action::BulkWrite => "Bulk write (update/delete/insert_many, upsert)",
             Action::Indexes => "Index management",

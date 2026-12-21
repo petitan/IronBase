@@ -63,6 +63,15 @@ pub const DEFAULT_VECTOR_LIMIT: usize = 10;
 /// Default vector index max vectors
 pub const DEFAULT_MAX_VECTORS: usize = 100_000;
 
+/// Default HNSW `m` (neighbours per node) of a vector index
+pub const DEFAULT_HNSW_M: usize = 16;
+
+/// Default HNSW `ef_construction` of a vector index
+pub const DEFAULT_HNSW_EF_CONSTRUCTION: usize = 200;
+
+/// Default HNSW `ef_search` of a vector index
+pub const DEFAULT_HNSW_EF_SEARCH: usize = 50;
+
 /// Default function for serde
 pub fn default_embedding_field() -> String {
     DEFAULT_EMBEDDING_FIELD.to_string()

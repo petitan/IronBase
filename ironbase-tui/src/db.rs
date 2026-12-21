@@ -9,8 +9,8 @@ use ironbase_mcp_types::params::{
     CountParams, FindParams, IndexListParams, NoParams, SchemaGetParams, VectorSearchParams,
 };
 use ironbase_mcp_types::responses::{
-    BTreeIndexStats, FulltextIndexInfo, IndexListResponse, IndexStatsResponse, VectorIndexInfo,
-    VectorSearchHit,
+    BTreeIndexStats, FulltextIndexInfo, FuzzyIndexInfo, IndexListResponse, IndexStatsResponse,
+    VectorIndexInfo, VectorSearchHit,
 };
 use ironbase_mcp_types::tools::{
     CollectionList, Count, Find, IndexList, IndexStats, SchemaGet, VectorSearch,
@@ -181,6 +181,23 @@ impl DbWrapper {
             IndexListResponse::BTree(list) if list.indexes.is_empty() => Ok(Vec::new()),
             other => Err(anyhow::anyhow!(
                 "index_list: expected fulltext indexes, got {:?}",
+                other
+            )),
+        }
+    }
+
+    /// Fuzzy indexes of a collection (`index_list` with `type: fuzzy`)
+    pub async fn fuzzy_indexes(&self, collection: &str) -> Result<Vec<FuzzyIndexInfo>> {
+        let args = IndexListParams {
+            collection: collection.to_string(),
+            index_type: Some("fuzzy".to_string()),
+        };
+        match self.client.call::<IndexList>(&args).await? {
+            IndexListResponse::Fuzzy(list) => Ok(list.indexes),
+            // An empty typed list has no item to tell its subtype by
+            IndexListResponse::BTree(list) if list.indexes.is_empty() => Ok(Vec::new()),
+            other => Err(anyhow::anyhow!(
+                "index_list: expected fuzzy indexes, got {:?}",
                 other
             )),
         }

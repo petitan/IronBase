@@ -10,7 +10,7 @@ use crate::modals::confirm::{ConfirmAction, ConfirmOption, ConfirmState};
 use crate::panes;
 use crate::panes::detail::DetailLayout;
 use crate::runtime::{Slot, Tasks, Update};
-use crate::state::index::IndexEntry;
+use crate::state::index::{IndexEntry, IndexKind};
 use crate::state::insert::managed_fields;
 use crate::state::open_state;
 use crate::state::BulkWrite;
@@ -18,12 +18,12 @@ use crate::theme::{Theme, ThemeName};
 use ironbase_mcp_types::params::{
     AggregateParams, AutoEmbedDisableParams, AutoEmbedStatusParams, CollectionCreateParams,
     CollectionDropParams, CollectionRenameParams, CountParams, DbOpenParams, DeleteParams,
-    DistinctParams, ExplainParams, FindParams, FindWithHintParams, IndexCreateArgs,
-    IndexCreateParams, IndexDropParams, IndexListParams, InsertManyParams, InsertOneParams,
-    JobCancelParams, JobListParams, NoParams, SchemaGetParams, SchemaSetParams, ScriptExecParams,
-    ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams, ScriptVersionParams,
-    TransactionDeleteParams, TransactionIdParams, TransactionInsertParams, TransactionUpdateParams,
-    UpdateManyParams, UpdateOneParams,
+    DistinctParams, ExplainParams, FindParams, FindWithHintParams, FulltextIndexParams,
+    FuzzyIndexParams, IndexCreateArgs, IndexCreateParams, IndexDropParams, IndexListParams,
+    InsertManyParams, InsertOneParams, JobCancelParams, JobListParams, NoParams, SchemaGetParams,
+    SchemaSetParams, ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams,
+    ScriptSaveParams, ScriptVersionParams, TransactionDeleteParams, TransactionIdParams,
+    TransactionInsertParams, TransactionUpdateParams, UpdateManyParams, UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
@@ -564,6 +564,10 @@ impl App {
                 state.loading = false;
                 state.error = stopped;
             }
+            Some(OpenModal::Fuzzy(state)) => {
+                state.loading = false;
+                state.error = stopped;
+            }
             Some(OpenModal::Export(state)) => {
                 state.written = None;
                 state.message = stopped;
@@ -588,6 +592,12 @@ impl App {
 
     modal_state!(export_state, export_state_mut, Export, ExportState);
     modal_state!(fulltext_state, fulltext_state_mut, Fulltext, FulltextState);
+    modal_state!(
+        fuzzy_state,
+        fuzzy_state_mut,
+        Fuzzy,
+        crate::state::FuzzyState
+    );
     modal_state!(database_state, database_state_mut, Database, DatabaseState);
     modal_state!(insert_state, insert_state_mut, Insert, InsertState);
     modal_state!(query_state, query_state_mut, Query, QueryState);
@@ -3128,30 +3138,69 @@ impl App {
             return;
         }
 
-        let collection = open_state!(self, Index).collection.clone();
-        let unique = open_state!(self, Index).unique;
-        let sparse = open_state!(self, Index).sparse;
-        let is_compound = open_state!(self, Index).is_compound;
+        let state = open_state!(self, Index);
+        let collection = state.collection.clone();
+        let kind = state.create_kind;
+        let is_compound = kind == IndexKind::BTree && state.is_compound;
+        let field = fields.first().cloned().unwrap_or_default();
+        // The options shown after the name in the confirmation
+        let mut flags = Vec::new();
+        let args = match kind {
+            IndexKind::Fulltext => {
+                flags.push(state.language().to_string());
+                IndexCreateArgs::Fulltext(FulltextIndexParams {
+                    collection: collection.clone(),
+                    field,
+                    language: state.language().to_string(),
+                    min_word_length: Some(state.min_word_length),
+                    accent_folding: Some(state.accent_folding),
+                })
+            }
+            IndexKind::Fuzzy => {
+                let threshold = match state.parsed_threshold() {
+                    Ok(threshold) => threshold,
+                    Err(text) => {
+                        state.error = Some(t().invalid_threshold(&text));
+                        return;
+                    }
+                };
+                flags.push(state.algorithm().to_string());
+                flags.push(threshold.to_string());
+                IndexCreateArgs::Fuzzy(FuzzyIndexParams {
+                    collection: collection.clone(),
+                    field,
+                    algorithm: state.algorithm().to_string(),
+                    threshold,
+                })
+            }
+            IndexKind::BTree | IndexKind::Vector => {
+                if state.unique {
+                    flags.push("unique".to_string());
+                }
+                if state.sparse {
+                    flags.push("sparse".to_string());
+                }
+                let (field, compound_fields) = if is_compound && fields.len() > 1 {
+                    // Compound index
+                    (None, Some(fields.clone()))
+                } else {
+                    // Single field index
+                    (Some(field), None)
+                };
+                IndexCreateArgs::BTree(IndexCreateParams {
+                    collection: collection.clone(),
+                    field,
+                    fields: compound_fields,
+                    unique: state.unique,
+                    sparse: state.sparse,
+                })
+            }
+        };
 
         let Some(db) = self.db.clone() else {
             self.set_error(t().no_database());
             return;
         };
-
-        let (field, compound_fields) = if is_compound && fields.len() > 1 {
-            // Compound index
-            (None, Some(fields.clone()))
-        } else {
-            // Single field index
-            (Some(fields.first().cloned().unwrap_or_default()), None)
-        };
-        let args = IndexCreateArgs::BTree(IndexCreateParams {
-            collection: collection.clone(),
-            field,
-            fields: compound_fields,
-            unique,
-            sparse,
-        });
 
         let state = open_state!(self, Index);
         state.error = None;
@@ -3177,13 +3226,6 @@ impl App {
                         return;
                     }
                 };
-                let mut flags = Vec::new();
-                if unique {
-                    flags.push("unique");
-                }
-                if sparse {
-                    flags.push("sparse");
-                }
                 let flags_str = if flags.is_empty() {
                     String::new()
                 } else {
