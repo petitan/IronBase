@@ -731,6 +731,27 @@ impl Messages for En {
             "Language: {language} · accent folding: {folding} · min word length: {min_word_length}"
         )
     }
+    fn label_language(&self) -> &'static str {
+        "Language"
+    }
+    fn label_min_word_length(&self) -> &'static str {
+        "Min word length"
+    }
+    fn label_accent_folding(&self) -> &'static str {
+        "Accent folding"
+    }
+    fn label_algorithm(&self) -> &'static str {
+        "Algorithm"
+    }
+    fn label_threshold(&self) -> &'static str {
+        "Threshold (0–1)"
+    }
+    fn invalid_threshold(&self, text: &str) -> String {
+        format!("The threshold must be a number from 0 to 1: {text}")
+    }
+    fn max_vectors_hint(&self) -> &'static str {
+        "100000 = derived from the RAM"
+    }
     fn qualified_documents(&self, count: usize) -> String {
         if count == 1 {
             "1 document qualified".to_string()
@@ -1281,7 +1302,7 @@ impl Messages for En {
         "Toggle metric"
     }
     fn label_dimension(&self) -> &'static str {
-        "Dimension (0 = auto)"
+        "Dimension"
     }
     fn label_distance_metric(&self) -> &'static str {
         "Distance metric [Space: change]"

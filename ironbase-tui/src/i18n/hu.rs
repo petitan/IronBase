@@ -705,6 +705,27 @@ impl Messages for Hu {
         let folding = if accent_folding { "igen" } else { "nem" };
         format!("Nyelv: {language} · ékezetek nélkül: {folding} · min. szóhossz: {min_word_length}")
     }
+    fn label_language(&self) -> &'static str {
+        "Nyelv"
+    }
+    fn label_min_word_length(&self) -> &'static str {
+        "Min. szóhossz"
+    }
+    fn label_accent_folding(&self) -> &'static str {
+        "Ékezetek nélkül"
+    }
+    fn label_algorithm(&self) -> &'static str {
+        "Algoritmus"
+    }
+    fn label_threshold(&self) -> &'static str {
+        "Küszöb (0–1)"
+    }
+    fn invalid_threshold(&self, text: &str) -> String {
+        format!("A küszöb 0 és 1 közötti szám legyen: {text}")
+    }
+    fn max_vectors_hint(&self) -> &'static str {
+        "100000 = a memória alapján"
+    }
     fn qualified_documents(&self, count: usize) -> String {
         format!("{count} dokumentum felelt meg")
     }
@@ -1241,7 +1262,7 @@ impl Messages for Hu {
         "Metrikaváltás"
     }
     fn label_dimension(&self) -> &'static str {
-        "Dimenzió (0 = automatikus)"
+        "Dimenzió"
     }
     fn label_distance_metric(&self) -> &'static str {
         "Távolságmetrika [Space: váltás]"

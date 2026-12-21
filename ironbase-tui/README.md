@@ -106,7 +106,7 @@ the modal (`c` copies it) and is not written to any file.
 | `d` | Delete document |
 | `f` | Visual filter |
 | `i` | Insert document |
-| `a` then `x` | Index management (via the actions menu) |
+| `a` then `x` | Index management (via the actions menu). The create form (`n`) makes a B+ tree, fulltext or fuzzy index (`Ctrl+T` switches): B+ tree single or compound, unique, sparse; fulltext language, minimum word length, accent folding; fuzzy algorithm and threshold (0–1). `Tab` moves between the fields, `Space` toggles or cycles the focused option |
 | `y` | Copy to clipboard |
 
 ### Global
@@ -117,6 +117,7 @@ the modal (`c` copies it) and is not written to any file.
 | `Shift+U` | Check for updates |
 | `Shift+K` | API Key management |
 | `Shift+D` | Drop the selected collection (Collections panel, asks for confirmation) |
+| `Shift+V` | Vector search, vector index creation and list (`Tab` switches the tab). The create form: `↑`/`↓` move between its fields (name, dimension, metric, `max_vectors`, HNSW `m`, `ef_construction`, `ef_search`; they start at the server's defaults, `max_vectors` 100000 meaning a ceiling derived from the RAM), `Space` switches the metric |
 | `Shift+F` | Fulltext search (`fulltext_search`) on the collection's fulltext-indexed fields: `Tab` field, `Ctrl+F` every field at once, `Ctrl+O` any word (OR, the server's default) / every word (AND), `Ctrl+G` the AND search's scope (within the document / within one chunk), `Ctrl+T` highlighted snippets in place of the preview, `Ctrl+N` the minimum score field; `Ctrl+R` shows how the field's index tokenizes the query (`fulltext_analyze`) |
 | `a` then `b` | Open / switch database (via the actions menu; over HTTP it asks first: the switch applies to every client of the server) |
 | `a` then `n` | Rename the selected collection (the server moves its indexes, ACL entries and RAG configuration with it) |
@@ -178,7 +179,7 @@ The terminal's bracketed paste is on: a paste arrives in one piece and goes into
 
 - A multi-line editor keeps its lines.
 - A single-line field gets one line: line breaks (`\n`, `\r\n`, `\r`) and tabs become spaces.
-- A number field (vector dimension, RAG chunk size and overlap) takes the digits.
+- A number field (vector dimension, `max_vectors` and HNSW parameters, fulltext minimum word length, RAG chunk size and overlap) takes the digits.
 - The new collection name keeps only the characters a name may have.
 - With no text field focused, or no window open, the paste is dropped: pasted characters are never taken as commands.
 

@@ -5810,3 +5810,204 @@ async fn test_fulltext_help_fits_a_small_terminal() {
         assert!(screen.contains(key), "{key}: {screen}");
     }
 }
+
+/// The create form makes fulltext and fuzzy indexes too (Ctrl+T), with
+/// their options (golden "fulltext full" / "fuzzy full" arguments)
+#[tokio::test]
+async fn test_index_create_fulltext_and_fuzzy() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_index_create_form(&mut app, "bio").await;
+
+    // Fulltext: language english, min word length 3, no accent folding
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.index_state().unwrap().create_kind,
+        crate::state::index::IndexKind::Fulltext
+    );
+    assert_eq!(app.index_state().unwrap().field_input.value(), "bio");
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Backspace).await;
+    type_text(&mut app, "3x").await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("[fulltext]"), "{screen}");
+    assert!(screen.contains("english"), "{screen}");
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("index_create").last().unwrap(),
+        &json!({"type": "fulltext", "collection": "users", "field": "bio",
+                "language": "english", "min_word_length": 3, "accent_folding": false})
+    );
+    let state = app.index_state().unwrap();
+    assert_eq!(state.error, None);
+    let message = state.message.clone().unwrap();
+    assert!(
+        message.contains("users_bio_fts") && message.contains("english"),
+        "{message}"
+    );
+    // The form is back to a B+ tree's defaults
+    assert!(!state.is_creating);
+    assert_eq!(state.create_kind, crate::state::index::IndexKind::BTree);
+
+    // Fuzzy: levenshtein, threshold 0.65
+    press(&mut app, KeyCode::Char('n')).await;
+    type_text(&mut app, "name").await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.index_state().unwrap().create_kind,
+        crate::state::index::IndexKind::Fuzzy
+    );
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Tab).await;
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "0.65").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("index_create").last().unwrap(),
+        &json!({"type": "fuzzy", "collection": "users", "field": "name",
+                "algorithm": "levenshtein", "threshold": 0.65})
+    );
+    assert_eq!(app.index_state().unwrap().error, None);
+
+    // Defaults: the server's (golden "fulltext defaults" / "fuzzy defaults")
+    for (presses, expected) in [
+        (
+            1,
+            json!({"type": "fulltext", "collection": "users", "field": "x",
+                   "language": "none", "min_word_length": 2, "accent_folding": true}),
+        ),
+        (
+            2,
+            json!({"type": "fuzzy", "collection": "users", "field": "x",
+                   "algorithm": "jaro_winkler", "threshold": 0.8}),
+        ),
+    ] {
+        press(&mut app, KeyCode::Char('n')).await;
+        type_text(&mut app, "x").await;
+        for _ in 0..presses {
+            press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+        }
+        press(&mut app, KeyCode::Enter).await;
+        assert_eq!(server.calls_to("index_create").last().unwrap(), &expected);
+    }
+}
+
+/// A fuzzy threshold outside 0–1 is not sent
+#[tokio::test]
+async fn test_index_create_fuzzy_rejects_a_bad_threshold() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_index_create_form(&mut app, "name").await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    for bad in ["1.5", "-0.1", "x", ""] {
+        app.index_state_mut().unwrap().threshold = crate::widgets::TextInput::new(bad);
+        press(&mut app, KeyCode::Enter).await;
+        assert!(server.calls_to("index_create").is_empty(), "{bad}");
+        assert_eq!(
+            app.index_state().unwrap().error.as_deref(),
+            Some(t().invalid_threshold(bad).as_str())
+        );
+    }
+}
+
+/// The kind cycles B+ tree → fulltext → fuzzy → B+ tree; a compound list
+/// is the B+ tree's, and Tab goes round the kind's own fields
+#[tokio::test]
+async fn test_index_create_kind_switch() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_index_create_form(&mut app, "a, b").await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    assert!(app.index_state().unwrap().is_compound);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    let state = app.index_state().unwrap();
+    assert!(!state.is_compound);
+    assert_eq!(state.form_field, 0);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Tab).await;
+    }
+    assert_eq!(app.index_state().unwrap().form_field, 0);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.index_state().unwrap().create_kind,
+        crate::state::index::IndexKind::BTree
+    );
+    // Space on an option is not typed into the field name
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    assert_eq!(app.index_state().unwrap().field_input.value(), "a, b");
+}
+
+/// The vector index form sends the dimension, the metric, `max_vectors` and
+/// the HNSW parameters typed (or pasted) into it, and starts again from the
+/// server's defaults. Its fields are reached with the arrows: Tab switched
+/// the modal's tab before the form saw it, so only the name was reachable
+#[tokio::test]
+async fn test_vector_index_create_sends_the_hnsw_parameters() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    shift(&mut app, 'V').await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "emb").await;
+    press(&mut app, KeyCode::Down).await;
+    type_text(&mut app, "3").await;
+    // The metric: Space cycles it, Up comes back to it
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Up).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    // Tab switches the tab, not the field
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::BackTab).await;
+    assert_eq!(app.vector_state().unwrap().create_form_field, 2);
+    // max_vectors: 100000 → 5000
+    press(&mut app, KeyCode::Down).await;
+    for _ in 0..6 {
+        press(&mut app, KeyCode::Backspace).await;
+    }
+    type_text(&mut app, "5000").await;
+    // m: 16 → 32
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Backspace).await;
+    press(&mut app, KeyCode::Backspace).await;
+    type_text(&mut app, "32").await;
+    // ef_construction: 200 → 2000
+    press(&mut app, KeyCode::Down).await;
+    type_text(&mut app, "0").await;
+    // ef_search: 50 → 5064 (a paste keeps its digits)
+    press(&mut app, KeyCode::Down).await;
+    crate::handlers::handle_paste(&mut app, "6x4");
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("[5064]"), "{screen}");
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("index_create"),
+        vec![
+            json!({"type": "vector", "collection": "users", "field": "emb", "dim": 3,
+                    "metric": "euclidean", "max_vectors": 5000, "m": 32,
+                    "ef_construction": 2000, "ef_search": 5064})
+        ]
+    );
+    let state = app.vector_state().unwrap();
+    assert_eq!(state.error, None);
+    assert_eq!(
+        (
+            state.max_vectors,
+            state.m,
+            state.ef_construction,
+            state.ef_search
+        ),
+        (100_000, 16, 200, 50)
+    );
+}

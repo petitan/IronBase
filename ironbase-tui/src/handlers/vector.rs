@@ -6,7 +6,7 @@ use crate::runtime::{Slot, Update};
 use crate::state::open_state;
 use crate::widgets::Input;
 use crossterm::event::{KeyCode, KeyModifiers};
-use ironbase_mcp_types::params::{IndexCreateArgs, VectorIndexCreateParams, VectorSearchParams};
+use ironbase_mcp_types::params::{IndexCreateArgs, VectorSearchParams};
 use ironbase_mcp_types::tools::{IndexCreate, VectorSearch};
 
 /// Open vector search modal
@@ -164,7 +164,6 @@ pub(crate) async fn handle_vector_create_key(app: &mut App, key: KeyCode, modifi
                 .trim()
                 .to_string();
             let dimension = open_state!(app, Vector).dimension;
-            let metric = open_state!(app, Vector).metric.as_str().to_string();
 
             if field.is_empty() {
                 open_state!(app, Vector).error = Some(t().field_name_required().to_string());
@@ -186,12 +185,7 @@ pub(crate) async fn handle_vector_create_key(app: &mut App, key: KeyCode, modifi
             open_state!(app, Vector).is_loading = true;
             open_state!(app, Vector).error = None;
 
-            let args = IndexCreateArgs::Vector(VectorIndexCreateParams::new(
-                collection.clone(),
-                field,
-                dimension,
-                metric,
-            ));
+            let args = IndexCreateArgs::Vector(open_state!(app, Vector).create_params(field));
             // In the background: the screen keeps drawing, Esc stops it
             app.tasks.spawn_write(async move {
                 let created = db.call::<IndexCreate>(&args).await;
@@ -226,8 +220,9 @@ pub(crate) async fn handle_vector_create_key(app: &mut App, key: KeyCode, modifi
             });
         }
 
-        // Next form field
-        (KeyCode::Tab, KeyModifiers::NONE) => open_state!(app, Vector).next_create_field(),
+        // The form's fields: the arrows (Tab switches the modal's tabs)
+        (KeyCode::Down, _) => open_state!(app, Vector).next_create_field(),
+        (KeyCode::Up, _) => open_state!(app, Vector).prev_create_field(),
 
         // Toggle metric
         (KeyCode::Char(' '), _) if open_state!(app, Vector).create_form_field == 2 => {
@@ -239,17 +234,22 @@ pub(crate) async fn handle_vector_create_key(app: &mut App, key: KeyCode, modifi
             open_state!(app, Vector).handle_text_input(Input::Key(key, modifiers));
         }
 
-        // Dimension (digits only)
+        // The numbers (digits only)
         (KeyCode::Char(c), KeyModifiers::NONE) | (KeyCode::Char(c), KeyModifiers::SHIFT)
-            if open_state!(app, Vector).create_form_field == 1 =>
+            if open_state!(app, Vector).create_number_mut().is_some() =>
         {
-            open_state!(app, Vector).dimension =
-                crate::widgets::push_digits(open_state!(app, Vector).dimension, &c.to_string());
-            open_state!(app, Vector).error = None;
+            let state = open_state!(app, Vector);
+            if let Some(number) = state.create_number_mut() {
+                *number = crate::widgets::push_digits(*number, &c.to_string());
+            }
+            state.error = None;
         }
-        (KeyCode::Backspace, _) if open_state!(app, Vector).create_form_field == 1 => {
-            open_state!(app, Vector).dimension /= 10;
-            open_state!(app, Vector).error = None;
+        (KeyCode::Backspace, _) if open_state!(app, Vector).create_number_mut().is_some() => {
+            let state = open_state!(app, Vector);
+            if let Some(number) = state.create_number_mut() {
+                *number /= 10;
+            }
+            state.error = None;
         }
 
         _ => {}

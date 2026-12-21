@@ -6,7 +6,7 @@ use crate::state::vector::{DistanceMetric, VectorSearchState, VectorTab};
 use crate::theme::Theme;
 use crate::widgets::{choice, marked};
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Tabs};
+use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Tabs, Wrap};
 
 /// Render the vector search modal
 pub fn render(frame: &mut Frame, area: Rect, state: &VectorSearchState, theme: &Theme) {
@@ -211,22 +211,26 @@ fn render_create_tab(frame: &mut Frame, area: Rect, state: &VectorSearchState, t
         Constraint::Length(3), // Field
         Constraint::Length(3), // Dimension
         Constraint::Length(3), // Metric
-        Constraint::Min(2),    // Hint
+        Constraint::Length(2), // max_vectors + HNSW parameters
+        Constraint::Min(0),    // Hint
     ])
     .split(area);
 
     // Help text
     let help = Paragraph::new(Line::from(vec![
-        Span::styled("[Tab]", Style::default().fg(theme.accent)),
+        Span::styled("[↑/↓]", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_next_field())),
         Span::styled("[Space]", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_toggle_metric())),
         Span::styled("[Enter]", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_create())),
+        Span::styled("[Tab]", Style::default().fg(theme.accent)),
+        Span::raw(format!(" {}  ", t().key_tabs())),
         Span::styled("[Esc]", Style::default().fg(theme.accent)),
-        Span::raw(format!(" {}", t().key_cancel())),
+        Span::raw(format!(" {}", t().key_close())),
     ]))
-    .style(Style::default().fg(theme.muted));
+    .style(Style::default().fg(theme.muted))
+    .wrap(Wrap { trim: true });
     frame.render_widget(help, chunks[0]);
 
     // Field input
@@ -284,9 +288,36 @@ fn render_create_tab(frame: &mut Frame, area: Rect, state: &VectorSearchState, t
         .style(Style::default().fg(theme.fg));
     frame.render_widget(metric_text, chunks[3]);
 
+    // max_vectors, then the HNSW parameters; the focused one in brackets
+    let number = |n: usize, name: &str, value: usize| {
+        let focused = state.create_form_field == n;
+        let style = if focused {
+            Style::default().fg(theme.accent).bold()
+        } else {
+            Style::default().fg(theme.fg)
+        };
+        [
+            Span::styled(format!(" {name}: "), Style::default().fg(theme.muted)),
+            Span::styled(choice(&value.to_string(), focused), style),
+        ]
+    };
+    let mut max_line: Vec<Span> = number(3, "max_vectors", state.max_vectors).into();
+    max_line.push(Span::styled(
+        format!(" {}", t().max_vectors_hint()),
+        Style::default().fg(theme.muted),
+    ));
+    let mut hnsw_line: Vec<Span> = vec![Span::styled("HNSW", Style::default().fg(theme.muted))];
+    hnsw_line.extend(number(4, "m", state.m));
+    hnsw_line.extend(number(5, "ef_construction", state.ef_construction));
+    hnsw_line.extend(number(6, "ef_search", state.ef_search));
+    frame.render_widget(
+        Paragraph::new(vec![Line::from(max_line), Line::from(hnsw_line)]),
+        chunks[4],
+    );
+
     // Hint
     let hint = Paragraph::new(t().dimension_tip()).style(Style::default().fg(theme.muted));
-    frame.render_widget(hint, chunks[4]);
+    frame.render_widget(hint, chunks[5]);
 }
 
 fn render_list_tab(frame: &mut Frame, area: Rect, state: &VectorSearchState, theme: &Theme) {
