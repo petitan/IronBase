@@ -178,6 +178,11 @@ pub fn render_ui(frame: &mut Frame, app: &App) {
                     modals::distinct::render(frame, frame.area(), state, &theme);
                 }
             }
+            Modal::Bulk => {
+                if let Some(state) = app.bulk_state() {
+                    modals::bulk::render(frame, frame.area(), state, &theme);
+                }
+            }
             Modal::Schema => {
                 if let Some(state) = app.schema_state() {
                     modals::schema::render(frame, frame.area(), state, &theme);

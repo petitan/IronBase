@@ -56,6 +56,7 @@ pub enum Modal {
     Connect,
     Schema,
     Distinct,
+    Bulk,
 }
 
 /// The open modal and the state it owns: it is created when the modal opens
@@ -87,6 +88,7 @@ pub enum OpenModal {
     Connect(crate::state::connect::ConnectState),
     Schema(crate::state::schema::SchemaState),
     Distinct(crate::state::distinct::DistinctState),
+    Bulk(crate::state::bulk::BulkState),
     /// A confirm dialog; `previous` is the modal it was opened from, given
     /// back as it was when the dialog closes (`None`: back to the panes)
     Confirm {
@@ -118,6 +120,7 @@ impl OpenModal {
             Modal::Connect => OpenModal::Connect(Default::default()),
             Modal::Schema => OpenModal::Schema(Default::default()),
             Modal::Distinct => OpenModal::Distinct(Default::default()),
+            Modal::Bulk => OpenModal::Bulk(Default::default()),
             Modal::Confirm => OpenModal::Confirm {
                 state: Default::default(),
                 previous: None,
@@ -149,6 +152,7 @@ impl OpenModal {
             OpenModal::Connect(_) => Modal::Connect,
             OpenModal::Schema(_) => Modal::Schema,
             OpenModal::Distinct(_) => Modal::Distinct,
+            OpenModal::Bulk(_) => Modal::Bulk,
             OpenModal::Confirm { .. } => Modal::Confirm,
         }
     }

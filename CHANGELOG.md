@@ -7,13 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.714, ironbase 0.3.526)
+### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.714, ironbase 0.3.527)
 
 - **Bug:** with `--stdio --config x.toml`, or with `config.toml` only next to the executable (e.g. Claude Desktop launching the binary from another working directory), the `[embedding]` and `[compaction]` sections were not loaded. The embedding / RAG tools ran without an embedding manager, and auto-compaction used its defaults.
 - **Root cause:** `run_stdio_server` read the path straight from the `MCP_CONFIG` env var (default `config.toml` in the working directory), in two places. `--config` is parsed into `cli.config`, but only the HTTP path copied it into `MCP_CONFIG`, after the stdio branch had returned. The executable-directory fallback lived only in the HTTP loader (`load_config`).
 - **Fix:** one shared helper, `http_server::resolve_config_path`, resolves the path for both modes: the requested path (`--config` / `MCP_CONFIG`, default `config.toml` in the working directory) if it exists, else `config.toml` next to the executable. `load_config` uses it; stdio passes `cli.config`, reads the file once and takes `[embedding]` and `[compaction]` from it, and logs the file it loaded. An unreadable or unparsable file is reported on stderr (it was silently treated as absent); stdio still starts on defaults, while HTTP mode exits as before.
 - **Docs:** the header of `mcp-server/config.example.toml` (rewritten in #306) said stdio reads only the `MCP_CONFIG` path; it now gives the one lookup order both modes share.
 - **Tests:** `stdio_config_table_uses_cli_config_path` (fails on the old `MCP_CONFIG` lookup; checks the loaded values), `read_config_table_is_none_for_*` (missing file, invalid TOML), `resolve_config_path_*` (requested path, executable-directory fallback, neither exists).
+
+### Added — Tuti TUI: bulk write with preview (tuti-tui 0.3.526)
+
+- Actions menu `a`, then `w`: bulk write on the selected collection — `update_many`, `delete_many`, `insert_many`,
+  or an upsert (`update_one` with `upsert`, since `update_many` has none). `Ctrl+G` switches the operation (each
+  keeps its own text), `Ctrl+O` the field, `Ctrl+U` the upsert. The filter starts as the browser's active filter;
+  an empty filter is every document.
+- `Ctrl+S` (or Enter in the filter) first checks the fields (filter and update: JSON objects; insert: a non-empty
+  array of objects) and counts the documents the write changes (`count`; insert: the documents given). Nothing to
+  update or delete is said in the modal without a dialog. Otherwise a confirm dialog names the collection, the
+  number and the operation (an upsert with no match says a document will be inserted; a delete says it cannot be
+  undone); it starts on Cancel. The outcome (matched/modified, deleted, inserted, the upserted `_id`, a stale
+  vector after a failed re-embed) is shown in the modal and the status bar, and the browser reloads. A successful
+  insert empties the editor, so a second `Ctrl+S` does not insert the same documents again.
+
 ### Added — Tuti TUI: projection, sort, index hint and total in the query builder (tuti-tui 0.3.525, mcp-server 1.0.713)
 
 - The query builder's `find` mode has three option fields under the editor: projection and sort (JSON objects) and

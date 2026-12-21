@@ -441,6 +441,104 @@ impl Messages for En {
     fn distinct_hint(&self) -> &'static str {
         "A dotted field name works too (address.city)"
     }
+    fn bulk_title(&self, collection: &str) -> String {
+        format!("Bulk write: {collection}")
+    }
+    fn bulk_op(&self, op: crate::state::BulkOp) -> &'static str {
+        match op {
+            crate::state::BulkOp::Update => "Update (update_many)",
+            crate::state::BulkOp::Delete => "Delete (delete_many)",
+            crate::state::BulkOp::Insert => "Insert (insert_many)",
+        }
+    }
+    fn bulk_hint(&self) -> &'static str {
+        "^S first counts the documents it changes, and writes only after you confirm"
+    }
+    fn bulk_delete_hint(&self) -> &'static str {
+        "Every document that matches the filter is deleted. An empty filter: every document of the collection."
+    }
+    fn bulk_every_document(&self) -> &'static str {
+        "(empty: every document)"
+    }
+    fn bulk_nothing_matches(&self) -> &'static str {
+        "No document matches the filter – nothing to write"
+    }
+    fn bulk_updated(&self, matched: u64, modified: u64) -> String {
+        format!("{matched} matched, {modified} modified")
+    }
+    fn bulk_deleted(&self, count: u64) -> String {
+        match count {
+            1 => "1 document deleted".to_string(),
+            n => format!("{n} documents deleted"),
+        }
+    }
+    fn bulk_inserted(&self, count: usize) -> String {
+        match count {
+            1 => "1 document inserted".to_string(),
+            n => format!("{n} documents inserted"),
+        }
+    }
+    fn bulk_vector_stale(&self, error: &dyn Display) -> String {
+        format!("Written, but re-embedding failed (the vectors are stale): {error}")
+    }
+    fn confirm_bulk_title(&self) -> &'static str {
+        "Confirm bulk write"
+    }
+    fn confirm_bulk_write(
+        &self,
+        collection: &str,
+        write: &crate::state::BulkWrite,
+        count: u64,
+    ) -> String {
+        use crate::state::BulkWrite;
+        let documents = |n: u64| match n {
+            1 => "1 document".to_string(),
+            n => format!("{n} documents"),
+        };
+        match write {
+            BulkWrite::UpdateMany { .. } => {
+                format!("{collection}: {} will be updated (update_many).", documents(count))
+            }
+            BulkWrite::Upsert { .. } if count == 0 => format!(
+                "{collection}: no document matches the filter, a new document will be inserted (upsert)."
+            ),
+            BulkWrite::Upsert { .. } => format!(
+                "{collection}: of {} matching, only the first will be updated (update_one, upsert).",
+                documents(count)
+            ),
+            BulkWrite::DeleteMany { .. } => format!(
+                "{collection}: {} will be deleted (delete_many). This cannot be undone!",
+                documents(count)
+            ),
+            BulkWrite::InsertMany { .. } => {
+                format!("{collection}: {} will be inserted (insert_many).", documents(count))
+            }
+        }
+    }
+    fn key_preview(&self) -> &'static str {
+        "Preview"
+    }
+    fn key_operation(&self) -> &'static str {
+        "Operation"
+    }
+    fn label_operation(&self) -> &'static str {
+        "Operation"
+    }
+    fn label_filter(&self) -> &'static str {
+        "Filter"
+    }
+    fn label_update(&self) -> &'static str {
+        "Update"
+    }
+    fn label_documents(&self) -> &'static str {
+        "Documents (JSON array)"
+    }
+    fn documents_must_be_array(&self) -> &'static str {
+        "The documents must be a non-empty JSON array: [{...}, {...}]"
+    }
+    fn array_item_must_be_object(&self, position: usize) -> String {
+        format!("Item {position} is not a JSON object")
+    }
     fn schema_title(&self, collection: &str) -> String {
         format!("Schema: {collection}")
     }
@@ -1897,6 +1995,7 @@ impl Messages for En {
             Action::RenameCollection => "Rename the collection",
             Action::Schema => "Edit the schema (JSON Schema)",
             Action::Distinct => "Distinct values of a field",
+            Action::BulkWrite => "Bulk write (update/delete/insert_many, upsert)",
             Action::Indexes => "Index management",
             Action::Query => "Query (JSON)",
             Action::Export => "Export the collection",

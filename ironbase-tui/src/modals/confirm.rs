@@ -70,6 +70,11 @@ pub enum ConfirmAction {
         path: String,
         create: bool,
     },
+    /// A checked bulk write (bulk modal), previewed with `count`
+    BulkWrite {
+        collection: String,
+        write: crate::state::BulkWrite,
+    },
 }
 
 impl Default for ConfirmState {
@@ -169,6 +174,23 @@ impl ConfirmState {
             cancel_text: t().key_cancel().to_string(),
             selected: ConfirmOption::Cancel,
             on_confirm: ConfirmAction::ClearEmbedCache,
+        }
+    }
+
+    /// `count`: the documents the write changes (insert: the documents
+    /// given) when the preview ran
+    pub fn bulk_write(collection: String, write: crate::state::BulkWrite, count: u64) -> Self {
+        let confirm_text = match write {
+            crate::state::BulkWrite::DeleteMany { .. } => t().cmd_delete(),
+            _ => t().key_run(),
+        };
+        Self {
+            title: t().confirm_bulk_title().to_string(),
+            message: t().confirm_bulk_write(&collection, &write, count),
+            confirm_text: confirm_text.to_string(),
+            cancel_text: t().key_cancel().to_string(),
+            selected: ConfirmOption::Cancel,
+            on_confirm: ConfirmAction::BulkWrite { collection, write },
         }
     }
 

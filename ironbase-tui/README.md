@@ -121,6 +121,7 @@ the modal (`c` copies it) and is not written to any file.
 | `a` then `n` | Rename the selected collection (the server moves its indexes, ACL entries and RAG configuration with it) |
 | `a` then `m` | Edit the selected collection's JSON Schema (Ctrl+S saves; an empty text or `null` removes it) |
 | `a` then `u` | Distinct values of a field (`distinct`) under the active filter; a dotted name works too |
+| `a` then `w` | Bulk write: `update_many`, `delete_many`, `insert_many`, or an upsert (`update_one`); the filter starts as the active filter. `Ctrl+G` operation, `Ctrl+O` field, `Ctrl+U` upsert; `Ctrl+S` counts the documents first and writes only after a confirm (it starts on Cancel) |
 | `a` then `k` | Connection: server URL, API key, TLS check (HTTP; for this session, the config file is not changed) |
 
 If the HTTP connection fails at startup, the connection screen opens with the error and the current settings
