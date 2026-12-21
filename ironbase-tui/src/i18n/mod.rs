@@ -323,6 +323,29 @@ pub trait Messages: Sync + sealed::Sealed {
     fn no_fulltext_index(&self) -> &'static str;
     fn results_title(&self, count: usize, more: bool) -> String;
     fn searching(&self) -> &'static str;
+    fn fulltext_all_fields(&self) -> &'static str;
+    fn fulltext_mode_or(&self) -> &'static str;
+    fn fulltext_mode_and(&self) -> &'static str;
+    fn fulltext_scope_document(&self) -> &'static str;
+    fn fulltext_scope_chunk(&self) -> &'static str;
+    fn key_match_mode(&self) -> &'static str;
+    fn key_match_scope(&self) -> &'static str;
+    fn key_highlight(&self) -> &'static str;
+    fn key_min_score(&self) -> &'static str;
+    fn label_min_score(&self) -> &'static str;
+    fn label_tokens(&self) -> &'static str;
+    fn label_stop_words_removed(&self) -> &'static str;
+    fn no_min_score(&self) -> &'static str;
+    fn invalid_min_score(&self, text: &str) -> String;
+    fn analysis_title(&self, field: &str) -> String;
+    /// The tokenizer settings `fulltext_analyze` reports
+    fn analysis_settings(
+        &self,
+        language: &str,
+        accent_folding: bool,
+        min_word_length: usize,
+    ) -> String;
+    fn qualified_documents(&self, count: usize) -> String;
     fn confirm_title(&self) -> &'static str;
     fn confirm_message(&self) -> &'static str;
     fn yes(&self) -> &'static str;
@@ -1575,6 +1598,43 @@ mod tests {
         );
         assert_eq!(en.run_count(1), "    1 run ");
         assert_eq!(hu.run_count(12), "   12 futás");
+    }
+
+    /// The fulltext options and the analysis are translated
+    #[test]
+    fn test_fulltext_option_texts_differ_between_the_languages() {
+        let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
+        let fixed: [fn(&dyn Messages) -> &'static str; 13] = [
+            |m| m.fulltext_all_fields(),
+            |m| m.fulltext_mode_or(),
+            |m| m.fulltext_mode_and(),
+            |m| m.fulltext_scope_document(),
+            |m| m.fulltext_scope_chunk(),
+            |m| m.key_match_mode(),
+            |m| m.key_match_scope(),
+            |m| m.key_highlight(),
+            |m| m.key_min_score(),
+            |m| m.label_min_score(),
+            |m| m.label_tokens(),
+            |m| m.label_stop_words_removed(),
+            |m| m.no_min_score(),
+        ];
+        for text in fixed {
+            assert_ne!(text(hu), text(en));
+        }
+        assert_ne!(hu.invalid_min_score("x"), en.invalid_min_score("x"));
+        assert_ne!(hu.analysis_title("bio"), en.analysis_title("bio"));
+        assert_eq!(
+            hu.analysis_settings("English", true, 2),
+            "Nyelv: English · ékezetek nélkül: igen · min. szóhossz: 2"
+        );
+        assert_eq!(
+            en.analysis_settings("None", false, 3),
+            "Language: None · accent folding: no · min word length: 3"
+        );
+        assert_eq!(en.qualified_documents(1), "1 document qualified");
+        assert_eq!(en.qualified_documents(2), "2 documents qualified");
+        assert_eq!(hu.qualified_documents(2), "2 dokumentum felelt meg");
     }
 
     /// The ACL modal's texts are translated (it was English only); the

@@ -5629,3 +5629,184 @@ async fn test_actions_menu_fits_its_entries() {
     let last = crate::keymap::ACTIONS_MENU.last().unwrap();
     assert!(screen.contains(&format!("[{}]", last.0)), "{screen}");
 }
+
+/// The search sends the server's defaults by leaving them out; the options
+/// keys put `fields`, `mode`, `match_scope`, `highlight` and `min_score` in
+#[tokio::test]
+async fn test_fulltext_options_go_into_the_search() {
+    let server = two_collections();
+    server.respond("fulltext_search", fulltext_hits(1));
+    let mut app = app_with_server(&server).await;
+    open_fulltext_modal(&mut app);
+    type_text(&mut app, "rust").await;
+    press(&mut app, KeyCode::Enter).await;
+    let plain = server.calls_to("fulltext_search").last().unwrap().clone();
+    for absent in ["fields", "mode", "match_scope", "min_score"] {
+        assert!(plain.get(absent).is_none(), "{absent}: {plain}");
+    }
+    assert_eq!(plain["highlight"], false);
+    assert_eq!(plain["field"], "bio");
+
+    // The scope is the AND search's: in OR mode ^G does nothing
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    assert!(!app.fulltext_state().unwrap().chunk_scope);
+    for c in ['f', 'o', 'g', 't'] {
+        press_with(&mut app, KeyCode::Char(c), KeyModifiers::CONTROL).await;
+    }
+    press_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "1.5").await;
+    assert_eq!(app.fulltext_state().unwrap().query.value(), "rust");
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().fulltext_mode_and()), "{screen}");
+    assert!(screen.contains(t().fulltext_scope_chunk()), "{screen}");
+    assert!(screen.contains("[x]"), "{screen}");
+    assert!(
+        screen.contains("[bio]") && screen.contains("[name]"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Enter).await;
+
+    let call = server.calls_to("fulltext_search").last().unwrap().clone();
+    assert_eq!(call["fields"], json!(["bio", "name"]));
+    assert_eq!(call["mode"], "and");
+    assert_eq!(call["match_scope"], "chunk");
+    assert_eq!(call["highlight"], true);
+    assert_eq!(call["min_score"], 1.5);
+    assert_eq!(call["query"], "rust");
+
+    // Back to OR: the scope is not sent with it
+    press_with(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Enter).await;
+    let call = server.calls_to("fulltext_search").last().unwrap().clone();
+    assert!(call.get("mode").is_none(), "{call}");
+    assert!(call.get("match_scope").is_none(), "{call}");
+}
+
+/// While every field is searched, Tab does not pick one
+#[tokio::test]
+async fn test_fulltext_tab_keeps_all_fields() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_fulltext_modal(&mut app);
+    press_with(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.fulltext_state().unwrap().field, "bio");
+    assert_eq!(
+        app.fulltext_state().unwrap().searched_fields(),
+        ["bio", "name"]
+    );
+    press_with(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.fulltext_state().unwrap().searched_fields(), ["name"]);
+}
+
+/// A minimum score that is not a number is not sent: the modal says why
+#[tokio::test]
+async fn test_fulltext_invalid_min_score_is_not_searched() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_fulltext_modal(&mut app);
+    type_text(&mut app, "rust").await;
+    press_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL).await;
+    for bad in ["abc", "inf", "NaN"] {
+        app.fulltext_state_mut().unwrap().min_score = crate::widgets::TextInput::new(bad);
+        press(&mut app, KeyCode::Enter).await;
+        assert!(server.calls_to("fulltext_search").is_empty());
+        assert_eq!(
+            app.fulltext_state().unwrap().error.as_deref(),
+            Some(t().invalid_min_score(bad).as_str())
+        );
+    }
+}
+
+/// With highlighting, a hit shows its snippet (golden "fulltext_search /
+/// highlight") in place of the document preview, and the status line the
+/// scope the search ran with
+#[tokio::test]
+async fn test_fulltext_highlights_and_scope_are_shown() {
+    let server = two_collections();
+    server.respond(
+        "fulltext_search",
+        wire(
+            r#"{"results":[{"_id":1,"chunk_index":0,"content":"Rust is a safe systems programming language","title":"Rust Handbook","_score":1.0114801671683427,"_matched_tokens":["rust"],"_highlights":[{"field":"content","snippets":["<mark>Rust</mark> is a safe systems\nprogramming language"]}]}],"count":1,"match_scope":"document","qualified_doc_ids":7}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    open_fulltext_modal(&mut app);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "rust").await;
+    press(&mut app, KeyCode::Enter).await;
+
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains("content: Rust is a safe systems programming"),
+        "{screen}"
+    );
+    assert!(!screen.contains("<mark>"), "{screen}");
+    assert!(!screen.contains("Rust Handbook"), "{screen}");
+    assert!(screen.contains(t().fulltext_scope_document()), "{screen}");
+    assert!(screen.contains(&t().qualified_documents(7)), "{screen}");
+}
+
+/// ^R shows how the selected field's index tokenizes the query (golden
+/// "fulltext_analyze / inherited from index"); the next search shows hits again
+#[tokio::test]
+async fn test_fulltext_analyze_shows_the_tokens() {
+    let server = two_collections();
+    server.respond(
+        "fulltext_analyze",
+        wire(
+            r#"{"input":"Running Rust programs","language":"English","accent_folding":true,"min_word_length":2,"tokens":[{"original":"Running","normalized":"running","stemmed":"run","kept":true},{"original":"Rust","normalized":"rust","stemmed":"rust","kept":true},{"original":"programs","normalized":"programs","stemmed":"program","kept":true}],"stop_words_removed":[],"final_tokens":["run","rust","program"],"inherited_from_index":true}"#,
+        ),
+    );
+    server.respond("fulltext_search", fulltext_hits(1));
+    let mut app = app_with_server(&server).await;
+    open_fulltext_modal(&mut app);
+    // Nothing to analyze yet
+    press_with(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("fulltext_analyze").is_empty());
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "Running Rust programs").await;
+    press_with(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL).await;
+
+    let call = server.calls_to("fulltext_analyze").last().unwrap().clone();
+    assert_eq!(call["text"], "Running Rust programs");
+    assert_eq!(call["collection"], "users");
+    assert_eq!(call["field"], "name");
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("run rust program"), "{screen}");
+    assert!(screen.contains("programs → program"), "{screen}");
+    assert!(
+        screen.contains(&t().analysis_settings("English", true, 2)),
+        "{screen}"
+    );
+
+    press(&mut app, KeyCode::Enter).await;
+    assert!(app.fulltext_state().unwrap().analysis.is_none());
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("Rust developer 0"), "{screen}");
+
+    // A failed analysis is shown, the hits stay
+    server.fail("fulltext_analyze", "no fulltext index on name");
+    press_with(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL).await;
+    let state = app.fulltext_state().unwrap();
+    assert!(state
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("no fulltext index on name"));
+    assert_eq!(state.results.len(), 1);
+    assert!(state.analysis.is_none());
+}
+
+/// Every key of the help shows at 80×24, Esc last
+#[tokio::test]
+async fn test_fulltext_help_fits_a_small_terminal() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_fulltext_modal(&mut app);
+    let screen = render_to_string(&app, 80, 24);
+    for key in ["^F", "^O", "^G", "^T", "^N", "^R", "Esc"] {
+        assert!(screen.contains(key), "{key}: {screen}");
+    }
+}

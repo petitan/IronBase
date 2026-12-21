@@ -675,6 +675,69 @@ impl Messages for En {
     fn searching(&self) -> &'static str {
         "Searching..."
     }
+    fn fulltext_all_fields(&self) -> &'static str {
+        "All fields"
+    }
+    fn fulltext_mode_or(&self) -> &'static str {
+        "any word (OR)"
+    }
+    fn fulltext_mode_and(&self) -> &'static str {
+        "every word (AND)"
+    }
+    fn fulltext_scope_document(&self) -> &'static str {
+        "within the document"
+    }
+    fn fulltext_scope_chunk(&self) -> &'static str {
+        "within one chunk"
+    }
+    fn key_match_mode(&self) -> &'static str {
+        "Mode"
+    }
+    fn key_match_scope(&self) -> &'static str {
+        "Scope"
+    }
+    fn key_highlight(&self) -> &'static str {
+        "Highlight"
+    }
+    fn key_min_score(&self) -> &'static str {
+        "Min score"
+    }
+    fn label_min_score(&self) -> &'static str {
+        "Min score"
+    }
+    fn label_tokens(&self) -> &'static str {
+        "Tokens"
+    }
+    fn label_stop_words_removed(&self) -> &'static str {
+        "Stop words removed"
+    }
+    fn no_min_score(&self) -> &'static str {
+        "none"
+    }
+    fn invalid_min_score(&self, text: &str) -> String {
+        format!("The minimum score is not a number: {text}")
+    }
+    fn analysis_title(&self, field: &str) -> String {
+        format!(" Analysis (as the {field} index tokenizes) ")
+    }
+    fn analysis_settings(
+        &self,
+        language: &str,
+        accent_folding: bool,
+        min_word_length: usize,
+    ) -> String {
+        let folding = if accent_folding { "yes" } else { "no" };
+        format!(
+            "Language: {language} · accent folding: {folding} · min word length: {min_word_length}"
+        )
+    }
+    fn qualified_documents(&self, count: usize) -> String {
+        if count == 1 {
+            "1 document qualified".to_string()
+        } else {
+            format!("{count} documents qualified")
+        }
+    }
     fn confirm_title(&self) -> &'static str {
         "Confirmation"
     }
