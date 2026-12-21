@@ -281,6 +281,22 @@ fn find_with_hint() {
 }
 
 #[test]
+fn maintenance() {
+    let checkpoint = same_bytes::<<tools::DbCheckpoint as Tool>::Resp>(
+        r#"{"success":true,"indexes_flushed":1,"wal_size_before":"7.45 KB","wal_size_after":"0 B","wal_size_before_bytes":7625,"wal_size_after_bytes":0,"wal_ops_cleared":0,"duration_ms":0}"#,
+    );
+    assert_eq!(checkpoint.wal_size_before_bytes, 7625);
+    let compact = same_bytes::<<tools::DbCompact as Tool>::Resp>(
+        r#"{"status":"started","job_id":"job_1","message":"Compaction started in background. Use embed_job_status to check progress."}"#,
+    );
+    assert_eq!(compact.job_id, "job_1");
+    requires::<DbCompactResponse>(
+        r#"{"status":"started","job_id":"j","message":"m"}"#,
+        "job_id",
+    );
+}
+
+#[test]
 fn collection_management() {
     same_bytes::<<tools::CollectionCreate as Tool>::Resp>(r#"{"success":true,"collection":"c1"}"#);
     let drop = same_bytes::<<tools::CollectionDrop as Tool>::Resp>(

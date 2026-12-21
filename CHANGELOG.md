@@ -7,13 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.714, ironbase 0.3.527)
+### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.715, ironbase 0.3.528)
 
 - **Bug:** with `--stdio --config x.toml`, or with `config.toml` only next to the executable (e.g. Claude Desktop launching the binary from another working directory), the `[embedding]` and `[compaction]` sections were not loaded. The embedding / RAG tools ran without an embedding manager, and auto-compaction used its defaults.
 - **Root cause:** `run_stdio_server` read the path straight from the `MCP_CONFIG` env var (default `config.toml` in the working directory), in two places. `--config` is parsed into `cli.config`, but only the HTTP path copied it into `MCP_CONFIG`, after the stdio branch had returned. The executable-directory fallback lived only in the HTTP loader (`load_config`).
 - **Fix:** one shared helper, `http_server::resolve_config_path`, resolves the path for both modes: the requested path (`--config` / `MCP_CONFIG`, default `config.toml` in the working directory) if it exists, else `config.toml` next to the executable. `load_config` uses it; stdio passes `cli.config`, reads the file once and takes `[embedding]` and `[compaction]` from it, and logs the file it loaded. An unreadable or unparsable file is reported on stderr (it was silently treated as absent); stdio still starts on defaults, while HTTP mode exits as before.
 - **Docs:** the header of `mcp-server/config.example.toml` (rewritten in #306) said stdio reads only the `MCP_CONFIG` path; it now gives the one lookup order both modes share.
 - **Tests:** `stdio_config_table_uses_cli_config_path` (fails on the old `MCP_CONFIG` lookup; checks the loaded values), `read_config_table_is_none_for_*` (missing file, invalid TOML), `resolve_config_path_*` (requested path, executable-directory fallback, neither exists).
+
+### Added — Tuti TUI: maintenance in the server info (tuti-tui 0.3.527, mcp-server 1.0.714)
+
+- The server info modal (`Shift+I`) has a Maintenance section: the storage wastage of `db_stats` (file size,
+  estimated live data, bloat ratio, dead writes) and three keys. `p` runs `db_checkpoint` and shows what it flushed
+  (indexes, WAL size, operations, time). `c` asks first (Cancel by default; the dialog says that the compaction
+  rewrites the file and rebuilds every vector index, which can take long) and then starts `db_compact`; the job's
+  state (`embed_job_status`) is shown under the keys. `r` reloads the modal and asks for the job again; a job the
+  server no longer lists is reported as finished. Both tools are loopback-only on the server, so over a remote
+  connection the TUI says so without a call. Outcomes and errors stay in the modal.
+- `db_checkpoint` and `db_compact` have typed responses (`DbCheckpointResponse`, `DbCompactResponse`) and `Tool`
+  markers in `ironbase-mcp-types`; the server builds its answers from them, the wire format is unchanged. New golden
+  cases: a checkpoint after writes and with nothing pending, a compaction without a job manager and one started as
+  a job.
 
 ### Added — Tuti TUI: bulk write with preview (tuti-tui 0.3.526)
 

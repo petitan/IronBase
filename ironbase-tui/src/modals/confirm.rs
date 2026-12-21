@@ -70,6 +70,8 @@ pub enum ConfirmAction {
         path: String,
         create: bool,
     },
+    /// Compact the database (server info modal): a background job
+    CompactDatabase,
     /// A checked bulk write (bulk modal), previewed with `count`
     BulkWrite {
         collection: String,
@@ -191,6 +193,17 @@ impl ConfirmState {
             cancel_text: t().key_cancel().to_string(),
             selected: ConfirmOption::Cancel,
             on_confirm: ConfirmAction::BulkWrite { collection, write },
+        }
+    }
+
+    pub fn compact_database() -> Self {
+        Self {
+            title: t().confirm_compact_title().to_string(),
+            message: t().confirm_compact().to_string(),
+            confirm_text: t().compact_button().to_string(),
+            cancel_text: t().key_cancel().to_string(),
+            selected: ConfirmOption::Cancel,
+            on_confirm: ConfirmAction::CompactDatabase,
         }
     }
 

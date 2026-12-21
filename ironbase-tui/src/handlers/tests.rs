@@ -15,11 +15,12 @@ use crate::testing::{
 use crossterm::event::{KeyCode, KeyModifiers};
 use ironbase_mcp_types::responses::{
     AutoEmbedDisableResponse, EmbedCacheClearResponse, EmbedJobCancelResponse,
-    EmbedJobListResponse, EmbedModelsListResponse, EmbedTextResponse, Flag, FulltextIndexInfo,
-    FuzzyIndexInfo, HnswParams, IndexListAll, IndexListResponse, IndexStatsResponse, JobInfo,
-    JobStatus, JobType, RagCollectionCreateResponse, RagCollectionStatsResponse, RagConfigView,
-    RagCreatedConfig, RagCreatedIndexes, RagDocumentImportResponse, RagImported, RagStats,
-    TypedIndexList, VectorIndexInfo, VectorMetric,
+    EmbedJobListResponse, EmbedJobStatusResponse, EmbedModelsListResponse, EmbedTextResponse, Flag,
+    FulltextIndexInfo, FuzzyIndexInfo, HnswParams, IndexListAll, IndexListResponse,
+    IndexStatsResponse, JobInfo, JobStatus, JobType, RagCollectionCreateResponse,
+    RagCollectionStatsResponse, RagConfigView, RagCreatedConfig, RagCreatedIndexes,
+    RagDocumentImportResponse, RagImported, RagStats, TypedIndexList, VectorIndexInfo,
+    VectorMetric,
 };
 use serde_json::{json, to_value, Value};
 use std::sync::Arc;
@@ -1597,15 +1598,13 @@ async fn test_explain_modal_shows_real_plan_fields() {
     assert!(!screen.contains("Unknown"), "{screen}");
 }
 
+/// A `db_stats` response as the server sends it
+const DB_STATS: &str = r#"{"database":{"path":"/data/test.mlite","file_size_bytes":71483,"file_size":"69.81 KB"},"collections":[{"name":"users","document_count":4,"btree_index_count":7,"btree_indexes":["users_age","users_bio_fts","users_city_age","users_email","users_id","users_name_fuzzy","users_vec_emb"],"vector_index_count":1,"vector_indexes":[{"name":"users_vec_emb","field":"emb","dim":3,"metric":"dotproduct","vector_count":3}],"total_vectors":3}],"summary":{"collection_count":1,"total_documents":4,"total_btree_indexes":7,"total_vector_indexes":1,"total_vectors":3},"server":{"version":"1.0.0","protocol":"http","host":"127.0.0.1","port":8080,"require_api_key":true},"storage_wastage":{"file_size_bytes":71483,"file_size_mb":0,"estimated_live_bytes":0,"estimated_live_mb":0,"bloat_ratio":"infinity (never compacted)","total_writes":4,"total_live":4,"dead_writes":0}}"#;
+
 #[tokio::test]
 async fn test_server_info_shows_index_totals() {
     let server = two_collections();
-    server.respond(
-        "db_stats",
-        wire(
-            r#"{"database":{"path":"/data/test.mlite","file_size_bytes":71483,"file_size":"69.81 KB"},"collections":[{"name":"users","document_count":4,"btree_index_count":7,"btree_indexes":["users_age","users_bio_fts","users_city_age","users_email","users_id","users_name_fuzzy","users_vec_emb"],"vector_index_count":1,"vector_indexes":[{"name":"users_vec_emb","field":"emb","dim":3,"metric":"dotproduct","vector_count":3}],"total_vectors":3}],"summary":{"collection_count":1,"total_documents":4,"total_btree_indexes":7,"total_vector_indexes":1,"total_vectors":3},"server":{"version":"1.0.0","protocol":"http","host":"127.0.0.1","port":8080,"require_api_key":true},"storage_wastage":{"file_size_bytes":71483,"file_size_mb":0,"estimated_live_bytes":0,"estimated_live_mb":0,"bloat_ratio":"infinity (never compacted)","total_writes":4,"total_live":4,"dead_writes":0}}"#,
-        ),
-    );
+    server.respond("db_stats", wire(DB_STATS));
     let mut app = app_with_server(&server).await;
 
     shift(&mut app, 'I').await;
@@ -5217,4 +5216,118 @@ async fn test_bulk_errors() {
         .clone()
         .unwrap()
         .contains("count failed"));
+}
+
+// === Maintenance (server info modal) ===
+
+/// `p` runs `db_checkpoint` and shows its outcome; the storage wastage is
+/// shown with the maintenance keys
+#[tokio::test]
+async fn test_server_info_checkpoint() {
+    let server = two_collections();
+    server.respond("db_stats", wire(DB_STATS));
+    server.respond(
+        "db_checkpoint",
+        wire(
+            r#"{"success":true,"indexes_flushed":1,"wal_size_before":"7.45 KB","wal_size_after":"0 B","wal_size_before_bytes":7625,"wal_size_after_bytes":0,"wal_ops_cleared":3,"duration_ms":12}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    shift(&mut app, 'I').await;
+    let screen = render_to_string(&app, 140, 45);
+    assert!(screen.contains(t().maintenance_title()), "{screen}");
+    assert!(
+        screen.contains(
+            t().storage_wastage(0, 0, "infinity (never compacted)", 0)
+                .trim()
+        ),
+        "{screen}"
+    );
+
+    press(&mut app, KeyCode::Char('p')).await;
+    assert_eq!(server.calls_to("db_checkpoint"), vec![json!({})]);
+    let done = t().checkpoint_done(1, "7.45 KB", 3, 12);
+    assert!(render_to_string(&app, 140, 45).contains(&done));
+
+    server.fail("db_checkpoint", "disk full");
+    press(&mut app, KeyCode::Char('p')).await;
+    let screen = render_to_string(&app, 140, 45);
+    assert!(screen.contains("disk full"), "{screen}");
+    assert!(!screen.contains(&done), "{screen}");
+}
+
+/// `c` asks first (Cancel by default); a confirmed compaction starts the job
+/// and shows its state, `r` asks for it again
+#[tokio::test]
+async fn test_server_info_compact() {
+    let server = two_collections();
+    server.respond("db_stats", wire(DB_STATS));
+    server.respond(
+        "db_compact",
+        wire(r#"{"status":"started","job_id":"job_7","message":"Compaction started in background. Use embed_job_status to check progress."}"#),
+    );
+    server.respond(
+        "embed_job_status",
+        to_value(EmbedJobStatusResponse::Found {
+            found: Flag,
+            job: JobInfo {
+                id: "job_7".to_string(),
+                job_type: JobType::Compact,
+                ..job(3, running())
+            },
+        })
+        .unwrap(),
+    );
+    let mut app = app_with_server(&server).await;
+    shift(&mut app, 'I').await;
+
+    press(&mut app, KeyCode::Char('c')).await;
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    assert_eq!(app.confirm_state().unwrap().message, t().confirm_compact());
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::ServerInfo));
+    assert!(server.calls_to("db_compact").is_empty());
+
+    press(&mut app, KeyCode::Char('c')).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(server.calls_to("db_compact"), vec![json!({})]);
+    assert_eq!(
+        server.calls_to("embed_job_status"),
+        vec![json!({"job_id": "job_7"})]
+    );
+    assert_eq!(app.modal(), Some(Modal::ServerInfo));
+    let screen = render_to_string(&app, 140, 45);
+    assert!(screen.contains(&t().compact_started("job_7")), "{screen}");
+    assert!(
+        screen.contains("job_7") && screen.contains(t().job_compact()),
+        "{screen}"
+    );
+
+    // The job finished and is gone: `r` reloads and says so
+    server.respond(
+        "embed_job_status",
+        wire(r#"{"found":false,"message":"Job not found: job_7"}"#),
+    );
+    server.clear_calls();
+    press(&mut app, KeyCode::Char('r')).await;
+    assert_eq!(server.calls_to("db_stats").len(), 1);
+    assert_eq!(server.calls_to("embed_job_status").len(), 1);
+    let screen = render_to_string(&app, 140, 45);
+    assert!(screen.contains(&t().compact_job_gone("job_7")), "{screen}");
+}
+
+/// Over a remote connection the maintenance tools are refused before any call
+/// (the server allows them on loopback only)
+#[tokio::test]
+async fn test_server_info_maintenance_needs_localhost() {
+    let server = two_collections();
+    server.respond("db_stats", wire(DB_STATS));
+    let mut app = app_with_server(&server).await;
+    shift(&mut app, 'I').await;
+    app.connection_type = ConnectionType::Internal;
+    press(&mut app, KeyCode::Char('p')).await;
+    press(&mut app, KeyCode::Char('c')).await;
+    assert_eq!(app.modal(), Some(Modal::ServerInfo));
+    assert!(server.calls_to("db_checkpoint").is_empty());
+    assert!(render_to_string(&app, 140, 45).contains(t().maintenance_needs_localhost()));
 }

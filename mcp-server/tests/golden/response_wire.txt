@@ -2022,3 +2022,19 @@ out: {"success":true,"path":"<dir>/other.mlite","message":"Database opened"}
 in:  {"path":"<dir>/other.mlite"}
 err: InternalError Failed to open database: Database '<dir>/other.mlite' is locked by another process
 
+## db_checkpoint / after writes
+in:  {}
+out: {"success":true,"indexes_flushed":1,"wal_size_before":"7.45 KB","wal_size_after":"0 B","wal_size_before_bytes":7625,"wal_size_after_bytes":0,"wal_ops_cleared":0,"duration_ms":0}
+
+## db_checkpoint / nothing pending
+in:  {}
+out: {"success":true,"indexes_flushed":0,"wal_size_before":"0 B","wal_size_after":"0 B","wal_size_before_bytes":0,"wal_size_after_bytes":0,"wal_ops_cleared":0,"duration_ms":0}
+
+## db_compact / no job manager
+in:  {}
+err: InternalError Job manager not available
+
+## db_compact / started
+in:  {}
+out: {"status":"started","job_id":"job_1","message":"Compaction started in background. Use embed_job_status to check progress."}
+

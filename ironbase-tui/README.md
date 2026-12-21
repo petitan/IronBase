@@ -113,7 +113,7 @@ the modal (`c` copies it) and is not written to any file.
 
 | Key | Action |
 |-----|--------|
-| `Shift+I` | Server info |
+| `Shift+I` | Server info; its Maintenance section shows the storage wastage, `p` runs a checkpoint (`db_checkpoint`), `c` a compaction (`db_compact`, a background job, after a confirm), `r` reloads and asks for the job again (localhost only) |
 | `Shift+U` | Check for updates |
 | `Shift+K` | API Key management |
 | `Shift+D` | Drop the selected collection (Collections panel, asks for confirmation) |

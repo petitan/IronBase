@@ -1657,6 +1657,42 @@ impl Messages for En {
     fn job_compact(&self) -> &'static str {
         "compact"
     }
+    fn maintenance_title(&self) -> &'static str {
+        "Maintenance"
+    }
+    fn storage_wastage(
+        &self,
+        file_mb: u64,
+        live_mb: u64,
+        bloat_ratio: &str,
+        dead_writes: u64,
+    ) -> String {
+        format!("  File: {file_mb} MB, live data about {live_mb} MB, ratio: {bloat_ratio}, dead writes: {dead_writes}")
+    }
+    fn key_refresh(&self) -> &'static str {
+        "refresh"
+    }
+    fn maintenance_needs_localhost(&self) -> &'static str {
+        "Checkpoint and compact are available on a localhost connection only"
+    }
+    fn checkpoint_done(&self, indexes: usize, wal_before: &str, wal_ops: u64, ms: u64) -> String {
+        format!("Checkpoint done: {indexes} indexes written, WAL {wal_before} → 0, {wal_ops} operations, {ms} ms")
+    }
+    fn confirm_compact_title(&self) -> &'static str {
+        "Compact the database"
+    }
+    fn confirm_compact(&self) -> &'static str {
+        "Compact rewrites the database file in the background and rebuilds every vector index. On a large database this can take long (minutes, up to a quarter of an hour with a large HNSW index) and loads the server meanwhile. Reads and writes keep working."
+    }
+    fn compact_button(&self) -> &'static str {
+        "Compact"
+    }
+    fn compact_started(&self, job_id: &str) -> String {
+        format!("Compact started in the background ({job_id}); state: [r]")
+    }
+    fn compact_job_gone(&self, job_id: &str) -> String {
+        format!("Job {job_id} is no longer on the server (finished)")
+    }
     fn script_name_line(&self, name: &str) -> String {
         format!("Script: \"{name}\"")
     }

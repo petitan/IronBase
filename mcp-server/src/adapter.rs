@@ -6,9 +6,9 @@ use ironbase_core::aggregation::{AggregationLimitContext, AggregationLimits};
 use ironbase_core::ExecutionContext;
 use ironbase_core::{storage::StorageEngine, DatabaseCore};
 use ironbase_mcp_types::responses::{
-    BTreeIndexStats, DatabaseStats, DbStatsCollection, DbStatsDatabase, DbStatsSummary,
-    DbStatsVectorIndex, FulltextHighlight, FulltextIndexInfo, FuzzyIndexInfo, HnswParams,
-    VectorIndexInfo, VectorMetric,
+    BTreeIndexStats, DatabaseStats, DbCheckpointResponse, DbStatsCollection, DbStatsDatabase,
+    DbStatsSummary, DbStatsVectorIndex, FulltextHighlight, FulltextIndexInfo, FuzzyIndexInfo,
+    HnswParams, VectorIndexInfo, VectorMetric,
 };
 use parking_lot::RwLock;
 use serde_json::Value;
@@ -978,7 +978,7 @@ impl IronBaseAdapter {
     ///
     /// This is the MongoDB-style checkpoint that persists indexes to disk.
     /// Returns checkpoint statistics including indexes flushed and WAL size.
-    pub fn checkpoint(&self) -> Result<Value> {
+    pub fn checkpoint(&self) -> Result<DbCheckpointResponse> {
         let start = std::time::Instant::now();
 
         // TWO-PHASE CHECKPOINT:
@@ -1005,16 +1005,16 @@ impl IronBaseAdapter {
 
         let duration_ms = start.elapsed().as_millis() as u64;
 
-        Ok(serde_json::json!({
-            "success": true,
-            "indexes_flushed": indexes_flushed,
-            "wal_size_before": format_bytes(result.wal_size_before),
-            "wal_size_after": format_bytes(result.wal_size_after),
-            "wal_size_before_bytes": result.wal_size_before,
-            "wal_size_after_bytes": result.wal_size_after,
-            "wal_ops_cleared": result.wal_ops_cleared,
-            "duration_ms": duration_ms,
-        }))
+        Ok(DbCheckpointResponse {
+            success: true,
+            indexes_flushed,
+            wal_size_before: format_bytes(result.wal_size_before),
+            wal_size_after: format_bytes(result.wal_size_after),
+            wal_size_before_bytes: result.wal_size_before,
+            wal_size_after_bytes: result.wal_size_after,
+            wal_ops_cleared: result.wal_ops_cleared,
+            duration_ms,
+        })
     }
 
     /// The periodic checkpoint (`DatabaseCore::periodic_checkpoint`) of the
