@@ -109,7 +109,7 @@ fn render_browse(frame: &mut Frame, area: Rect, state: &ScriptState, theme: &The
     let inner = render_modal_frame(frame, area, t().scripts_title(), theme, 80, 70);
 
     let chunks = Layout::vertical([
-        Constraint::Length(2), // Help
+        Constraint::Length(3), // Help
         Constraint::Min(5),    // Script list
         Constraint::Length(3), // Selected script info
     ])
@@ -132,9 +132,12 @@ fn render_browse(frame: &mut Frame, area: Rect, state: &ScriptState, theme: &The
         Span::styled("[i]", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_inline())),
         Span::styled("[r]", Style::default().fg(theme.accent)),
-        Span::raw(format!(" {}", t().cmd_refresh())),
+        Span::raw(format!(" {}  ", t().cmd_refresh())),
+        Span::styled("[s]", Style::default().fg(theme.accent)),
+        Span::raw(format!(" {}", t().key_stats())),
     ]))
-    .style(Style::default().fg(theme.muted));
+    .style(Style::default().fg(theme.muted))
+    .wrap(ratatui::widgets::Wrap { trim: true });
     frame.render_widget(help, chunks[0]);
 
     // Script list
@@ -227,6 +230,15 @@ fn render_browse(frame: &mut Frame, area: Rect, state: &ScriptState, theme: &The
                 ),
                 Span::raw(last_run),
             ]),
+            match state.selected_stats() {
+                Some(stats) => Line::from(t().script_stats(
+                    stats.execution_count,
+                    stats.last_run_success,
+                    stats.avg_execution_time_ms,
+                    stats.total_execution_time_ms,
+                )),
+                None => Line::default(),
+            },
         ]);
         frame.render_widget(info, chunks[2]);
     }
@@ -622,7 +634,8 @@ fn render_history(frame: &mut Frame, area: Rect, state: &ScriptState, theme: &Th
 
     let chunks = Layout::vertical([
         Constraint::Length(2), // Help
-        Constraint::Min(5),    // Version list
+        Constraint::Length(1), // Current version, the typed number
+        Constraint::Min(4),    // Version list
         Constraint::Length(6), // Code preview
     ])
     .split(inner);
@@ -634,10 +647,19 @@ fn render_history(frame: &mut Frame, area: Rect, state: &ScriptState, theme: &Th
         Span::styled("[Enter]", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_view())),
         Span::styled("[r]", Style::default().fg(theme.accent)),
-        Span::raw(format!(" {}", t().rollback_button())),
+        Span::raw(format!(" {}  ", t().rollback_button())),
+        Span::styled("[0-9]", Style::default().fg(theme.accent)),
+        Span::raw(format!(" {}", t().key_version_number())),
     ]))
-    .style(Style::default().fg(theme.muted));
+    .style(Style::default().fg(theme.muted))
+    .wrap(ratatui::widgets::Wrap { trim: true });
     frame.render_widget(help, chunks[0]);
+    frame.render_widget(
+        Paragraph::new(t().history_version_input(state.version, state.version_input))
+            .style(Style::default().fg(theme.fg)),
+        chunks[1],
+    );
+    let chunks = [chunks[0], chunks[2], chunks[3]];
 
     // Version list
     if state.versions.is_empty() {
@@ -652,11 +674,6 @@ fn render_history(frame: &mut Frame, area: Rect, state: &ScriptState, theme: &Th
         for (idx, ver) in state.versions.iter().enumerate().take(visible_height) {
             let is_selected = idx == state.selected_version;
             let prefix = if is_selected { "> " } else { "  " };
-            let current_marker = if idx == 0 {
-                format!(" {}", t().current_marker())
-            } else {
-                String::new()
-            };
 
             let desc = ver.description.as_deref().unwrap_or("");
             let line = Line::from(vec![
@@ -674,7 +691,6 @@ fn render_history(frame: &mut Frame, area: Rect, state: &ScriptState, theme: &Th
                             Modifier::empty()
                         }),
                 ),
-                Span::styled(current_marker, Style::default().fg(theme.success)),
                 Span::styled(
                     format!("  {}", ver.created_at),
                     Style::default().fg(theme.muted),

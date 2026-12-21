@@ -895,6 +895,270 @@ async fn test_script_discard_confirm_enter_does_not_confirm() {
     assert!(!app.script_state_mut().unwrap().dirty);
 }
 
+// === Script: tags, statistics, any version ===
+
+/// `script_get` of `cleanup` v3 with the given tags
+fn cleanup_script(tags: Value) -> Value {
+    json!({
+        "name": "cleanup", "code": "1 + 1", "description": "d",
+        "created_at": "2026-11-15T10:00:00Z", "updated_at": "2026-11-15T10:00:00Z",
+        "version": 3, "tags": tags, "dependencies": []
+    })
+}
+
+/// The script window on `cleanup`, opened for editing
+async fn script_app_editing(server: &std::sync::Arc<crate::testing::FakeServer>) -> App {
+    server.respond(
+        "script_list",
+        json!({"scripts": [script_info("cleanup", 3)], "count": 1}),
+    );
+    server.respond("script_get", cleanup_script(json!(["a", "b"])));
+    let mut app = app_with_server(server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('s')).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.script_state_mut().unwrap().mode, ScriptMode::Edit);
+    server.clear_calls();
+    app
+}
+
+/// A save that only changes the tags uses `script_tags_remove` /
+/// `script_tags_add`: no new version; an unchanged script is not saved; a
+/// code change is a `script_save` with the editor's tags
+#[tokio::test]
+async fn test_script_tag_only_change_keeps_the_version() {
+    let server = two_collections();
+    server.respond(
+        "script_tags_remove",
+        json!({"success": true, "name": "cleanup", "removed_tags": ["a"]}),
+    );
+    server.respond(
+        "script_tags_add",
+        json!({"success": true, "name": "cleanup", "added_tags": ["c"]}),
+    );
+    server.respond(
+        "script_save",
+        json!({"success": true, "name": "cleanup", "version": 4}),
+    );
+    let mut app = script_app_editing(&server).await;
+    {
+        let state = app.script_state_mut().unwrap();
+        state.tags = vec!["b".to_string(), "c".to_string()];
+        state.dirty = true;
+    }
+
+    app.save_script_async().await;
+    assert!(server.calls_to("script_save").is_empty());
+    assert_eq!(
+        server.calls_to("script_tags_remove"),
+        vec![json!({"name": "cleanup", "tags": ["a"]})]
+    );
+    assert_eq!(
+        server.calls_to("script_tags_add"),
+        vec![json!({"name": "cleanup", "tags": ["c"]})]
+    );
+    let state = app.script_state_mut().unwrap();
+    assert_eq!(state.version, 3);
+    assert!(!state.dirty);
+    assert_eq!(
+        state.message.as_deref(),
+        Some(t().script_tags_saved(3).as_str())
+    );
+
+    // Only an addition: no removal call
+    state.tags.push("d".to_string());
+    server.clear_calls();
+    app.save_script_async().await;
+    assert!(server.calls_to("script_tags_remove").is_empty());
+    assert_eq!(
+        server.calls_to("script_tags_add"),
+        vec![json!({"name": "cleanup", "tags": ["d"]})]
+    );
+
+    // Nothing changed: nothing is sent
+    server.clear_calls();
+    app.save_script_async().await;
+    assert!(server.calls().is_empty());
+
+    // A code change is a new version, with the editor's tags
+    app.script_state_mut().unwrap().editor.set_text("2 + 2");
+    app.save_script_async().await;
+    assert!(server.calls_to("script_tags_add").is_empty());
+    assert_eq!(
+        server.calls_to("script_save"),
+        vec![json!({
+            "name": "cleanup", "code": "2 + 2", "description": "d",
+            "tags": ["b", "c", "d"]
+        })]
+    );
+    assert_eq!(app.script_state_mut().unwrap().version, 4);
+    // Saved: a second save sends nothing
+    server.clear_calls();
+    app.save_script_async().await;
+    assert!(server.calls().is_empty());
+}
+
+/// A failed tag save shows the error and stays unsaved: the next save sends
+/// the same change again
+#[tokio::test]
+async fn test_script_tag_save_failure_is_retried() {
+    let server = two_collections();
+    server.fail("script_tags_remove", "boom");
+    server.respond(
+        "script_tags_add",
+        json!({"success": true, "name": "cleanup", "added_tags": ["c"]}),
+    );
+    let mut app = script_app_editing(&server).await;
+    app.script_state_mut().unwrap().tags = vec!["b".to_string(), "c".to_string()];
+
+    app.save_script_async().await;
+    let state = app.script_state_mut().unwrap();
+    assert!(state.error.as_deref().unwrap().contains("boom"));
+    assert!(server.calls_to("script_tags_add").is_empty());
+    // The list is reloaded: the server's tags are shown there
+    assert_eq!(server.calls_to("script_list").len(), 1);
+
+    server.respond(
+        "script_tags_remove",
+        json!({"success": true, "name": "cleanup", "removed_tags": ["a"]}),
+    );
+    server.clear_calls();
+    app.save_script_async().await;
+    assert_eq!(
+        server.calls_to("script_tags_remove"),
+        vec![json!({"name": "cleanup", "tags": ["a"]})]
+    );
+    assert_eq!(
+        server.calls_to("script_tags_add"),
+        vec![json!({"name": "cleanup", "tags": ["c"]})]
+    );
+    assert_eq!(app.script_state_mut().unwrap().error, None);
+}
+
+/// `s` in the list loads the selected script's statistics; they show only
+/// while that script is selected
+#[tokio::test]
+async fn test_script_stats_of_the_selected_script() {
+    let server = two_collections();
+    server.respond(
+        "script_list",
+        json!({"scripts": [script_info("cleanup", 3), script_info("other", 1)], "count": 2}),
+    );
+    server.respond(
+        "script_stats",
+        json!({
+            "name": "cleanup", "execution_count": 4, "last_run_at": "2026-12-01T10:00:00Z",
+            "last_run_success": false, "total_execution_time_ms": 10,
+            "avg_execution_time_ms": 2.5
+        }),
+    );
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('s')).await;
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Char('s')).await;
+    assert_eq!(
+        server.calls_to("script_stats"),
+        vec![json!({"name": "cleanup"})]
+    );
+    let line = t().script_stats(4, Some(false), 2.5, 10);
+    assert!(render_to_string(&app, 120, 36).contains(&line));
+    press(&mut app, KeyCode::Char('j')).await;
+    assert!(!render_to_string(&app, 120, 36).contains(&line));
+    press(&mut app, KeyCode::Char('k')).await;
+    assert!(render_to_string(&app, 120, 36).contains(&line));
+
+    server.fail("script_stats", "nope");
+    press(&mut app, KeyCode::Char('s')).await;
+    let error = app.script_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.contains("nope"));
+}
+
+/// A version number typed in the history loads that version with
+/// `script_version_get`; Backspace and Esc edit and clear the number
+#[tokio::test]
+async fn test_script_history_loads_a_typed_version() {
+    let server = two_collections();
+    server.respond(
+        "script_list",
+        json!({"scripts": [script_info("cleanup", 3)], "count": 1}),
+    );
+    server.respond("script_get", cleanup_script(json!([])));
+    server.respond(
+        "script_history",
+        json!({"history": [script_version("cleanup", 2, "b")], "count": 1}),
+    );
+    server.respond(
+        "script_version_get",
+        script_version("cleanup", 1, "old code"),
+    );
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('s')).await;
+    press(&mut app, KeyCode::Char('h')).await;
+    assert_eq!(app.script_state_mut().unwrap().mode, ScriptMode::History);
+    // The current version is not in the history: it is shown above it
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(&t().history_version_input(3, 0)));
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Char('1')).await;
+    press(&mut app, KeyCode::Char('2')).await;
+    assert_eq!(app.script_state_mut().unwrap().version_input, 12);
+    assert!(render_to_string(&app, 120, 36).contains(&t().history_version_input(3, 12)));
+    press(&mut app, KeyCode::Backspace).await;
+    assert_eq!(app.script_state_mut().unwrap().version_input, 1);
+    // Esc clears the number first, the history stays
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.script_state_mut().unwrap().version_input, 0);
+    assert_eq!(app.script_state_mut().unwrap().mode, ScriptMode::History);
+    assert!(server.calls().is_empty());
+
+    press(&mut app, KeyCode::Char('1')).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("script_version_get"),
+        vec![json!({"name": "cleanup", "version": 1})]
+    );
+    let state = app.script_state_mut().unwrap();
+    assert_eq!(state.mode, ScriptMode::Edit);
+    assert_eq!(state.editor.text(), "old code");
+    assert_eq!(state.version_input, 0);
+    assert!(state.dirty);
+    assert_eq!(
+        state.message.as_deref(),
+        Some(t().version_loaded_readonly(1).as_str())
+    );
+}
+
+/// A version the server does not have: the error shows, the history stays
+#[tokio::test]
+async fn test_script_history_typed_version_failure() {
+    let server = two_collections();
+    server.respond(
+        "script_list",
+        json!({"scripts": [script_info("cleanup", 3)], "count": 1}),
+    );
+    server.respond("script_get", cleanup_script(json!([])));
+    server.respond("script_history", json!({"history": [], "count": 0}));
+    server.fail(
+        "script_version_get",
+        "Version 9 of script 'cleanup' not found",
+    );
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('s')).await;
+    press(&mut app, KeyCode::Char('h')).await;
+
+    press(&mut app, KeyCode::Char('9')).await;
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.script_state_mut().unwrap();
+    assert_eq!(state.mode, ScriptMode::History);
+    assert_eq!(state.version_input, 9);
+    assert!(state.error.as_deref().unwrap().contains("Version 9"));
+}
+
 // === Shift+P: collection ACL editor ===
 
 #[tokio::test]

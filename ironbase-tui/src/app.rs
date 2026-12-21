@@ -22,8 +22,9 @@ use ironbase_mcp_types::params::{
     FuzzyIndexParams, IndexCreateArgs, IndexCreateParams, IndexDropParams, IndexListParams,
     InsertManyParams, InsertOneParams, JobCancelParams, JobListParams, NoParams, SchemaGetParams,
     SchemaSetParams, ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams,
-    ScriptSaveParams, ScriptVersionParams, TransactionDeleteParams, TransactionIdParams,
-    TransactionInsertParams, TransactionUpdateParams, UpdateManyParams, UpdateOneParams,
+    ScriptSaveParams, ScriptTagsParams, ScriptVersionParams, TransactionDeleteParams,
+    TransactionIdParams, TransactionInsertParams, TransactionUpdateParams, UpdateManyParams,
+    UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
@@ -32,8 +33,9 @@ use ironbase_mcp_types::tools::{
     Distinct, EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, FindWithHint,
     IndexCreate, IndexDrop, IndexStatsRefresh, InsertMany, InsertOne, SchemaGet, SchemaSet,
     ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList, ScriptRollback, ScriptSave,
-    TransactionBegin, TransactionCommit, TransactionDeleteOne, TransactionInsertOne,
-    TransactionRollback, TransactionStatus, TransactionUpdateOne, UpdateMany, UpdateOne,
+    ScriptStats, ScriptTagsAdd, ScriptTagsRemove, ScriptVersionGet, TransactionBegin,
+    TransactionCommit, TransactionDeleteOne, TransactionInsertOne, TransactionRollback,
+    TransactionStatus, TransactionUpdateOne, UpdateMany, UpdateOne,
 };
 use serde_json::Value;
 use std::cell::Cell;
@@ -1087,27 +1089,127 @@ impl App {
             return;
         };
 
+        match open_state!(self, Script).change() {
+            // Nothing to store: no new version
+            crate::state::ScriptChange::None => {
+                open_state!(self, Script).dirty = false;
+                return;
+            }
+            crate::state::ScriptChange::Tags { removed, added } => {
+                return self.save_script_tags(removed, added).await;
+            }
+            crate::state::ScriptChange::Save => {}
+        }
+
+        let state = open_state!(self, Script);
         let args = ScriptSaveParams {
-            name: open_state!(self, Script).name.value().to_string(),
-            code: open_state!(self, Script).editor.text(),
-            description: Some(open_state!(self, Script).description.value().to_string())
-                .filter(|description| !description.is_empty()),
-            tags: Some(open_state!(self, Script).tags.clone()).filter(|tags| !tags.is_empty()),
+            name: state.name.value().to_string(),
+            code: state.editor.text(),
+            description: state.description_value(),
+            tags: Some(state.tags.clone()).filter(|tags| !tags.is_empty()),
             dependencies: None,
         };
 
         match db.call::<ScriptSave>(&args).await {
             Ok(saved) => {
-                let new_version = saved.version;
-                open_state!(self, Script).version = new_version;
-                open_state!(self, Script).dirty = false;
-                open_state!(self, Script).message = Some(t().script_saved(new_version));
-                open_state!(self, Script).error = None;
+                let state = open_state!(self, Script);
+                state.version = saved.version;
+                state.mark_saved();
+                state.message = Some(t().script_saved(saved.version));
+                state.error = None;
                 // Reload script list to show new/updated scripts
                 self.load_scripts_async().await;
             }
             Err(e) => {
                 open_state!(self, Script).error = Some(t().failed(Op::Save, &e));
+            }
+        }
+    }
+
+    /// Store a tag-only change with `script_tags_remove` / `script_tags_add`:
+    /// the version stays
+    async fn save_script_tags(&mut self, removed: Vec<String>, added: Vec<String>) {
+        let Some(db) = self.db.clone() else {
+            return;
+        };
+        let name = open_state!(self, Script).name.value().to_string();
+        let mut result = Ok(());
+        if !removed.is_empty() {
+            result = db
+                .call::<ScriptTagsRemove>(&ScriptTagsParams {
+                    name: name.clone(),
+                    tags: removed,
+                })
+                .await
+                .map(|_| ());
+        }
+        if result.is_ok() && !added.is_empty() {
+            result = db
+                .call::<ScriptTagsAdd>(&ScriptTagsParams { name, tags: added })
+                .await
+                .map(|_| ());
+        }
+        match result {
+            Ok(()) => {
+                let state = open_state!(self, Script);
+                state.mark_saved();
+                state.message = Some(t().script_tags_saved(state.version));
+                state.error = None;
+                self.load_scripts_async().await;
+            }
+            Err(e) => {
+                // A removal may have gone through: the stored tags are
+                // reloaded with the list (before the error, which a
+                // successful reload clears), the editor keeps the wanted ones
+                self.load_scripts_async().await;
+                open_state!(self, Script).error = Some(t().failed(Op::Save, &e));
+            }
+        }
+    }
+
+    /// Load the selected listed script's run statistics (`script_stats`)
+    pub async fn load_script_stats_async(&mut self) {
+        let state = open_state!(self, Script);
+        let Some(script) = state.scripts.get(state.selected_script) else {
+            return;
+        };
+        let args = ScriptNameParams {
+            name: script.name.clone(),
+        };
+        let Some(db) = &self.db else {
+            open_state!(self, Script).error = Some(t().no_database().to_string());
+            return;
+        };
+        match db.call::<ScriptStats>(&args).await {
+            Ok(stats) => {
+                let state = open_state!(self, Script);
+                state.stats = Some(stats);
+                state.error = None;
+            }
+            Err(e) => {
+                open_state!(self, Script).error = Some(t().failed(Op::LoadStatistics, &e));
+            }
+        }
+    }
+
+    /// Load the typed version of the script into the editor
+    /// (`script_version_get`: older versions than the history shows too)
+    pub async fn load_script_version_async(&mut self) {
+        let state = open_state!(self, Script);
+        let args = ScriptVersionParams {
+            name: state.name.value().to_string(),
+            version: u32::try_from(state.version_input).unwrap_or(u32::MAX),
+        };
+        let Some(db) = &self.db else {
+            open_state!(self, Script).error = Some(t().no_database().to_string());
+            return;
+        };
+        match db.call::<ScriptVersionGet>(&args).await {
+            Ok(version) => {
+                open_state!(self, Script).show_version(&version);
+            }
+            Err(e) => {
+                open_state!(self, Script).error = Some(t().failed(Op::LoadScriptVersion, &e));
             }
         }
     }
