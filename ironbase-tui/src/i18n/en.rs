@@ -164,6 +164,8 @@ impl Messages for En {
             Op::Connect => "Connecting",
             Op::CheckUpdate => "Checking for updates",
             Op::Rename => "Renaming",
+            Op::Begin => "Beginning the transaction",
+            Op::Commit => "The commit",
         };
         format!("{op} failed: {error}")
     }
@@ -1693,6 +1695,78 @@ impl Messages for En {
     fn compact_job_gone(&self, job_id: &str) -> String {
         format!("Job {job_id} is no longer on the server (finished)")
     }
+    fn transaction_title(&self) -> &'static str {
+        "Transaction"
+    }
+    fn no_open_transaction(&self) -> &'static str {
+        "No open transaction"
+    }
+    fn transaction_hint_open(&self) -> &'static str {
+        "While it is open, inserting, editing and deleting a document go into it; the browser shows the previous state until the commit. From its first write every other write on the server (any client's) waits for it; bulk writes, switching the database and connecting elsewhere wait until it ends."
+    }
+    fn transaction_hint_none(&self) -> &'static str {
+        "Once it begins, inserting, editing and deleting a document go into the transaction and are stored together at the commit."
+    }
+    fn key_begin(&self) -> &'static str {
+        "begin"
+    }
+    fn write_lock_free(&self) -> &'static str {
+        "The server's write lock is free."
+    }
+    fn write_lock_own(&self) -> &'static str {
+        "This transaction holds the server's write lock."
+    }
+    fn transaction_writes_title(&self) -> &'static str {
+        "Writes (latest first)"
+    }
+    fn label_insert(&self) -> &'static str {
+        "Insert"
+    }
+    fn confirm_rollback_transaction_title(&self) -> &'static str {
+        "Roll back the transaction"
+    }
+    fn rollback_transaction_button(&self) -> &'static str {
+        "Roll back"
+    }
+    fn confirm_quit_transaction_title(&self) -> &'static str {
+        "Quit with an open transaction"
+    }
+    fn quit_button(&self) -> &'static str {
+        "Quit"
+    }
+    fn finish_transaction_first(&self, id: &str) -> String {
+        format!("Transaction #{id} is open: commit or roll it back first (a → t)")
+    }
+    fn transaction_already_open(&self, id: &str) -> String {
+        format!("A transaction is already open (#{id})")
+    }
+    fn transaction_begun(&self, id: &str) -> String {
+        format!("Transaction begun (#{id})")
+    }
+    fn transaction_committed(&self, id: &str, writes: usize) -> String {
+        format!("Transaction committed (#{id}, {writes} writes)")
+    }
+    fn transaction_rolled_back(&self, id: &str, writes: usize) -> String {
+        format!("Transaction rolled back (#{id}, {writes} writes dropped)")
+    }
+    fn written_in_transaction(&self, id: &str, writes: usize) -> String {
+        format!("Written in the transaction (#{id}, write {writes}); shown after the commit")
+    }
+    fn confirm_rollback_transaction(&self, id: &str, writes: usize) -> String {
+        format!("The {writes} writes of transaction #{id} will be lost. Roll it back?")
+    }
+    fn confirm_quit_transaction(&self, id: &str, writes: usize) -> String {
+        format!("The {writes} writes of transaction #{id} are not committed: quitting rolls them back. Quit?")
+    }
+    fn transaction_open(&self, id: &str, writes: usize, secs: u64) -> String {
+        format!("Open transaction #{id}: {writes} writes, for {secs} s")
+    }
+    fn write_lock_other(&self, holder: &str) -> String {
+        format!("Another transaction (#{holder}) holds the server's write lock: writes wait for it (and fail after 5 s).")
+    }
+    fn header_transaction(&self, id: &str, writes: usize) -> String {
+        format!("[TX #{id}: {writes}]")
+    }
     fn script_name_line(&self, name: &str) -> String {
         format!("Script: \"{name}\"")
     }
@@ -2031,6 +2105,7 @@ impl Messages for En {
             Action::RenameCollection => "Rename the collection",
             Action::Schema => "Edit the schema (JSON Schema)",
             Action::Distinct => "Distinct values of a field",
+            Action::Transaction => "Transaction (begin, commit, roll back)",
             Action::BulkWrite => "Bulk write (update/delete/insert_many, upsert)",
             Action::Indexes => "Index management",
             Action::Query => "Query (JSON)",

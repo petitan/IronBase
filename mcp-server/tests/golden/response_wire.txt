@@ -2038,3 +2038,67 @@ err: InternalError Job manager not available
 in:  {}
 out: {"status":"started","job_id":"job_1","message":"Compaction started in background. Use embed_job_status to check progress."}
 
+## transaction_status / idle
+in:  {}
+out: {"has_active_write_transaction":false,"write_lock_holder":null}
+
+## transaction_begin / begin
+in:  {}
+out: {"transaction_id":"2","message":"Transaction started. Use _tx operations with this ID. Only one write transaction can be active at a time."}
+
+## transaction_status / begun, no write yet
+in:  {}
+out: {"has_active_write_transaction":false,"write_lock_holder":null}
+
+## transaction_insert_one / insert
+in:  {"transaction_id":"2","collection":"t","document":{"_id":3,"a":3}}
+out: {"inserted_id":"3"}
+
+## transaction_insert_one / generated id
+in:  {"transaction_id":"2","collection":"t","document":{"a":4}}
+out: {"inserted_id":"4"}
+
+## transaction_update_one / update
+in:  {"transaction_id":"2","collection":"t","filter":{"_id":1},"update":{"$set":{"a":10}}}
+out: {"matched_count":1,"modified_count":1}
+
+## transaction_update_one / no match
+in:  {"transaction_id":"2","collection":"t","filter":{"_id":99},"update":{"$set":{"a":0}}}
+out: {"matched_count":0,"modified_count":0}
+
+## transaction_delete_one / delete
+in:  {"transaction_id":"2","collection":"t","filter":{"_id":2}}
+out: {"deleted_count":1}
+
+## transaction_delete_one / no match
+in:  {"transaction_id":"2","collection":"t","filter":{"_id":99}}
+out: {"deleted_count":0}
+
+## transaction_status / holding the write lock
+in:  {}
+out: {"has_active_write_transaction":true,"write_lock_holder":"2"}
+
+## transaction_commit / commit
+in:  {"transaction_id":"2"}
+out: {"success":true,"message":"Transaction committed successfully"}
+
+## transaction_commit / already ended
+in:  {"transaction_id":"2"}
+err: TransactionError Transaction 2 not found
+
+## transaction_rollback / malformed id
+in:  {"transaction_id":"x"}
+err: InvalidParams Invalid transaction_id format: 'x'
+
+## transaction_insert_one / ended transaction
+in:  {"transaction_id":"2","collection":"t","document":{"a":5}}
+err: TransactionError Transaction 2 not found
+
+## transaction_rollback / rollback
+in:  {"transaction_id":"4"}
+out: {"success":true,"message":"Transaction rolled back successfully"}
+
+## find / after commit and rollback
+in:  {"collection":"t","sort":{"_id":1}}
+out: {"documents":[{"_id":1,"a":10},{"_id":3,"a":3},{"_id":4,"a":4}],"count":3}
+

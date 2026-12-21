@@ -23,6 +23,7 @@ pub mod schema;
 pub mod script;
 pub mod search;
 pub mod server_info;
+pub mod transaction;
 pub mod update;
 pub mod vector;
 
