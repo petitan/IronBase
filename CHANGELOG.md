@@ -7,13 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.715, ironbase 0.3.528)
+### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.716, ironbase 0.3.529)
 
 - **Bug:** with `--stdio --config x.toml`, or with `config.toml` only next to the executable (e.g. Claude Desktop launching the binary from another working directory), the `[embedding]` and `[compaction]` sections were not loaded. The embedding / RAG tools ran without an embedding manager, and auto-compaction used its defaults.
 - **Root cause:** `run_stdio_server` read the path straight from the `MCP_CONFIG` env var (default `config.toml` in the working directory), in two places. `--config` is parsed into `cli.config`, but only the HTTP path copied it into `MCP_CONFIG`, after the stdio branch had returned. The executable-directory fallback lived only in the HTTP loader (`load_config`).
 - **Fix:** one shared helper, `http_server::resolve_config_path`, resolves the path for both modes: the requested path (`--config` / `MCP_CONFIG`, default `config.toml` in the working directory) if it exists, else `config.toml` next to the executable. `load_config` uses it; stdio passes `cli.config`, reads the file once and takes `[embedding]` and `[compaction]` from it, and logs the file it loaded. An unreadable or unparsable file is reported on stderr (it was silently treated as absent); stdio still starts on defaults, while HTTP mode exits as before.
 - **Docs:** the header of `mcp-server/config.example.toml` (rewritten in #306) said stdio reads only the `MCP_CONFIG` path; it now gives the one lookup order both modes share.
 - **Tests:** `stdio_config_table_uses_cli_config_path` (fails on the old `MCP_CONFIG` lookup; checks the loaded values), `read_config_table_is_none_for_*` (missing file, invalid TOML), `resolve_config_path_*` (requested path, executable-directory fallback, neither exists).
+
+### Fixed — transactions: an ended transaction id no longer holds the write lock; counts change at the commit (ironbase-core 0.3.528, mcp-server 1.0.715)
+
+- A transactional write (`insert_one_tx`, `update_one_tx`, `delete_one_tx`; MCP `transaction_insert_one`,
+  `transaction_update_one`, `transaction_delete_one`) with the id of an ended (committed, rolled back) or never
+  begun transaction took the database's single write lock before it found that the transaction does not exist, and
+  kept it: no commit or rollback ever came for that id, so every later write — transactions and auto-commits, of
+  every client — timed out after 5 s, until a rollback named the dead id. Root cause: `acquire_write_lock_with_timeout`
+  granted the lock to any id (marking the transaction was skipped when it was missing). Now only an active
+  transaction takes the lock: an unknown id fails at once ("Transaction N not found"), and a transaction that ends
+  while its write waits for the lock releases it.
+- The MCP server's in-memory document counts (`db_stats`, `collection_list`) changed at each transactional insert
+  and delete, before the commit, and a rollback did not undo them (the count stayed wrong until a restart). The
+  changes are now kept per transaction and applied at a successful commit; a rollback or a failed commit drops them.
+- Every MCP tool now has a `Tool` marker with a typed response: `transaction_begin` and `transaction_status` (with
+  `NoParams`), and the responses of the seven `transaction_*` tools (`TransactionBeginResponse`,
+  `TransactionEndResponse`, `TransactionInsertOneResponse`, `TransactionUpdateOneResponse`, `DeleteResponse`,
+  `TransactionStatusResponse`); the server builds its answers from them, the wire format is unchanged (new golden
+  cases recorded before the change).
+
+### Added — Tuti TUI: transactions (tuti-tui 0.3.528)
+
+- Actions menu `a`, then `t`: the transaction modal. `b` begins a transaction (`transaction_begin`); while it is
+  open, inserting, editing and deleting a document in the browser go into it (`transaction_insert_one`,
+  `transaction_update_one`, `transaction_delete_one`), and the header shows `[TX #id: writes]`. The modal lists the
+  writes (latest first) and the server's write lock (`transaction_status`: free, held by this transaction, or by
+  another client's, whose writes then wait). `c` commits (the browser then reloads), `a` rolls back — asked first
+  when there are writes to lose (Cancel by default); `r` refreshes. A failed commit or rollback still ends the
+  transaction (the server drops it either way).
+- While a transaction is open, a bulk write (no transactional variant: it would wait for the transaction's own
+  write lock), opening another database and connecting elsewhere are refused with a message. Quitting with
+  uncommitted writes asks first; the exit rolls an open transaction back, so its write lock does not outlive the
+  session.
+- The actions menu is as tall as its entries (it had 55% of the screen and cut the last entries on a 24-row
+  terminal).
 
 ### Added — Tuti TUI: maintenance in the server info (tuti-tui 0.3.527, mcp-server 1.0.714)
 

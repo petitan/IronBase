@@ -17,6 +17,7 @@ pub mod rag;
 pub mod schema;
 pub mod script;
 pub mod search;
+pub mod transaction;
 pub mod types;
 pub mod vector;
 
@@ -35,5 +36,6 @@ pub use rag::*;
 pub use schema::*;
 pub use script::*;
 pub use search::*;
+pub use transaction::*;
 pub use types::*;
 pub use vector::*;

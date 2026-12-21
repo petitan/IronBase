@@ -22,6 +22,7 @@ use ironbase_mcp_types::params::{
     IndexCreateParams, IndexDropParams, IndexListParams, InsertManyParams, InsertOneParams,
     JobCancelParams, JobListParams, NoParams, SchemaGetParams, SchemaSetParams, ScriptExecParams,
     ScriptHistoryParams, ScriptListParams, ScriptNameParams, ScriptSaveParams, ScriptVersionParams,
+    TransactionDeleteParams, TransactionIdParams, TransactionInsertParams, TransactionUpdateParams,
     UpdateManyParams, UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
@@ -31,7 +32,8 @@ use ironbase_mcp_types::tools::{
     Distinct, EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, FindWithHint,
     IndexCreate, IndexDrop, IndexStatsRefresh, InsertMany, InsertOne, SchemaGet, SchemaSet,
     ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList, ScriptRollback, ScriptSave,
-    UpdateMany, UpdateOne,
+    TransactionBegin, TransactionCommit, TransactionDeleteOne, TransactionInsertOne,
+    TransactionRollback, TransactionStatus, TransactionUpdateOne, UpdateMany, UpdateOne,
 };
 use serde_json::Value;
 use std::cell::Cell;
@@ -117,6 +119,10 @@ pub struct App {
     // Quit flag
     pub should_quit: bool,
 
+    /// The session's open transaction (`transaction_begin`): the document
+    /// writes go into it until the commit or rollback
+    pub transaction: Option<crate::state::Transaction>,
+
     // Focus management
     pub active_pane: Pane,
     /// The open modal and its state; handlers reach a modal's state through
@@ -195,6 +201,7 @@ impl App {
 
         Self {
             should_quit: false,
+            transaction: None,
             active_pane: Pane::Collections,
             open_modal: None,
             help_scroll: 0,
@@ -614,6 +621,12 @@ impl App {
         crate::state::DistinctState
     );
     modal_state!(bulk_state, bulk_state_mut, Bulk, crate::state::BulkState);
+    modal_state!(
+        transaction_state,
+        transaction_state_mut,
+        Transaction,
+        crate::state::TransactionState
+    );
     modal_state!(
         listener_state,
         listener_state_mut,
@@ -1358,6 +1371,9 @@ impl App {
     /// Open the bulk write modal on the selected collection; its filter
     /// starts as the browser's active filter
     pub fn open_bulk(&mut self) {
+        if self.refused_during_transaction() {
+            return;
+        }
         let Some(collection) = self.current_collection_name().map(String::from) else {
             self.set_error(t().no_collection_selected());
             return;
@@ -2286,6 +2302,13 @@ impl App {
             ConfirmAction::BulkWrite { collection, write } => {
                 self.do_bulk_write_async(collection, write).await;
             }
+            ConfirmAction::RollbackTransaction { transaction_id } => {
+                // Only the transaction the dialog named
+                if self.transaction_id().as_deref() == Some(transaction_id.as_str()) {
+                    self.do_rollback_transaction_async().await;
+                }
+            }
+            ConfirmAction::QuitRollingBack => self.should_quit = true,
         }
     }
 
@@ -2345,8 +2368,17 @@ impl App {
         // The old connection ends cleanly (a stdio server is stopped, not
         // killed; one that does not exit in time is killed) in the
         // background: its shutdown does not hold up the screen
+        // An open transaction on the old server is rolled back first: its
+        // write lock would hold up every other client's writes there
+        let transaction = self.transaction.take();
         if let Some(old) = self.db.take() {
             tokio::spawn(async move {
+                if let Some(tx) = transaction {
+                    let args = TransactionIdParams {
+                        transaction_id: tx.id,
+                    };
+                    let _ = old.call::<TransactionRollback>(&args).await;
+                }
                 let _ = old.close().await;
             });
         }
@@ -2630,6 +2662,225 @@ impl App {
         }
     }
 
+    // === Transactions ===
+
+    /// The open transaction's id, if any: the document writes go into it
+    fn transaction_id(&self) -> Option<String> {
+        self.transaction.as_ref().map(|tx| tx.id.clone())
+    }
+
+    /// A write that cannot run inside the open transaction (it would wait
+    /// for the transaction's own write lock) or would end it: refused with a
+    /// message while one is open
+    pub fn refused_during_transaction(&mut self) -> bool {
+        match &self.transaction {
+            Some(tx) => {
+                let message = t().finish_transaction_first(&tx.id);
+                self.set_error(message);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The transaction modal, with the server's write lock state
+    pub async fn open_transaction_async(&mut self) {
+        self.open_modal = Some(OpenModal::Transaction(Default::default()));
+        self.refresh_transaction_status_async().await;
+    }
+
+    /// The transaction modal's state, also under its rollback confirm
+    fn transaction_state_any_mut(&mut self) -> Option<&mut crate::state::TransactionState> {
+        match &mut self.open_modal {
+            Some(OpenModal::Transaction(state)) => Some(state),
+            Some(OpenModal::Confirm {
+                previous: Some(previous),
+                ..
+            }) => match previous.as_mut() {
+                OpenModal::Transaction(state) => Some(state),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Show a transaction outcome in its modal (or the status bar)
+    fn transaction_notice(&mut self, notice: crate::state::TransactionNotice) {
+        use crate::state::TransactionNotice;
+        match self.transaction_state_any_mut() {
+            Some(state) => state.notice = Some(notice),
+            None => match notice {
+                TransactionNotice::Done(text) => self.set_status(text),
+                TransactionNotice::Failed(text) => self.set_error(text),
+            },
+        }
+    }
+
+    /// `transaction_status`: which transaction holds the write lock
+    pub async fn refresh_transaction_status_async(&mut self) {
+        use crate::state::TransactionNotice;
+        let Some(db) = &self.db else {
+            self.transaction_notice(TransactionNotice::Failed(t().no_database().to_string()));
+            return;
+        };
+        match db.call::<TransactionStatus>(&NoParams {}).await {
+            Ok(status) => {
+                if let Some(state) = self.transaction_state_any_mut() {
+                    state.status = Some(status);
+                }
+            }
+            Err(e) => {
+                self.transaction_notice(TransactionNotice::Failed(t().failed(Op::Refresh, &e)))
+            }
+        }
+    }
+
+    /// `transaction_begin` (transaction modal, `b`)
+    pub async fn begin_transaction_async(&mut self) {
+        use crate::state::TransactionNotice;
+        if let Some(tx) = &self.transaction {
+            let message = t().transaction_already_open(&tx.id);
+            self.transaction_notice(TransactionNotice::Failed(message));
+            return;
+        }
+        let Some(db) = &self.db else {
+            self.transaction_notice(TransactionNotice::Failed(t().no_database().to_string()));
+            return;
+        };
+        match db.call::<TransactionBegin>(&NoParams {}).await {
+            Ok(begun) => {
+                let message = t().transaction_begun(&begun.transaction_id);
+                self.transaction = Some(crate::state::Transaction::new(begun.transaction_id));
+                self.transaction_notice(TransactionNotice::Done(message));
+            }
+            Err(e) => {
+                self.transaction_notice(TransactionNotice::Failed(t().failed(Op::Begin, &e)));
+            }
+        }
+        self.refresh_transaction_status_async().await;
+    }
+
+    /// `transaction_commit` (transaction modal, `c`); the browser then shows
+    /// the committed writes
+    pub async fn commit_transaction_async(&mut self) {
+        use crate::state::TransactionNotice;
+        let Some(tx) = &self.transaction else {
+            self.transaction_notice(TransactionNotice::Failed(
+                t().no_open_transaction().to_string(),
+            ));
+            return;
+        };
+        let Some(db) = &self.db else {
+            self.transaction_notice(TransactionNotice::Failed(t().no_database().to_string()));
+            return;
+        };
+        let (id, writes) = (tx.id.clone(), tx.writes.len());
+        let args = TransactionIdParams {
+            transaction_id: id.clone(),
+        };
+        let committed = db.call::<TransactionCommit>(&args).await;
+        // The server ends the transaction whether the commit works or not
+        self.transaction = None;
+        match committed {
+            Ok(_) => {
+                self.transaction_notice(TransactionNotice::Done(
+                    t().transaction_committed(&id, writes),
+                ));
+                self.reload_collections_async().await;
+            }
+            Err(e) => {
+                self.transaction_notice(TransactionNotice::Failed(t().failed(Op::Commit, &e)));
+            }
+        }
+        self.refresh_transaction_status_async().await;
+    }
+
+    /// Roll back the open transaction (transaction modal, `a`): asked first
+    /// when it has writes to lose
+    pub async fn rollback_transaction_async(&mut self) {
+        use crate::state::TransactionNotice;
+        match &self.transaction {
+            None => self.transaction_notice(TransactionNotice::Failed(
+                t().no_open_transaction().to_string(),
+            )),
+            Some(tx) if tx.writes.is_empty() => self.do_rollback_transaction_async().await,
+            Some(tx) => {
+                let confirm = ConfirmState::rollback_transaction(tx.id.clone(), tx.writes.len());
+                self.open_confirm(confirm);
+            }
+        }
+    }
+
+    /// `transaction_rollback`: the open transaction's writes are dropped
+    async fn do_rollback_transaction_async(&mut self) {
+        use crate::state::TransactionNotice;
+        let Some(tx) = self.transaction.take() else {
+            return;
+        };
+        let Some(db) = &self.db else {
+            self.transaction_notice(TransactionNotice::Failed(t().no_database().to_string()));
+            return;
+        };
+        let args = TransactionIdParams {
+            transaction_id: tx.id.clone(),
+        };
+        // The server ends the transaction whether the rollback works or not
+        match db.call::<TransactionRollback>(&args).await {
+            Ok(_) => self.transaction_notice(TransactionNotice::Done(
+                t().transaction_rolled_back(&tx.id, tx.writes.len()),
+            )),
+            Err(e) => {
+                self.transaction_notice(TransactionNotice::Failed(t().failed(Op::Rollback, &e)))
+            }
+        }
+        self.refresh_transaction_status_async().await;
+    }
+
+    /// On exit: an open transaction is rolled back (the server would keep
+    /// its write lock, and every other write would wait for it)
+    pub async fn end_transaction_on_exit(&mut self) {
+        let (Some(tx), Some(db)) = (self.transaction.take(), &self.db) else {
+            return;
+        };
+        let args = TransactionIdParams {
+            transaction_id: tx.id.clone(),
+        };
+        if let Err(e) = db.call::<TransactionRollback>(&args).await {
+            tracing::warn!(
+                transaction = %tx.id,
+                error = %crate::logging::sanitize_for_log(&e.to_string()),
+                "Rollback on exit failed"
+            );
+        }
+    }
+
+    /// Quit (`q`, Ctrl+C): asked first when the open transaction has writes
+    /// (the exit rolls them back)
+    pub fn request_quit(&mut self) {
+        match &self.transaction {
+            Some(tx) if !tx.writes.is_empty() => {
+                let confirm = ConfirmState::quit_with_transaction(tx.id.clone(), tx.writes.len());
+                self.open_confirm(confirm);
+            }
+            _ => self.should_quit = true,
+        }
+    }
+
+    /// A document write done in the open transaction: kept in its list, and
+    /// the status line says it shows after the commit
+    fn transaction_wrote(
+        &mut self,
+        kind: crate::state::TransactionWriteKind,
+        collection: &str,
+        id: String,
+    ) {
+        if let Some(tx) = self.transaction.as_mut() {
+            tx.record(kind, collection, id);
+            let message = t().written_in_transaction(&tx.id, tx.writes.len());
+            self.set_status(message);
+        }
+    }
+
     /// Actually delete a document (async)
     async fn do_delete_document_async(&mut self, collection: &str, doc_id: &Value) {
         let Some(db) = &self.db else {
@@ -2637,6 +2888,23 @@ impl App {
             return;
         };
 
+        if let Some(transaction_id) = self.transaction_id() {
+            let args = TransactionDeleteParams {
+                transaction_id,
+                collection: collection.to_string(),
+                filter: serde_json::json!({"_id": doc_id}),
+            };
+            match db.call::<TransactionDeleteOne>(&args).await {
+                Ok(deleted) if deleted.deleted_count > 0 => self.transaction_wrote(
+                    crate::state::TransactionWriteKind::Delete,
+                    collection,
+                    id_label(doc_id),
+                ),
+                Ok(_) => self.set_error(t().document_not_found()),
+                Err(e) => self.set_error(t().failed(Op::Delete, &e)),
+            }
+            return;
+        }
         let args = DeleteParams {
             collection: collection.to_string(),
             filter: serde_json::json!({"_id": doc_id}),
@@ -2706,6 +2974,25 @@ impl App {
 
         if open_state!(self, Insert).is_edit_mode() {
             self.save_edit_async(&db, collection, &doc).await;
+        } else if let Some(transaction_id) = self.transaction_id() {
+            let args = TransactionInsertParams {
+                transaction_id,
+                collection: collection.clone(),
+                document: doc,
+            };
+            match db.call::<TransactionInsertOne>(&args).await {
+                Ok(inserted) => {
+                    self.close_modal();
+                    self.transaction_wrote(
+                        crate::state::TransactionWriteKind::Insert,
+                        &collection,
+                        inserted.inserted_id,
+                    );
+                }
+                Err(e) => {
+                    open_state!(self, Insert).error = Some(t().failed(Op::Insert, &e));
+                }
+            }
         } else {
             let args = InsertOneParams {
                 collection,
@@ -2771,6 +3058,34 @@ impl App {
             return;
         }
 
+        if let Some(transaction_id) = self.transaction_id() {
+            let args = TransactionUpdateParams {
+                transaction_id,
+                collection: collection.clone(),
+                filter: serde_json::json!({"_id": doc_id}),
+                update: diff.to_update(),
+            };
+            match db.call::<TransactionUpdateOne>(&args).await {
+                Ok(updated) => {
+                    self.close_modal();
+                    if updated.matched_count == 0 {
+                        self.set_error(t().document_not_found());
+                    } else if updated.modified_count == 0 {
+                        self.set_status(t().document_unchanged());
+                    } else {
+                        self.transaction_wrote(
+                            crate::state::TransactionWriteKind::Update,
+                            &collection,
+                            id_label(&doc_id),
+                        );
+                    }
+                }
+                Err(e) => {
+                    open_state!(self, Insert).error = Some(t().failed(Op::Update, &e));
+                }
+            }
+            return;
+        }
         let args = UpdateOneParams {
             collection,
             filter: serde_json::json!({"_id": doc_id}),
@@ -3422,6 +3737,14 @@ async fn fetch_documents(
 }
 
 /// The document of `collection` with `id` (`None`: there is none)
+/// A document `_id` as shown: a string without its quotes
+fn id_label(id: &Value) -> String {
+    match id {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 async fn find_by_id(db: &DbWrapper, collection: &str, id: &Value) -> anyhow::Result<Option<Value>> {
     let docs = find_page(db, collection, &serde_json::json!({"_id": id}), 0, 1, None).await?;
     Ok(docs.into_iter().next())

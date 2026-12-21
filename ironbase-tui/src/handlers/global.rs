@@ -32,9 +32,7 @@ pub(crate) async fn handle_global_key_async(app: &mut App, key: KeyCode, modifie
 /// Do an action of the main screen or the actions menu
 pub(crate) async fn run_action(app: &mut App, action: Action) {
     match action {
-        Action::Quit => {
-            app.should_quit = true;
-        }
+        Action::Quit => app.request_quit(),
 
         // Pane navigation
         Action::NextPane => app.next_pane(),
@@ -267,7 +265,12 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
             app.open_script_modal();
             app.load_scripts_async().await;
         }
+        // Another database or server ends the transaction's session: it
+        // is committed or rolled back first
+        Action::OpenDatabase if app.refused_during_transaction() => {}
+        Action::Connect if app.refused_during_transaction() => {}
         Action::OpenDatabase => handle_database_open(app),
         Action::Connect => app.open_connect(None),
+        Action::Transaction => app.open_transaction_async().await,
     }
 }

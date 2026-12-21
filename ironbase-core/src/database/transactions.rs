@@ -13,6 +13,11 @@ use crate::transaction::{Transaction, TransactionId};
 
 use super::DatabaseCore;
 
+/// The error of a transaction id that is not active (ended, or never begun)
+fn transaction_not_found(tx_id: TransactionId) -> IronBaseError {
+    IronBaseError::TransactionAborted(format!("Transaction {} not found", tx_id))
+}
+
 // ============================================================================
 // STORAGEENGINE-SPECIFIC TRANSACTION METHODS
 // ============================================================================
@@ -28,10 +33,7 @@ impl DatabaseCore<StorageEngine> {
             active.remove(&tx_id).ok_or_else(|| {
                 // Release lock even if transaction not found
                 self.release_write_lock(tx_id);
-                crate::error::IronBaseError::TransactionAborted(format!(
-                    "Transaction {} not found",
-                    tx_id
-                ))
+                transaction_not_found(tx_id)
             })?
         };
 
@@ -114,10 +116,7 @@ impl DatabaseCore<StorageEngine> {
             active.remove(&tx_id).ok_or_else(|| {
                 // Release lock even if transaction not found
                 self.release_write_lock(tx_id);
-                crate::error::IronBaseError::TransactionAborted(format!(
-                    "Transaction {} not found",
-                    tx_id
-                ))
+                transaction_not_found(tx_id)
             })?
         };
 
@@ -256,6 +255,12 @@ impl<S: Storage + RawStorage> DatabaseCore<S> {
         tx_id: TransactionId,
         timeout: std::time::Duration,
     ) -> Result<()> {
+        // Only an active transaction may take the lock: nothing would ever
+        // release it for an ended or unknown id (no commit or rollback comes),
+        // and every later write would time out behind it
+        if !self.active_transactions.read().contains_key(&tx_id) {
+            return Err(transaction_not_found(tx_id));
+        }
         let mut lock = self.write_transaction_lock.lock();
         if lock.holder == Some(tx_id) {
             // This transaction already holds the lock - OK
@@ -291,10 +296,17 @@ impl<S: Storage + RawStorage> DatabaseCore<S> {
         drop(lock);
 
         if acquired.is_ok() {
-            // Mark transaction as holding write lock
+            // Mark transaction as holding write lock. It can have ended while
+            // this call waited (a commit or rollback from another thread):
+            // the lock is released then, as nothing else would release it.
             let mut active = self.active_transactions.write();
-            if let Some(tx) = active.get_mut(&tx_id) {
-                tx.mark_write_lock_acquired();
+            match active.get_mut(&tx_id) {
+                Some(tx) => tx.mark_write_lock_acquired(),
+                None => {
+                    drop(active);
+                    self.release_write_lock(tx_id);
+                    return Err(transaction_not_found(tx_id));
+                }
             }
             drop(active);
 
@@ -398,12 +410,9 @@ impl<S: Storage + RawStorage> DatabaseCore<S> {
         F: FnOnce(&mut Transaction) -> Result<R>,
     {
         let mut active = self.active_transactions.write();
-        let transaction = active.get_mut(&tx_id).ok_or_else(|| {
-            crate::error::IronBaseError::TransactionAborted(format!(
-                "Transaction {} not found",
-                tx_id
-            ))
-        })?;
+        let transaction = active
+            .get_mut(&tx_id)
+            .ok_or_else(|| transaction_not_found(tx_id))?;
 
         f(transaction)
     }

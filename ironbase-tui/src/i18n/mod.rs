@@ -661,6 +661,32 @@ pub trait Messages: Sync + sealed::Sealed {
     fn compact_started(&self, job_id: &str) -> String;
     fn compact_job_gone(&self, job_id: &str) -> String;
 
+    // Transactions
+    fn transaction_title(&self) -> &'static str;
+    fn no_open_transaction(&self) -> &'static str;
+    fn transaction_hint_open(&self) -> &'static str;
+    fn transaction_hint_none(&self) -> &'static str;
+    fn key_begin(&self) -> &'static str;
+    fn write_lock_free(&self) -> &'static str;
+    fn write_lock_own(&self) -> &'static str;
+    fn transaction_writes_title(&self) -> &'static str;
+    fn label_insert(&self) -> &'static str;
+    fn confirm_rollback_transaction_title(&self) -> &'static str;
+    fn rollback_transaction_button(&self) -> &'static str;
+    fn confirm_quit_transaction_title(&self) -> &'static str;
+    fn quit_button(&self) -> &'static str;
+    fn finish_transaction_first(&self, id: &str) -> String;
+    fn transaction_already_open(&self, id: &str) -> String;
+    fn transaction_begun(&self, id: &str) -> String;
+    fn transaction_committed(&self, id: &str, writes: usize) -> String;
+    fn transaction_rolled_back(&self, id: &str, writes: usize) -> String;
+    fn written_in_transaction(&self, id: &str, writes: usize) -> String;
+    fn confirm_rollback_transaction(&self, id: &str, writes: usize) -> String;
+    fn confirm_quit_transaction(&self, id: &str, writes: usize) -> String;
+    fn transaction_open(&self, id: &str, writes: usize, secs: u64) -> String;
+    fn write_lock_other(&self, holder: &str) -> String;
+    fn header_transaction(&self, id: &str, writes: usize) -> String;
+
     // ACL modal
     fn acl_editor_title(&self, collection: &str) -> String;
     fn acl_rules_title(&self) -> &'static str;
@@ -844,6 +870,8 @@ pub enum Op {
     Connect,
     CheckUpdate,
     Rename,
+    Begin,
+    Commit,
 }
 
 #[cfg(test)]
@@ -1000,7 +1028,20 @@ mod tests {
     #[test]
     fn test_modal_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 98] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 111] = [
+            |m| m.transaction_title(),
+            |m| m.no_open_transaction(),
+            |m| m.transaction_hint_open(),
+            |m| m.transaction_hint_none(),
+            |m| m.key_begin(),
+            |m| m.write_lock_free(),
+            |m| m.write_lock_own(),
+            |m| m.transaction_writes_title(),
+            |m| m.label_insert(),
+            |m| m.confirm_rollback_transaction_title(),
+            |m| m.rollback_transaction_button(),
+            |m| m.confirm_quit_transaction_title(),
+            |m| m.quit_button(),
             |m| m.maintenance_title(),
             |m| m.key_refresh(),
             |m| m.maintenance_needs_localhost(),
@@ -1150,6 +1191,40 @@ mod tests {
         );
         assert_ne!(hu.compact_started("j"), en.compact_started("j"));
         assert_ne!(hu.compact_job_gone("j"), en.compact_job_gone("j"));
+        assert_ne!(
+            hu.finish_transaction_first("7"),
+            en.finish_transaction_first("7")
+        );
+        assert_ne!(
+            hu.transaction_already_open("7"),
+            en.transaction_already_open("7")
+        );
+        assert_ne!(hu.transaction_begun("7"), en.transaction_begun("7"));
+        assert_ne!(
+            hu.transaction_committed("7", 2),
+            en.transaction_committed("7", 2)
+        );
+        assert_ne!(
+            hu.transaction_rolled_back("7", 2),
+            en.transaction_rolled_back("7", 2)
+        );
+        assert_ne!(
+            hu.written_in_transaction("7", 2),
+            en.written_in_transaction("7", 2)
+        );
+        assert_ne!(
+            hu.confirm_rollback_transaction("7", 2),
+            en.confirm_rollback_transaction("7", 2)
+        );
+        assert_ne!(
+            hu.confirm_quit_transaction("7", 2),
+            en.confirm_quit_transaction("7", 2)
+        );
+        assert_ne!(
+            hu.transaction_open("7", 2, 3),
+            en.transaction_open("7", 2, 3)
+        );
+        assert_ne!(hu.write_lock_other("3"), en.write_lock_other("3"));
         assert_ne!(
             hu.confirm_drop_collection("a", 2),
             en.confirm_drop_collection("a", 2)

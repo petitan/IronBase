@@ -183,6 +183,11 @@ pub fn render_ui(frame: &mut Frame, app: &App) {
                     modals::bulk::render(frame, frame.area(), state, &theme);
                 }
             }
+            Modal::Transaction => {
+                if let Some(state) = app.transaction_state() {
+                    modals::transaction::render(frame, frame.area(), app, state, &theme);
+                }
+            }
             Modal::Schema => {
                 if let Some(state) = app.schema_state() {
                     modals::schema::render(frame, frame.area(), state, &theme);
@@ -223,15 +228,23 @@ pub fn render_header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
 
     // The connection first: on a narrow terminal the end of the line is cut,
     // and `[EXT]` is a warning that must stay visible
-    let spans = vec![
-        Span::styled(
-            format!(" [{}]", conn_text),
-            Style::default().fg(conn_color).bold(),
-        ),
+    let mut spans = vec![Span::styled(
+        format!(" [{}]", conn_text),
+        Style::default().fg(conn_color).bold(),
+    )];
+    // An open transaction next: the browser does not show its writes, and
+    // it holds up the server's other writes
+    if let Some(ref tx) = app.transaction {
+        spans.push(Span::styled(
+            format!(" {}", t().header_transaction(&tx.id, tx.writes.len())),
+            Style::default().fg(theme.warning).bold(),
+        ));
+    }
+    spans.extend([
         Span::styled(db_info, Style::default().fg(theme.accent).bold()),
         Span::raw("| "),
         Span::styled(pane_name, Style::default().fg(theme.fg)),
-    ];
+    ]);
 
     let line = Line::from(spans).patch_style(header_style);
 

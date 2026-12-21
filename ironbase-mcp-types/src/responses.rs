@@ -475,7 +475,7 @@ pub struct UpdateManyResponse {
     pub auto_embed_error: Option<String>,
 }
 
-/// `delete_one` / `delete_many` response
+/// `delete_one` / `delete_many` / `transaction_delete_one` response
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeleteResponse {
     /// Number of documents deleted (`delete_one`: 0 or 1)
@@ -2240,4 +2240,55 @@ pub struct DbOpenResponse {
     /// The database file now open, as given
     pub path: String,
     pub message: String,
+}
+
+// ============================================================================
+// Transactions
+// ============================================================================
+
+/// `transaction_begin` response. The transaction takes the database's single
+/// write lock at its first write and holds it until its commit or rollback:
+/// every other write waits (and times out after 5 s) meanwhile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransactionBeginResponse {
+    /// The id the transaction's writes, commit and rollback name (an
+    /// integer, as a string)
+    pub transaction_id: String,
+    pub message: String,
+}
+
+/// `transaction_commit` / `transaction_rollback` response. Either call ends
+/// the transaction, also when it fails.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransactionEndResponse {
+    /// Always `true` (a failure is an error)
+    pub success: bool,
+    pub message: String,
+}
+
+/// `transaction_insert_one` response (the document is stored at the commit)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransactionInsertOneResponse {
+    /// `_id` of the document as a string, whatever its type (as `insert_one`)
+    pub inserted_id: String,
+}
+
+/// `transaction_update_one` response (no upsert, no auto-embedding)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransactionUpdateOneResponse {
+    /// Number of documents the filter matched (0 or 1)
+    pub matched_count: u64,
+    /// Number of documents changed
+    pub modified_count: u64,
+}
+
+/// `transaction_status` response: the write lock of the whole database,
+/// whichever client's transaction holds it
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransactionStatusResponse {
+    /// A transaction holds the write lock (a begun transaction holds it only
+    /// from its first write)
+    pub has_active_write_transaction: bool,
+    /// Its id (`null` when none)
+    pub write_lock_holder: Option<String>,
 }

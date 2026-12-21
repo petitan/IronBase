@@ -189,16 +189,17 @@ mod tests {
             assert!(markers.insert(*name), "Duplicate Tool::NAME '{}'", name);
         }
 
-        // No marker yet: tools without arguments (except collection_list,
-        // db_stats, db_checkpoint, db_compact, the embedding model / cache
-        // tools, acl_list, acl_cleanup and listener_list, which take `NoParams`).
-        let mut without_marker: Vec<&str> = registered
+        // Every registered tool has a marker
+        let without_marker: Vec<&str> = registered
             .iter()
             .copied()
             .filter(|name| !markers.contains(name))
             .collect();
-        without_marker.sort_unstable();
-        assert_eq!(without_marker, ["transaction_begin", "transaction_status"]);
+        assert!(
+            without_marker.is_empty(),
+            "Tools without a marker: {:?}",
+            without_marker
+        );
     }
 
     #[test]
