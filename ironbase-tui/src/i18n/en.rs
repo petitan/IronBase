@@ -160,6 +160,7 @@ impl Messages for En {
             Op::LoadAutoEmbedStatus => "Loading the auto-embed status",
             Op::LoadFulltextIndexes => "Loading the full-text indexes",
             Op::LoadFuzzyIndexes => "Loading the fuzzy indexes",
+            Op::LoadDocumentChunks => "Loading the document's chunks",
             Op::LoadCollections => "Loading the collections",
             Op::ReloadList => "Reloading the list",
             Op::Connect => "Connecting",
@@ -752,6 +753,40 @@ impl Messages for En {
     }
     fn max_vectors_hint(&self) -> &'static str {
         "100000 = derived from the RAM"
+    }
+    fn key_context_block(&self) -> &'static str {
+        "context block"
+    }
+    fn key_diagnostics(&self) -> &'static str {
+        "diagnostics"
+    }
+    fn key_whole_document(&self) -> &'static str {
+        "whole document"
+    }
+    fn no_string_doc_id(&self) -> &'static str {
+        "The selected document's doc_id is not a string: its chunks cannot be loaded"
+    }
+    fn document_chunks_title(&self, doc_id: &str, count: usize, merged: usize) -> String {
+        format!(" {doc_id}: {count} chunks ({merged} merged) ")
+    }
+    fn context_block_title(&self, documents: usize) -> String {
+        format!(" Context block ({documents} documents) ")
+    }
+    fn search_diagnostics(
+        &self,
+        stage: &str,
+        fusion: &str,
+        calibration: &str,
+        hyde: &str,
+        total_chunks: usize,
+    ) -> String {
+        format!(
+            "Diagnostics: stage {stage}, fusion {fusion}, calibration {calibration}, \
+             HyDE {hyde}, {total_chunks} chunks"
+        )
+    }
+    fn search_degraded(&self, reason: &str) -> String {
+        format!("Degraded search (BM25 only): {reason}")
     }
     fn fuzzy_title(&self) -> &'static str {
         "Fuzzy (similarity) search"

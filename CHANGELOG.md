@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: search filter, context block, diagnostics, whole document (tuti-tui 0.3.532)
+
+- The RAG search tab (`Shift+E`) sends a metadata filter (`filter`, JSON; `Tab` reaches it after the limit), asks
+  for the citation-marked context block (`Ctrl+B`, `format: context_block`) and for the diagnostics (`Ctrl+G`,
+  `debug: true`). It shows the context block, the diagnostics and the server's degraded-search notice; a body of
+  the other format is an error, as before.
+- `Ctrl+D` loads every chunk of the selected document in document order (`rag_chunks_load`, adjacent chunks
+  merged) with the collection's text field from its RAG configuration (`content` without one), shown in place
+  of the results until `Esc`.
+- The search tab's help names `Tab` as moving between the fields (it never switched the tab there).
+
 ### Added — Tuti TUI: fuzzy search window (tuti-tui 0.3.531)
 
 - Fuzzy (similarity) search from the actions menu (`a` then `z`) on the collection's fuzzy indexes

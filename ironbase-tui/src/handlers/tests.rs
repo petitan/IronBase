@@ -2796,11 +2796,13 @@ async fn test_rag_search_has_no_dead_mode_or_rrf_k_controls() {
     assert!(!screen.contains("RRF K"), "{screen}");
     assert!(!screen.contains(" Mód "), "{screen}");
 
-    // Tab: query → limit → query
+    // Tab: query → limit → filter → query
     press(&mut app, KeyCode::Tab).await;
     assert_eq!(app.rag_state_mut().unwrap().search_focus, 1);
     press(&mut app, KeyCode::Up).await;
     assert_eq!(app.rag_state_mut().unwrap().search_limit, 11);
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.rag_state_mut().unwrap().search_focus, 2);
     press(&mut app, KeyCode::Tab).await;
     assert_eq!(app.rag_state_mut().unwrap().search_focus, 0);
 
@@ -6159,4 +6161,201 @@ async fn test_fuzzy_search_failures() {
         .unwrap()
         .contains("Fuzzy index not found"));
     assert!(!state.loading);
+}
+
+/// The search tab sends the metadata filter (typed or pasted), the context
+/// block format and the diagnostics flag; a bad filter is not sent
+#[tokio::test]
+async fn test_rag_search_sends_filter_format_and_debug() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    type_text(&mut app, "rust").await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "{\"year\": ").await;
+    crate::handlers::handle_paste(&mut app, "2026}");
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("search").last().unwrap(),
+        &json!({"collection": "users", "query": "rust", "filter": {"year": 2026}, "limit": 10, "format": "structured", "debug": true})
+    );
+
+    // An unparsable filter: no call, the reason shown
+    app.rag_state_mut().unwrap().search_filter = crate::widgets::TextInput::new("{year");
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(server.calls_to("search").len(), 1);
+    let parse_error = serde_json::from_str::<serde_json::Value>("{year").unwrap_err();
+    assert_eq!(
+        app.rag_state_mut().unwrap().error,
+        Some(t().invalid_filter(&parse_error))
+    );
+
+    // The context block (^B), no filter
+    app.rag_state_mut().unwrap().search_filter = crate::widgets::TextInput::default();
+    press_with(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    server.respond(
+        "search",
+        wire(
+            r#"{"verdict":"unknown","context":"[1] Rust is a language.\n\n[2] Cargo builds it.","count":2,"trimmed":false,"degraded":"no embedding provider"}"#,
+        ),
+    );
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("search").last().unwrap(),
+        &json!({"collection": "users", "query": "rust", "limit": 10, "format": "context_block", "debug": false})
+    );
+    let state = app.rag_state_mut().unwrap();
+    assert_eq!(state.error, None);
+    assert_eq!(state.message, Some(t().search_summary(2, 0, 0, false)));
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("[1] Rust is a language."), "{screen}");
+    assert!(screen.contains("[2] Cargo builds it."), "{screen}");
+    assert!(
+        screen.contains(t().context_block_title(2).trim()),
+        "{screen}"
+    );
+    assert!(
+        screen.contains(&t().search_degraded("no embedding provider")),
+        "{screen}"
+    );
+
+    // Asked for the context block, got documents: an error, nothing stale
+    server.respond("search", trimmed_search_response());
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.rag_state_mut().unwrap();
+    assert_eq!(
+        state.error.as_deref(),
+        Some(t().unexpected_search_response())
+    );
+    assert_eq!(state.search_context, None);
+    assert!(state.search_results.is_empty());
+}
+
+/// `debug: true` shows the diagnostics block above the documents
+#[tokio::test]
+async fn test_rag_search_shows_the_diagnostics() {
+    let server = two_collections();
+    server.respond(
+        "search",
+        wire(
+            r#"{"verdict":"unknown","documents":[{"doc_id":"b00","title":"Needles","relevance":0.05,"passages":[{"text":"needle"}]}],"count":1,"trimmed":false,"diagnostics":{"stage":"A","fusion":"rrf","calibration":"none","hyde":"off","total_chunks":3,"qualified_doc_ids":null}}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "needle").await;
+    press(&mut app, KeyCode::Enter).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains(&t().search_diagnostics("A", "rrf", "none", "off", 3)),
+        "{screen}"
+    );
+    assert!(screen.contains("[Needles] needle"), "{screen}");
+    let small = render_to_string(&app, 80, 24);
+    assert!(small.contains("^D"), "{small}");
+    assert!(small.contains("[Needles] needle"), "{small}");
+}
+
+/// ^D loads every chunk of the selected document with the collection's
+/// text field (`rag_chunks_load`, pure load) and shows them in order; Esc
+/// goes back to the results
+#[tokio::test]
+async fn test_rag_search_loads_the_whole_document() {
+    let server = two_collections();
+    server.respond("search", trimmed_search_response());
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    type_text(&mut app, "needle").await;
+    press(&mut app, KeyCode::Enter).await;
+
+    server.respond(
+        "rag_collection_stats",
+        wire(
+            r#"{"collection":"users","rag_enabled":true,"config":{"embedding_field":"embedding","text_field":"body","text_fields":["body"],"provider":"ollama","language":"english","dimension":768,"created_at":"2026-12-01T00:00:00Z"},"stats":{"chunk_count":3,"source_document_count":1,"vector_indexes":[],"fulltext_indexes":[]},"provider_info":null}"#,
+        ),
+    );
+    server.respond(
+        "rag_chunks_load",
+        wire(
+            r#"{"results":[{"_id":1,"doc_id":"b00","chunk_index":0,"body":"First part."},{"_id":2,"doc_id":"b00","chunk_index":1,"body":"Second part."}],"count":2,"chunks_merged":1,"scored":false}"#,
+        ),
+    );
+    let ctrl_d = crossterm::event::KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    crate::handlers::handle_key(&mut app, ctrl_d).await;
+    assert!(app.rag_state().unwrap().is_loading);
+    app.settle().await;
+    assert!(!app.rag_state().unwrap().is_loading);
+    assert_eq!(
+        server.calls_to("rag_chunks_load").last().unwrap(),
+        &json!({"collection": "users", "doc_ids": ["b00"], "text_field": "body", "merge_chunks": true})
+    );
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("First part."), "{screen}");
+    assert!(screen.contains("Second part."), "{screen}");
+    assert!(
+        screen.contains(t().document_chunks_title("b00", 2, 1).trim()),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Down).await;
+    assert_eq!(
+        app.rag_state_mut().unwrap().chunks.as_ref().unwrap().scroll,
+        1
+    );
+    press(&mut app, KeyCode::Up).await;
+    press(&mut app, KeyCode::Up).await;
+    assert_eq!(
+        app.rag_state_mut().unwrap().chunks.as_ref().unwrap().scroll,
+        0
+    );
+
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), Some(Modal::Rag));
+    assert!(app.rag_state_mut().unwrap().chunks.is_none());
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("[Needles]"), "{screen}");
+
+    // Without a RAG configuration the default text field; a failure is shown
+    server.respond(
+        "rag_collection_stats",
+        wire(
+            r#"{"collection":"users","rag_enabled":false,"config":null,"stats":{"chunk_count":3,"source_document_count":1,"vector_indexes":[],"fulltext_indexes":[]},"provider_info":null}"#,
+        ),
+    );
+    server.fail("rag_chunks_load", "Collection not found");
+    press_with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("rag_chunks_load").last().unwrap()["text_field"],
+        "content"
+    );
+    let state = app.rag_state_mut().unwrap();
+    assert!(state.chunks.is_none());
+    assert!(!state.is_loading);
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.contains("Collection not found"), "{error}");
+}
+
+/// A document whose `doc_id` is not a string cannot be loaded: said, no call
+#[tokio::test]
+async fn test_rag_search_whole_document_needs_a_string_doc_id() {
+    let server = two_collections();
+    server.respond(
+        "search",
+        wire(
+            r#"{"verdict":"unknown","documents":[{"doc_id":7,"relevance":0.05,"passages":[{"text":"seven"}]}],"count":1,"trimmed":false}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    type_text(&mut app, "seven").await;
+    press(&mut app, KeyCode::Enter).await;
+    press_with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("rag_chunks_load").is_empty());
+    assert_eq!(
+        app.rag_state_mut().unwrap().error.as_deref(),
+        Some(t().no_string_doc_id())
+    );
 }

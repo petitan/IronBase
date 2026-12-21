@@ -355,6 +355,24 @@ pub trait Messages: Sync + sealed::Sealed {
     /// `max_vectors` at the server's default is no fixed ceiling
     fn max_vectors_hint(&self) -> &'static str;
     fn fuzzy_title(&self) -> &'static str;
+    fn key_context_block(&self) -> &'static str;
+    fn key_diagnostics(&self) -> &'static str;
+    fn key_whole_document(&self) -> &'static str;
+    /// A `search` document whose `doc_id` `rag_chunks_load` cannot take
+    fn no_string_doc_id(&self) -> &'static str;
+    fn document_chunks_title(&self, doc_id: &str, count: usize, merged: usize) -> String;
+    fn context_block_title(&self, documents: usize) -> String;
+    /// The `search` diagnostics block in one line (the values are the server's)
+    fn search_diagnostics(
+        &self,
+        stage: &str,
+        fusion: &str,
+        calibration: &str,
+        hyde: &str,
+        total_chunks: usize,
+    ) -> String;
+    /// Why the search ran with BM25 only (the reason is the server's)
+    fn search_degraded(&self, reason: &str) -> String;
     fn no_fuzzy_index(&self) -> &'static str;
     /// The index's own algorithm and threshold, used when none is chosen
     fn fuzzy_index_default(&self, algorithm: &str, threshold: f64) -> String;
@@ -901,6 +919,7 @@ pub enum Op {
     LoadAutoEmbedStatus,
     LoadFulltextIndexes,
     LoadFuzzyIndexes,
+    LoadDocumentChunks,
     LoadCollections,
     ReloadList,
     Connect,
@@ -1010,6 +1029,7 @@ mod tests {
             Op::LoadAutoEmbedStatus,
             Op::LoadFulltextIndexes,
             Op::LoadFuzzyIndexes,
+            Op::LoadDocumentChunks,
             Op::LoadCollections,
             Op::ReloadList,
             Op::Connect,
