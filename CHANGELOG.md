@@ -7,13 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.716, ironbase 0.3.529)
+### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.716, ironbase 0.3.530)
 
 - **Bug:** with `--stdio --config x.toml`, or with `config.toml` only next to the executable (e.g. Claude Desktop launching the binary from another working directory), the `[embedding]` and `[compaction]` sections were not loaded. The embedding / RAG tools ran without an embedding manager, and auto-compaction used its defaults.
 - **Root cause:** `run_stdio_server` read the path straight from the `MCP_CONFIG` env var (default `config.toml` in the working directory), in two places. `--config` is parsed into `cli.config`, but only the HTTP path copied it into `MCP_CONFIG`, after the stdio branch had returned. The executable-directory fallback lived only in the HTTP loader (`load_config`).
 - **Fix:** one shared helper, `http_server::resolve_config_path`, resolves the path for both modes: the requested path (`--config` / `MCP_CONFIG`, default `config.toml` in the working directory) if it exists, else `config.toml` next to the executable. `load_config` uses it; stdio passes `cli.config`, reads the file once and takes `[embedding]` and `[compaction]` from it, and logs the file it loaded. An unreadable or unparsable file is reported on stderr (it was silently treated as absent); stdio still starts on defaults, while HTTP mode exits as before.
 - **Docs:** the header of `mcp-server/config.example.toml` (rewritten in #306) said stdio reads only the `MCP_CONFIG` path; it now gives the one lookup order both modes share.
 - **Tests:** `stdio_config_table_uses_cli_config_path` (fails on the old `MCP_CONFIG` lookup; checks the loaded values), `read_config_table_is_none_for_*` (missing file, invalid TOML), `resolve_config_path_*` (requested path, executable-directory fallback, neither exists).
+
+### Added — Tuti TUI: fulltext search options and query analysis (tuti-tui 0.3.529)
+
+- The fulltext search window (`Shift+F`) sends the server's search options: `Ctrl+F` searches every indexed field
+  of the collection at once (`fields`), `Ctrl+O` switches between any word (OR, the server's default) and every word
+  (`mode: and`), `Ctrl+G` sets the AND search's scope (within the document, the default, or within one chunk:
+  `match_scope: chunk`; it has no effect in OR mode and is not sent with it), `Ctrl+T` asks for highlighted snippets
+  (`highlight`) and shows the first one, its matched terms marked, in place of the document preview, and `Ctrl+N`
+  moves to a minimum score field (`min_score`; a value that is not a finite number is refused before the search).
+  The status line shows the scope the search ran with and, for a document-scope AND, how many documents qualified.
+- `Ctrl+R` shows how the selected field's index tokenizes the query (`fulltext_analyze` with the collection and
+  field, so the index's language, accent folding and minimum word length apply): the final tokens, each word with
+  its stem and why it was dropped, and the stop words removed. The next search shows hits again.
 
 ### Fixed — transactions: an ended transaction id no longer holds the write lock; counts change at the commit (ironbase-core 0.3.528, mcp-server 1.0.715)
 

@@ -651,6 +651,63 @@ impl Messages for Hu {
     fn searching(&self) -> &'static str {
         "Keresés..."
     }
+    fn fulltext_all_fields(&self) -> &'static str {
+        "Minden mező"
+    }
+    fn fulltext_mode_or(&self) -> &'static str {
+        "bármely szó (OR)"
+    }
+    fn fulltext_mode_and(&self) -> &'static str {
+        "minden szó (AND)"
+    }
+    fn fulltext_scope_document(&self) -> &'static str {
+        "a dokumentumban"
+    }
+    fn fulltext_scope_chunk(&self) -> &'static str {
+        "egy darabban"
+    }
+    fn key_match_mode(&self) -> &'static str {
+        "Mód"
+    }
+    fn key_match_scope(&self) -> &'static str {
+        "Hatókör"
+    }
+    fn key_highlight(&self) -> &'static str {
+        "Kiemelés"
+    }
+    fn key_min_score(&self) -> &'static str {
+        "Min. pont"
+    }
+    fn label_min_score(&self) -> &'static str {
+        "Min. pontszám"
+    }
+    fn label_tokens(&self) -> &'static str {
+        "Tokenek"
+    }
+    fn label_stop_words_removed(&self) -> &'static str {
+        "Elhagyott töltelékszavak"
+    }
+    fn no_min_score(&self) -> &'static str {
+        "nincs"
+    }
+    fn invalid_min_score(&self, text: &str) -> String {
+        format!("A minimális pontszám nem szám: {text}")
+    }
+    fn analysis_title(&self, field: &str) -> String {
+        format!(" Elemzés ({field} indexe szerint) ")
+    }
+    fn analysis_settings(
+        &self,
+        language: &str,
+        accent_folding: bool,
+        min_word_length: usize,
+    ) -> String {
+        let folding = if accent_folding { "igen" } else { "nem" };
+        format!("Nyelv: {language} · ékezetek nélkül: {folding} · min. szóhossz: {min_word_length}")
+    }
+    fn qualified_documents(&self, count: usize) -> String {
+        format!("{count} dokumentum felelt meg")
+    }
     fn confirm_title(&self) -> &'static str {
         "Megerősítés"
     }

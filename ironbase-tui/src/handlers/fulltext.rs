@@ -3,12 +3,11 @@
 use crate::app::{App, FulltextState, OpenModal};
 use crate::i18n::{t, Op};
 use crate::runtime::{Slot, Update};
-use crate::state::fulltext::FULLTEXT_LIMIT;
+use crate::state::fulltext::FulltextScope;
 use crate::state::open_state;
 use crate::widgets::Input;
 use crossterm::event::{KeyCode, KeyModifiers};
-use ironbase_mcp_types::params::FulltextSearchParams;
-use ironbase_mcp_types::tools::FulltextSearch;
+use ironbase_mcp_types::tools::{FulltextAnalyze, FulltextSearch};
 
 /// Open fulltext search modal
 pub(crate) async fn handle_fulltext_open(app: &mut App) {
@@ -67,55 +66,99 @@ pub(crate) async fn handle_fulltext_key_async(
         KeyCode::Char('j') if modifiers == KeyModifiers::CONTROL => {
             open_state!(app, Fulltext).select_down()
         }
-        KeyCode::Enter => {
-            // Execute fulltext search (in the background: the screen keeps drawing)
-            let state = open_state!(app, Fulltext);
-            if state.query.is_empty() {
-                return;
-            }
-            let Some(db) = app.db.clone() else {
-                return;
-            };
-            state.loading = true;
-            let args = FulltextSearchParams {
-                collection: state.collection.clone(),
-                field: state.field.clone(),
-                fields: None,
-                query: state.query.value().to_string(),
-                limit: Some(FULLTEXT_LIMIT),
-                skip: None,
-                min_score: None,
-                projection: None,
-                mode: None,
-                match_scope: None,
-                filter: None,
-                highlight: false,
-                highlight_context: None,
-                highlight_max_snippets: None,
-            };
-            app.tasks.spawn(Slot::Modal, async move {
-                let result = db.call::<FulltextSearch>(&args).await;
-                Box::new(move |app: &mut App| {
-                    let Some(state) = app.fulltext_state_mut() else {
-                        return;
-                    };
-                    state.loading = false;
-                    match result {
-                        Ok(response) => {
-                            state.results = response.results;
-                            state.selected_result = 0;
-                            state.error = None;
-                        }
-                        Err(e) => {
-                            state.error = Some(format!("{}", e));
-                            state.results.clear();
-                        }
-                    }
-                }) as Update
-            });
+        KeyCode::Char('f') if modifiers == KeyModifiers::CONTROL => {
+            open_state!(app, Fulltext).toggle_all_fields()
         }
+        KeyCode::Char('o') if modifiers == KeyModifiers::CONTROL => {
+            open_state!(app, Fulltext).toggle_and_mode()
+        }
+        KeyCode::Char('g') if modifiers == KeyModifiers::CONTROL => {
+            open_state!(app, Fulltext).toggle_chunk_scope()
+        }
+        KeyCode::Char('t') if modifiers == KeyModifiers::CONTROL => {
+            open_state!(app, Fulltext).toggle_highlight()
+        }
+        KeyCode::Char('n') if modifiers == KeyModifiers::CONTROL => {
+            open_state!(app, Fulltext).switch_focus()
+        }
+        KeyCode::Char('r') if modifiers == KeyModifiers::CONTROL => analyze_query(app),
+        KeyCode::Enter => search(app),
         _ => {
             open_state!(app, Fulltext).handle_input(Input::Key(key, modifiers));
         }
     }
+}
+
+/// Run the query with the options (in the background: the screen keeps drawing)
+fn search(app: &mut App) {
+    let state = open_state!(app, Fulltext);
+    if state.query.is_empty() {
+        return;
+    }
+    let args = match state.search_params() {
+        Ok(args) => args,
+        Err(text) => {
+            state.error = Some(t().invalid_min_score(&text));
+            return;
+        }
+    };
+    let Some(db) = app.db.clone() else {
+        return;
+    };
+    state.loading = true;
+    app.tasks.spawn(Slot::Modal, async move {
+        let result = db.call::<FulltextSearch>(&args).await;
+        Box::new(move |app: &mut App| {
+            let Some(state) = app.fulltext_state_mut() else {
+                return;
+            };
+            state.loading = false;
+            state.analysis = None;
+            match result {
+                Ok(response) => {
+                    state.results = response.results;
+                    state.selected_result = 0;
+                    state.scope = Some(FulltextScope {
+                        match_scope: response.match_scope,
+                        qualified: response.qualified_doc_ids,
+                    });
+                    state.error = None;
+                }
+                Err(e) => {
+                    state.error = Some(format!("{}", e));
+                    state.results.clear();
+                    state.scope = None;
+                }
+            }
+        }) as Update
+    });
+}
+
+/// Show how the selected field's index tokenizes the query
+fn analyze_query(app: &mut App) {
+    let state = open_state!(app, Fulltext);
+    if state.query.is_empty() {
+        return;
+    }
+    let args = state.analyze_params();
+    let Some(db) = app.db.clone() else {
+        return;
+    };
+    state.loading = true;
+    app.tasks.spawn(Slot::Modal, async move {
+        let result = db.call::<FulltextAnalyze>(&args).await;
+        Box::new(move |app: &mut App| {
+            let Some(state) = app.fulltext_state_mut() else {
+                return;
+            };
+            state.loading = false;
+            match result {
+                Ok(analysis) => {
+                    state.analysis = Some(analysis);
+                    state.error = None;
+                }
+                Err(e) => state.error = Some(format!("{}", e)),
+            }
+        }) as Update
+    });
 }

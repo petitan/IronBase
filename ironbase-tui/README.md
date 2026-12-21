@@ -117,6 +117,7 @@ the modal (`c` copies it) and is not written to any file.
 | `Shift+U` | Check for updates |
 | `Shift+K` | API Key management |
 | `Shift+D` | Drop the selected collection (Collections panel, asks for confirmation) |
+| `Shift+F` | Fulltext search (`fulltext_search`) on the collection's fulltext-indexed fields: `Tab` field, `Ctrl+F` every field at once, `Ctrl+O` any word (OR, the server's default) / every word (AND), `Ctrl+G` the AND search's scope (within the document / within one chunk), `Ctrl+T` highlighted snippets in place of the preview, `Ctrl+N` the minimum score field; `Ctrl+R` shows how the field's index tokenizes the query (`fulltext_analyze`) |
 | `a` then `b` | Open / switch database (via the actions menu; over HTTP it asks first: the switch applies to every client of the server) |
 | `a` then `n` | Rename the selected collection (the server moves its indexes, ACL entries and RAG configuration with it) |
 | `a` then `m` | Edit the selected collection's JSON Schema (Ctrl+S saves; an empty text or `null` removes it) |
