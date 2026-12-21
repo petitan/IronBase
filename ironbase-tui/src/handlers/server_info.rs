@@ -6,6 +6,35 @@ use crossterm::event::KeyCode;
 use ironbase_mcp_types::params::NoParams;
 use ironbase_mcp_types::tools::DbStats;
 
+/// Server info modal key handler: maintenance actions (async), then scrolling
+pub(crate) async fn handle_server_info_key_async(app: &mut App, key: KeyCode) {
+    match key {
+        KeyCode::Char('p') => app.run_checkpoint_async().await,
+        KeyCode::Char('c') => app.open_compact_confirm(),
+        KeyCode::Char('r') => refresh_server_info(app).await,
+        _ => handle_server_info_key(app, key),
+    }
+}
+
+/// Reload the server info; the maintenance outcome stays, and the compaction
+/// job's state is asked for again
+async fn refresh_server_info(app: &mut App) {
+    let kept = match app.open_modal() {
+        Some(OpenModal::ServerInfo(state)) => {
+            (state.maintenance.clone(), state.compact_job.clone())
+        }
+        _ => return,
+    };
+    let scroll = app.server_info_scroll;
+    handle_server_info_open(app).await;
+    app.server_info_scroll = scroll;
+    if let Some(OpenModal::ServerInfo(state)) = app.open_modal_mut() {
+        state.maintenance = kept.0;
+        state.compact_job = kept.1;
+    }
+    app.refresh_compact_job_async().await;
+}
+
 /// Server info modal key handler with scrolling support
 pub(crate) fn handle_server_info_key(app: &mut App, key: KeyCode) {
     let total_lines = match app.open_modal() {

@@ -60,7 +60,7 @@ use rag::handle_rag_key_async;
 use schema::handle_schema_key_async;
 use script::handle_script_key_async;
 use search::handle_search_key_async;
-use server_info::handle_server_info_key;
+use server_info::handle_server_info_key_async;
 use update::handle_update_key;
 use vector::handle_vector_key_async;
 
@@ -172,7 +172,7 @@ pub(crate) async fn handle_modal_key_async(app: &mut App, key: KeyCode, modifier
         Some(Modal::Filter) => handle_filter_key_async(app, key, modifiers).await,
         Some(Modal::NewCollection) => handle_new_collection_key_async(app, key, modifiers).await,
         Some(Modal::Script) => handle_script_key_async(app, key, modifiers).await,
-        Some(Modal::ServerInfo) => handle_server_info_key(app, key),
+        Some(Modal::ServerInfo) => handle_server_info_key_async(app, key).await,
         Some(Modal::Update) => handle_update_key(app, key),
         Some(Modal::Database) => handle_database_key_async(app, key, modifiers).await,
         Some(Modal::ApiKey) => handle_api_key_key_async(app, key, modifiers).await,

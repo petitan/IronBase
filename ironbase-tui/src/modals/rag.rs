@@ -778,7 +778,7 @@ fn embed_result_text(result: &EmbedTextResponse) -> String {
 }
 
 /// A job of the Jobs tab: id, state, what it works on and its progress
-fn job_line(job: &JobInfo) -> String {
+pub(crate) fn job_line(job: &JobInfo) -> String {
     let status = match &job.status {
         JobStatus::Pending => t().job_pending().to_string(),
         JobStatus::Running { progress, .. } => t().job_running(*progress),

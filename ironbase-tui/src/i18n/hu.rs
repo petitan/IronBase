@@ -1612,6 +1612,42 @@ impl Messages for Hu {
     fn job_compact(&self) -> &'static str {
         "tömörítés"
     }
+    fn maintenance_title(&self) -> &'static str {
+        "Karbantartás"
+    }
+    fn storage_wastage(
+        &self,
+        file_mb: u64,
+        live_mb: u64,
+        bloat_ratio: &str,
+        dead_writes: u64,
+    ) -> String {
+        format!("  Fájl: {file_mb} MB, élő adat kb. {live_mb} MB, arány: {bloat_ratio}, elavult írás: {dead_writes}")
+    }
+    fn key_refresh(&self) -> &'static str {
+        "frissítés"
+    }
+    fn maintenance_needs_localhost(&self) -> &'static str {
+        "A checkpoint és a compact csak localhost-kapcsolaton érhető el"
+    }
+    fn checkpoint_done(&self, indexes: usize, wal_before: &str, wal_ops: u64, ms: u64) -> String {
+        format!("Checkpoint kész: {indexes} index kiírva, WAL {wal_before} → 0, {wal_ops} művelet, {ms} ms")
+    }
+    fn confirm_compact_title(&self) -> &'static str {
+        "Adatbázis tömörítése"
+    }
+    fn confirm_compact(&self) -> &'static str {
+        "A compact a háttérben újraírja az adatbázisfájlt, és minden vektorindexet újraépít. Nagy adatbázison ez sokáig tarthat (percekig, nagy HNSW-nél akár negyedóráig), és közben terheli a szervert. Az olvasás és az írás közben is működik."
+    }
+    fn compact_button(&self) -> &'static str {
+        "Tömörítés"
+    }
+    fn compact_started(&self, job_id: &str) -> String {
+        format!("Compact elindult a háttérben ({job_id}); állapot: [r]")
+    }
+    fn compact_job_gone(&self, job_id: &str) -> String {
+        format!("A(z) {job_id} job már nem szerepel a szerveren (befejeződött)")
+    }
     fn script_name_line(&self, name: &str) -> String {
         format!("Script: „{name}”")
     }
