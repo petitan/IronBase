@@ -160,6 +160,7 @@ impl Messages for Hu {
             Op::LoadAutoEmbedStatus => "Az automatikus beágyazás állapotának betöltése",
             Op::LoadFulltextIndexes => "A fulltext indexek lekérdezése",
             Op::LoadFuzzyIndexes => "A fuzzy indexek lekérdezése",
+            Op::LoadDocumentChunks => "A dokumentum darabjainak betöltése",
             Op::LoadCollections => "A kollekciók betöltése",
             Op::ReloadList => "A lista újratöltése",
             Op::Connect => "Csatlakozás",
@@ -729,6 +730,40 @@ impl Messages for Hu {
     }
     fn fuzzy_title(&self) -> &'static str {
         "Hasonlósági (fuzzy) keresés"
+    }
+    fn key_context_block(&self) -> &'static str {
+        "kontextusblokk"
+    }
+    fn key_diagnostics(&self) -> &'static str {
+        "diagnosztika"
+    }
+    fn key_whole_document(&self) -> &'static str {
+        "teljes dokumentum"
+    }
+    fn no_string_doc_id(&self) -> &'static str {
+        "A kijelölt dokumentum doc_id-je nem szöveg, a darabjai nem tölthetők be"
+    }
+    fn document_chunks_title(&self, doc_id: &str, count: usize, merged: usize) -> String {
+        format!(" {doc_id}: {count} darab ({merged} összevonva) ")
+    }
+    fn context_block_title(&self, documents: usize) -> String {
+        format!(" Kontextusblokk ({documents} dokumentum) ")
+    }
+    fn search_diagnostics(
+        &self,
+        stage: &str,
+        fusion: &str,
+        calibration: &str,
+        hyde: &str,
+        total_chunks: usize,
+    ) -> String {
+        format!(
+            "Diagnosztika: szakasz {stage}, fúzió {fusion}, kalibráció {calibration}, \
+             HyDE {hyde}, {total_chunks} darab"
+        )
+    }
+    fn search_degraded(&self, reason: &str) -> String {
+        format!("Csökkentett keresés (csak BM25): {reason}")
     }
     fn no_fuzzy_index(&self) -> &'static str {
         "Nincs fuzzy index ezen a kollekción (index ablak: a → x, Ctrl+T)"

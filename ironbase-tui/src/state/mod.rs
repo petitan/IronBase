@@ -41,3 +41,16 @@ pub use search::*;
 pub use transaction::*;
 pub use types::*;
 pub use vector::*;
+
+/// An optional JSON filter typed by the user: empty → `None`, else the
+/// parsed value (the server validates its shape), or the translated parse
+/// error
+pub fn parse_optional_filter(text: &str) -> Result<Option<serde_json::Value>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str(trimmed)
+        .map(Some)
+        .map_err(|e| crate::i18n::t().invalid_filter(&e))
+}

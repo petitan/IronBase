@@ -231,15 +231,7 @@ impl VectorSearchState {
 
     /// Parse filter input as JSON value
     pub fn parse_filter(&self) -> Result<Option<Value>, String> {
-        let trimmed = self.filter_input.trim();
-        if trimmed.is_empty() {
-            return Ok(None);
-        }
-
-        match serde_json::from_str::<Value>(trimmed) {
-            Ok(v) => Ok(Some(v)),
-            Err(e) => Err(t().invalid_filter(&e)),
-        }
+        super::parse_optional_filter(&self.filter_input)
     }
 
     /// Update search results

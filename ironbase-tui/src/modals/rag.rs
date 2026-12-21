@@ -11,7 +11,7 @@ use ironbase_mcp_types::responses::{
     JobType, ModelInfo, RagCollectionStatsResponse, RagDocumentImportResponse,
 };
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Tabs};
+use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Tabs, Wrap};
 
 /// Render the RAG & Embedding modal
 pub fn render(frame: &mut Frame, area: Rect, state: &RagState, theme: &Theme) {
@@ -78,7 +78,8 @@ fn render_search_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
     let chunks = Layout::vertical([
         Constraint::Length(2), // Help
         Constraint::Length(3), // Query input
-        Constraint::Length(3), // Options row
+        Constraint::Length(3), // Limit and filter
+        Constraint::Length(1), // Options of the next search
         Constraint::Min(4),    // Results
     ])
     .split(area);
@@ -86,7 +87,7 @@ fn render_search_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
     // Help text
     let help = Paragraph::new(Line::from(vec![
         Span::styled("[Tab]", Style::default().fg(theme.accent)),
-        Span::raw(format!(" {}  ", t().key_tabs())),
+        Span::raw(format!(" {}  ", t().key_fields())),
         Span::styled("[Enter]", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_search())),
         Span::styled("[↑/↓]", Style::default().fg(theme.accent)),
@@ -98,15 +99,17 @@ fn render_search_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
     frame.render_widget(help, chunks[0]);
 
     // Query input
-    let query_style = if state.search_focus == 0 {
-        Style::default().fg(theme.accent)
-    } else {
-        Style::default().fg(theme.muted)
+    let focus_style = |focused: bool| {
+        if focused {
+            Style::default().fg(theme.accent)
+        } else {
+            Style::default().fg(theme.muted)
+        }
     };
     let query_block = Block::default()
         .title(format!(" {} ", t().label_query()))
         .borders(Borders::ALL)
-        .border_style(query_style);
+        .border_style(focus_style(state.search_focus == 0));
     let inner = query_block.inner(chunks[1]);
     frame.render_widget(query_block, chunks[1]);
     state.search_query.render_with_placeholder(
@@ -117,25 +120,136 @@ fn render_search_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
         state.search_focus == 0,
     );
 
-    // Options row: limit (the rest of the retrieval is server-owned)
-    let opts = Layout::horizontal([Constraint::Percentage(33), Constraint::Percentage(67)])
+    // Limit and the metadata filter (the rest of the retrieval is server-owned)
+    let opts = Layout::horizontal([Constraint::Percentage(25), Constraint::Percentage(75)])
         .split(chunks[2]);
-    let style = if state.search_focus == 1 {
-        Style::default().fg(theme.accent)
-    } else {
-        Style::default().fg(theme.muted)
-    };
     let block = Block::default()
         .title(format!(" {} ", t().label_limit()))
         .borders(Borders::ALL)
-        .border_style(style);
+        .border_style(focus_style(state.search_focus == 1));
     let text = Paragraph::new(state.search_limit.to_string())
         .block(block)
         .style(Style::default().fg(theme.fg));
     frame.render_widget(text, opts[0]);
+    let filter_block = Block::default()
+        .title(format!(" {} ", t().label_filter_optional()))
+        .borders(Borders::ALL)
+        .border_style(focus_style(state.search_focus == 2));
+    let inner = filter_block.inner(opts[1]);
+    frame.render_widget(filter_block, opts[1]);
+    state.search_filter.render_with_placeholder(
+        frame,
+        inner,
+        Style::default().fg(theme.fg),
+        Span::styled(r#"{"year": 2026}"#, Style::default().fg(theme.muted)),
+        state.search_focus == 2,
+    );
 
-    // Results
-    render_search_results(frame, chunks[3], state, theme);
+    render_search_options(frame, chunks[3], state, theme);
+
+    // Results: the selected document's chunks, the context block, or the documents
+    match (&state.chunks, &state.search_context) {
+        (Some(_), _) => render_document_chunks(frame, chunks[4], state, theme),
+        (None, Some(context)) => render_context_block(frame, chunks[4], state, context, theme),
+        (None, None) => render_search_results(frame, chunks[4], state, theme),
+    }
+}
+
+/// The format and diagnostics of the next search, and the whole-document key
+fn render_search_options(frame: &mut Frame, area: Rect, state: &RagState, theme: &Theme) {
+    let key = |k: &'static str| Span::styled(k, Style::default().fg(theme.accent));
+    let value = Style::default().fg(theme.fg);
+    let mark = |on: bool| if on { "[x] " } else { "[ ] " };
+    let spans = vec![
+        Span::styled(mark(state.search_context_block), value),
+        key("^B"),
+        Span::styled(format!(" {}   ", t().key_context_block()), value),
+        Span::styled(mark(state.search_debug), value),
+        key("^G"),
+        Span::styled(format!(" {}   ", t().key_diagnostics()), value),
+        key("^D"),
+        Span::styled(format!(" {}", t().key_whole_document()), value),
+    ];
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The last search's diagnostics and degradation notice, one line each
+fn search_notes(state: &RagState) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(ref reason) = state.search_degraded {
+        notes.push(t().search_degraded(reason));
+    }
+    if let Some(ref d) = state.search_diagnostics {
+        notes.push(t().search_diagnostics(
+            &d.stage,
+            &d.fusion,
+            &d.calibration,
+            &d.hyde,
+            d.total_chunks,
+        ));
+    }
+    notes
+}
+
+/// Draw the notes on the top lines of `area`; the rest of it is returned
+fn render_search_notes(frame: &mut Frame, area: Rect, state: &RagState, theme: &Theme) -> Rect {
+    let notes = search_notes(state);
+    let height = (notes.len() as u16).min(area.height);
+    let [notes_area, rest] =
+        Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(area);
+    let lines: Vec<Line> = notes.into_iter().map(Line::from).collect();
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().fg(theme.muted)),
+        notes_area,
+    );
+    rest
+}
+
+fn render_context_block(
+    frame: &mut Frame,
+    area: Rect,
+    state: &RagState,
+    context: &str,
+    theme: &Theme,
+) {
+    let block = Block::default()
+        .title(t().context_block_title(state.search_count))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme.muted));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let inner = render_search_notes(frame, inner, state, theme);
+    frame.render_widget(
+        Paragraph::new(context)
+            .style(Style::default().fg(theme.fg))
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
+}
+
+/// The selected document's chunks in order (↑/↓ and PgUp/PgDn scroll, Esc
+/// goes back to the results)
+fn render_document_chunks(frame: &mut Frame, area: Rect, state: &RagState, theme: &Theme) {
+    let Some(ref chunks) = state.chunks else {
+        return;
+    };
+    let block = Block::default()
+        .title(t().document_chunks_title(
+            &chunks.doc_id,
+            chunks.response.count,
+            chunks.response.chunks_merged,
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme.accent));
+    let text = chunks.texts().join("\n\n");
+    frame.render_widget(
+        Paragraph::new(text)
+            .block(block)
+            .style(Style::default().fg(theme.fg))
+            .wrap(Wrap { trim: false })
+            .scroll((chunks.scroll, 0)),
+        area,
+    );
 }
 
 fn render_search_results(frame: &mut Frame, area: Rect, state: &RagState, theme: &Theme) {
@@ -152,6 +266,7 @@ fn render_search_results(frame: &mut Frame, area: Rect, state: &RagState, theme:
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let inner = render_search_notes(frame, inner, state, theme);
 
     if state.search_results.is_empty() {
         let msg = if state.is_loading {
