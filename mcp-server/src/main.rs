@@ -322,16 +322,40 @@ fn get_default_db_path() -> String {
 /// The path is resolved by `http_server::resolve_config_path`, the same helper
 /// HTTP mode uses: `--config` / `MCP_CONFIG` (default `config.toml` in the
 /// working directory), else `config.toml` next to the executable.
-/// A missing or unparsable file yields `None` (defaults are used).
 fn load_stdio_config_table(requested: &std::path::Path) -> Option<toml::Table> {
-    let config_path = http_server::resolve_config_path(requested);
-    if !config_path.exists() {
+    read_config_table(&http_server::resolve_config_path(requested))
+}
+
+/// Read `path` as a TOML table. A missing file yields `None` silently; an
+/// unreadable or unparsable one yields `None` with a warning on stderr, and
+/// the stdio server runs on defaults (embedding disabled, default compaction).
+fn read_config_table(path: &std::path::Path) -> Option<toml::Table> {
+    if !path.exists() {
         return None;
     }
-    eprintln!("Config file: {}", config_path.display());
-    std::fs::read_to_string(&config_path)
-        .ok()
-        .and_then(|c| c.replace("\r\n", "\n").parse().ok())
+    eprintln!("Config file: {}", path.display());
+    let content = match std::fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!(
+                "Warning: Failed to read config {}: {} ([embedding] and [compaction] not loaded)",
+                path.display(),
+                e
+            );
+            return None;
+        }
+    };
+    match content.replace("\r\n", "\n").parse::<toml::Table>() {
+        Ok(table) => Some(table),
+        Err(e) => {
+            eprintln!(
+                "Warning: Failed to parse config {}: {} ([embedding] and [compaction] not loaded)",
+                path.display(),
+                e
+            );
+            None
+        }
+    }
 }
 
 fn run_stdio_server(cli: &Cli) {
@@ -909,14 +933,31 @@ mod tests {
         assert!(cli.stdio);
 
         let table = load_stdio_config_table(&cli.config).expect("config file must be loaded");
-        assert!(table.get("embedding").is_some());
-        assert!(table.get("compaction").is_some());
+        assert_eq!(
+            table["embedding"]["provider"].as_str(),
+            Some("ollama"),
+            "[embedding] must come from the --config file"
+        );
+        assert_eq!(
+            table["compaction"]["enabled"].as_bool(),
+            Some(false),
+            "[compaction] must come from the --config file"
+        );
     }
 
     #[test]
-    fn stdio_config_table_is_none_without_config_file() {
+    fn read_config_table_is_none_for_missing_file() {
+        // `read_config_table` takes the resolved path, so the result does not
+        // depend on a config.toml next to the test executable
         let dir = tempfile::tempdir().unwrap();
-        // Assumes no config.toml next to the test executable (target/…/deps)
-        assert!(load_stdio_config_table(&dir.path().join("missing.toml")).is_none());
+        assert!(read_config_table(&dir.path().join("missing.toml")).is_none());
+    }
+
+    #[test]
+    fn read_config_table_is_none_for_invalid_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.toml");
+        std::fs::write(&path, "[embedding\nprovider = ").unwrap();
+        assert!(read_config_table(&path).is_none());
     }
 }
