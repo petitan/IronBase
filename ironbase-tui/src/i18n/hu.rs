@@ -1583,6 +1583,51 @@ impl Messages for Hu {
     fn key_enable_auto_embed(&self) -> &'static str {
         "Automatikus beágyazás"
     }
+    fn auto_embed_form_provider(&self, provider: &str, model: Option<&str>) -> String {
+        match model {
+            Some(model) => format!("Szolgáltató: {provider} ({model})"),
+            None => format!("Szolgáltató: {provider}"),
+        }
+    }
+    fn server_default_provider(&self) -> &'static str {
+        "a szerver alapértelmezettje"
+    }
+    fn label_skip_if_exists(&self) -> &'static str {
+        "Meglévő vektort megtart"
+    }
+    fn label_chunking(&self) -> &'static str {
+        "Darabolás"
+    }
+    fn chunking_whole_text(&self) -> &'static str {
+        "nincs (egy szövegként)"
+    }
+    fn dimension_from_provider(&self) -> &'static str {
+        "0 = a szolgáltatóé"
+    }
+    fn auto_embed_space(
+        &self,
+        model: Option<&str>,
+        dimension: Option<usize>,
+        chunking: Option<(&str, usize, usize)>,
+        skip_if_exists: bool,
+    ) -> String {
+        let model = model.unwrap_or("ismeretlen modell");
+        let dimension = dimension.map_or_else(|| "?".to_string(), |d| d.to_string());
+        let mut text = format!("{model}, {dimension} dim");
+        match chunking {
+            Some((mode, size, overlap)) => {
+                text.push_str(&format!(", darabolás: {mode} {size}/{overlap}"))
+            }
+            None => text.push_str(", darabolás nélkül"),
+        }
+        if skip_if_exists {
+            text.push_str(", meglévő vektort megtart");
+        }
+        text
+    }
+    fn auto_embed_reembed_field(&self, field: &str) -> String {
+        format!("Újrabeágyazás ide: {field}")
+    }
     fn key_cache_stats(&self) -> &'static str {
         "Gyorsítótár-statisztika"
     }

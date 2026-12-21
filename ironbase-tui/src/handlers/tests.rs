@@ -783,6 +783,8 @@ async fn test_rag_models_tab_uses_the_selected_provider() {
 
     press(&mut app, KeyCode::Esc).await;
     press(&mut app, KeyCode::Char('e')).await;
+    assert!(server.calls_to("auto_embed_enable").is_empty());
+    press(&mut app, KeyCode::Enter).await;
     assert_eq!(
         server.calls_to("auto_embed_enable"),
         vec![json!({"collection": "users", "source_field": "content",
@@ -6357,5 +6359,181 @@ async fn test_rag_search_whole_document_needs_a_string_doc_id() {
     assert_eq!(
         app.rag_state_mut().unwrap().error.as_deref(),
         Some(t().no_string_doc_id())
+    );
+}
+
+/// The auto-embedding form (Models tab, `e`) starts from the collection's
+/// configuration and sends the chosen fields, dimension, skip flag and
+/// chunking with the selected provider; the model is the provider's, never
+/// sent. Esc closes the form, not the modal; Tab moves in it.
+#[tokio::test]
+async fn test_rag_auto_embed_form_sends_the_options() {
+    let server = two_collections();
+    server.respond(
+        "auto_embed_status",
+        wire(
+            r#"{"collection":"users","enabled":true,"config":{"source_field":"bio","target_field":"bio_vec","provider":"ollama","model":"m","dimension":3,"skip_if_exists":true,"chunking":{"mode":"markdown","chunk_size":800,"overlap":80}},"reembed_pending":false,"reembed_field":null}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    open_rag_models_tab(&mut app).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains("m, 3 dim, darabolás: markdown 800/80, meglévő vektort megtart"),
+        "{screen}"
+    );
+
+    press(&mut app, KeyCode::Char('e')).await;
+    assert!(server.calls_to("auto_embed_enable").is_empty());
+    let form = app.rag_state().unwrap().auto_embed_form.clone().unwrap();
+    assert_eq!(form.source.value(), "bio");
+    assert_eq!(form.target.value(), "bio_vec");
+    assert!(form.skip_if_exists);
+    assert_eq!(form.chunking, Some(1));
+    assert_eq!((form.chunk_size, form.overlap), (800, 80));
+
+    // Back out and in: the form is gone, the modal stays
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), Some(Modal::Rag));
+    assert!(app.rag_state().unwrap().auto_embed_form.is_none());
+    press(&mut app, KeyCode::Char('e')).await;
+
+    // Source "body"; Tab moves to the target, stays on the Models tab
+    app.rag_state_mut()
+        .unwrap()
+        .auto_embed_form
+        .as_mut()
+        .unwrap()
+        .source = crate::widgets::TextInput::default();
+    type_text(&mut app, "body").await;
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.rag_state().unwrap().active_tab, RagTab::Models);
+    press(&mut app, KeyCode::Tab).await;
+    // Dimension: typed 7, pasted 68
+    press(&mut app, KeyCode::Char('7')).await;
+    crate::handlers::handle_paste(&mut app, "6x8");
+    press(&mut app, KeyCode::Down).await;
+    // Skip flag off, chunking text → none → auto
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    assert_eq!(
+        app.rag_state()
+            .unwrap()
+            .auto_embed_form
+            .as_ref()
+            .unwrap()
+            .chunking,
+        Some(2)
+    );
+    press(&mut app, KeyCode::Char(' ')).await;
+    assert_eq!(
+        app.rag_state()
+            .unwrap()
+            .auto_embed_form
+            .as_ref()
+            .unwrap()
+            .chunking,
+        None
+    );
+    press(&mut app, KeyCode::Char(' ')).await;
+    // Chunk size 800 → 80 → 8 → 0 → 500
+    press(&mut app, KeyCode::Down).await;
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Backspace).await;
+    }
+    type_text(&mut app, "500").await;
+    // Up goes back a field at a time
+    press(&mut app, KeyCode::Up).await;
+    press(&mut app, KeyCode::Up).await;
+    assert_eq!(
+        app.rag_state()
+            .unwrap()
+            .auto_embed_form
+            .as_ref()
+            .unwrap()
+            .field,
+        crate::state::rag::AutoEmbedField::SkipIfExists
+    );
+    let screen = render_to_string(&app, 80, 24);
+    assert!(screen.contains(t().label_skip_if_exists()), "{screen}");
+    assert!(
+        screen.contains(&format!("[Esc] {}", t().key_cancel())),
+        "{screen}"
+    );
+
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("auto_embed_enable"),
+        vec![json!({"collection": "users", "source_field": "body",
+            "target_field": "bio_vec", "provider": "length", "dimension": 768,
+            "skip_if_exists": false,
+            "chunking": {"mode": "auto", "chunk_size": 500, "overlap": 80}})]
+    );
+}
+
+/// A refused enable keeps the form and shows the server's reason; an
+/// accepted one closes it and reloads the status. Without a configuration
+/// the form starts at the server's defaults (one text, no dimension).
+#[tokio::test]
+async fn test_rag_auto_embed_form_outcomes() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    server.respond(
+        "auto_embed_status",
+        wire(r#"{"collection":"users","enabled":false,"config":null}"#),
+    );
+    open_rag_models_tab(&mut app).await;
+    press(&mut app, KeyCode::Char('e')).await;
+    let form = app.rag_state().unwrap().auto_embed_form.clone().unwrap();
+    assert_eq!(
+        (form.source.value(), form.target.value()),
+        ("content", "embedding")
+    );
+    assert_eq!(
+        (form.dimension, form.chunking, form.skip_if_exists),
+        (0, None, false)
+    );
+
+    server.fail("auto_embed_enable", "overlap must be less than chunk_size");
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.rag_state().unwrap();
+    assert!(state.auto_embed_form.is_some());
+    assert!(!state.is_loading);
+    let error = state.error.clone().unwrap_or_default();
+    assert!(
+        error.contains("overlap must be less than chunk_size"),
+        "{error}"
+    );
+    let call = server.calls_to("auto_embed_enable").last().unwrap().clone();
+    assert!(call.get("dimension").is_none(), "{call}");
+    assert!(call.get("chunking").is_none(), "{call}");
+    assert!(call.get("model").is_none(), "{call}");
+
+    server.respond(
+        "auto_embed_enable",
+        wire(
+            r#"{"success":true,"collection":"users","config":{"enabled":true,"source_field":"content","target_field":"embedding","provider":"ollama","model":"m","dimension":3,"skip_if_exists":false,"chunking":null},"existing_documents":2,"reembed":false,"backfill_job_id":"job_7","message":"Embedding 2 documents"}"#,
+        ),
+    );
+    server.respond(
+        "auto_embed_status",
+        wire(
+            r#"{"collection":"users","enabled":true,"config":{"source_field":"content","target_field":"embedding","provider":"ollama","model":"m","dimension":3,"skip_if_exists":false,"chunking":null},"reembed_pending":true,"reembed_field":"embedding__next"}"#,
+        ),
+    );
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.rag_state().unwrap();
+    assert!(state.auto_embed_form.is_none());
+    assert_eq!(state.error, None);
+    assert!(state
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Embedding 2 documents"));
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains("Újrabeágyazás ide: embedding__next"),
+        "{screen}"
     );
 }

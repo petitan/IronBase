@@ -1720,6 +1720,51 @@ impl Messages for En {
     fn auto_embed_off(&self) -> &'static str {
         "Disabled"
     }
+    fn auto_embed_form_provider(&self, provider: &str, model: Option<&str>) -> String {
+        match model {
+            Some(model) => format!("Provider: {provider} ({model})"),
+            None => format!("Provider: {provider}"),
+        }
+    }
+    fn server_default_provider(&self) -> &'static str {
+        "the server's default"
+    }
+    fn label_skip_if_exists(&self) -> &'static str {
+        "Keep existing vectors"
+    }
+    fn label_chunking(&self) -> &'static str {
+        "Chunking"
+    }
+    fn chunking_whole_text(&self) -> &'static str {
+        "none (one text)"
+    }
+    fn dimension_from_provider(&self) -> &'static str {
+        "0 = the provider's"
+    }
+    fn auto_embed_space(
+        &self,
+        model: Option<&str>,
+        dimension: Option<usize>,
+        chunking: Option<(&str, usize, usize)>,
+        skip_if_exists: bool,
+    ) -> String {
+        let model = model.unwrap_or("unknown model");
+        let dimension = dimension.map_or_else(|| "?".to_string(), |d| d.to_string());
+        let mut text = format!("{model}, {dimension} dim");
+        match chunking {
+            Some((mode, size, overlap)) => {
+                text.push_str(&format!(", chunking: {mode} {size}/{overlap}"))
+            }
+            None => text.push_str(", no chunking"),
+        }
+        if skip_if_exists {
+            text.push_str(", keeps existing vectors");
+        }
+        text
+    }
+    fn auto_embed_reembed_field(&self, field: &str) -> String {
+        format!("Re-embedding into: {field}")
+    }
     fn auto_embed_status(
         &self,
         enabled: bool,

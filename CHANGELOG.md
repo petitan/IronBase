@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: auto-embedding options and status (tuti-tui 0.3.533)
+
+- The RAG modal's Models tab opens an auto-embedding form on `e` instead of enabling at once with fixed
+  `content` → `embedding` fields. The form sets the source and target field, the expected dimension (0: the
+  provider's), keeping existing vectors (`skip_if_exists`) and chunking (`auto` / `markdown` / `text`, chunk size,
+  overlap). It starts from the collection's configuration, otherwise from the server's defaults. The selected
+  provider embeds, and its model is shown but never sent: the server's `model` parameter only labels the
+  vectors (#334). A refused enable keeps the form with the server's reason.
+- The auto-embedding status shows the stored vectors' model, dimension, chunking and skip flag, the shadow field
+  of a running re-embed (`reembed_field`) and the server's `reconfiguration_reason`.
+- The RAG import's chunking modes and the form share one list (`CHUNK_MODES`).
+
 ### Added — Tuti TUI: search filter, context block, diagnostics, whole document (tuti-tui 0.3.532)
 
 - The RAG search tab (`Shift+E`) sends a metadata filter (`filter`, JSON; `Tab` reaches it after the limit), asks
