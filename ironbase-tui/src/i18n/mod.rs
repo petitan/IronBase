@@ -346,6 +346,14 @@ pub trait Messages: Sync + sealed::Sealed {
         min_word_length: usize,
     ) -> String;
     fn qualified_documents(&self, count: usize) -> String;
+    fn label_language(&self) -> &'static str;
+    fn label_min_word_length(&self) -> &'static str;
+    fn label_accent_folding(&self) -> &'static str;
+    fn label_algorithm(&self) -> &'static str;
+    fn label_threshold(&self) -> &'static str;
+    fn invalid_threshold(&self, text: &str) -> String;
+    /// `max_vectors` at the server's default is no fixed ceiling
+    fn max_vectors_hint(&self) -> &'static str;
     fn confirm_title(&self) -> &'static str;
     fn confirm_message(&self) -> &'static str;
     fn yes(&self) -> &'static str;
@@ -1635,6 +1643,24 @@ mod tests {
         assert_eq!(en.qualified_documents(1), "1 document qualified");
         assert_eq!(en.qualified_documents(2), "2 documents qualified");
         assert_eq!(hu.qualified_documents(2), "2 dokumentum felelt meg");
+    }
+
+    /// The index create form's fulltext and fuzzy options are translated
+    #[test]
+    fn test_index_option_texts_differ_between_the_languages() {
+        let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
+        let fixed: [fn(&dyn Messages) -> &'static str; 6] = [
+            |m| m.max_vectors_hint(),
+            |m| m.label_language(),
+            |m| m.label_min_word_length(),
+            |m| m.label_accent_folding(),
+            |m| m.label_algorithm(),
+            |m| m.label_threshold(),
+        ];
+        for text in fixed {
+            assert_ne!(text(hu), text(en));
+        }
+        assert_ne!(hu.invalid_threshold("2"), en.invalid_threshold("2"));
     }
 
     /// The ACL modal's texts are translated (it was English only); the

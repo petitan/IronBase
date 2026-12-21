@@ -2,6 +2,10 @@
 
 use crate::i18n::t;
 use crate::widgets::{push_digits, Input, InputOutcome, TextInput};
+use ironbase_mcp_types::defaults::{
+    DEFAULT_HNSW_EF_CONSTRUCTION, DEFAULT_HNSW_EF_SEARCH, DEFAULT_HNSW_M, DEFAULT_MAX_VECTORS,
+};
+use ironbase_mcp_types::params::VectorIndexCreateParams;
 use ironbase_mcp_types::responses::{VectorIndexInfo as IndexInfo, VectorMetric, VectorSearchHit};
 use serde_json::Value;
 
@@ -42,6 +46,10 @@ impl From<VectorMetric> for DistanceMetric {
         }
     }
 }
+
+/// The create form's fields: name, dimension, metric, `max_vectors`, `m`,
+/// `ef_construction`, `ef_search`
+const CREATE_FORM_FIELDS: usize = 7;
 
 /// Active tab in vector modal
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -123,7 +131,15 @@ pub struct VectorSearchState {
     pub dimension: usize,
     /// Distance metric
     pub metric: DistanceMetric,
-    /// Form field focus (0=field, 1=dimension, 2=metric)
+    /// The vector count ceiling; the server's default means "derived from
+    /// the RAM"
+    pub max_vectors: usize,
+    /// HNSW parameters, the server's defaults to start with
+    pub m: usize,
+    pub ef_construction: usize,
+    pub ef_search: usize,
+    /// Form field focus (0=field, 1=dimension, 2=metric, 3=max_vectors,
+    /// 4=m, 5=ef_construction, 6=ef_search)
     pub create_form_field: usize,
 
     // === List Indexes tab ===
@@ -145,13 +161,13 @@ impl VectorSearchState {
         let outcome = match self.active_tab {
             VectorTab::Search => self.vector_input.apply(input),
             VectorTab::CreateIndex if self.create_form_field == 0 => self.new_field.apply(input),
-            // The dimension takes the digits of a paste (its keys: the handler)
-            VectorTab::CreateIndex if self.create_form_field == 1 => match input {
-                Input::Paste(text) => {
-                    self.dimension = push_digits(self.dimension, text);
+            // A number takes the digits of a paste (its keys: the handler)
+            VectorTab::CreateIndex => match (input, self.create_number_mut()) {
+                (Input::Paste(text), Some(number)) => {
+                    *number = push_digits(*number, text);
                     InputOutcome::Changed
                 }
-                Input::Key(..) => InputOutcome::Ignored,
+                _ => InputOutcome::Ignored,
             },
             _ => InputOutcome::Ignored,
         };
@@ -174,6 +190,10 @@ impl VectorSearchState {
             new_field: TextInput::default(),
             dimension: 0,
             metric: DistanceMetric::Cosine,
+            max_vectors: DEFAULT_MAX_VECTORS,
+            m: DEFAULT_HNSW_M,
+            ef_construction: DEFAULT_HNSW_EF_CONSTRUCTION,
+            ef_search: DEFAULT_HNSW_EF_SEARCH,
             create_form_field: 0,
             indexes: Vec::new(),
             selected_index: 0,
@@ -264,7 +284,39 @@ impl VectorSearchState {
     }
 
     pub fn next_create_field(&mut self) {
-        self.create_form_field = (self.create_form_field + 1) % 3;
+        self.create_form_field = (self.create_form_field + 1) % CREATE_FORM_FIELDS;
+    }
+
+    pub fn prev_create_field(&mut self) {
+        self.create_form_field =
+            (self.create_form_field + CREATE_FORM_FIELDS - 1) % CREATE_FORM_FIELDS;
+    }
+
+    /// The focused number of the create form (dimension, `max_vectors`,
+    /// HNSW parameters); `None` on the field name and the metric
+    pub fn create_number_mut(&mut self) -> Option<&mut usize> {
+        match self.create_form_field {
+            1 => Some(&mut self.dimension),
+            3 => Some(&mut self.max_vectors),
+            4 => Some(&mut self.m),
+            5 => Some(&mut self.ef_construction),
+            6 => Some(&mut self.ef_search),
+            _ => None,
+        }
+    }
+
+    /// The `index_create` arguments of the form
+    pub fn create_params(&self, field: String) -> VectorIndexCreateParams {
+        VectorIndexCreateParams {
+            collection: self.collection.clone(),
+            field,
+            dim: self.dimension,
+            metric: self.metric.as_str().to_string(),
+            max_vectors: self.max_vectors,
+            m: self.m,
+            ef_construction: self.ef_construction,
+            ef_search: self.ef_search,
+        }
     }
 
     pub fn toggle_metric(&mut self) {
@@ -276,6 +328,10 @@ impl VectorSearchState {
         self.new_field.clear();
         self.dimension = 0;
         self.metric = DistanceMetric::Cosine;
+        self.max_vectors = DEFAULT_MAX_VECTORS;
+        self.m = DEFAULT_HNSW_M;
+        self.ef_construction = DEFAULT_HNSW_EF_CONSTRUCTION;
+        self.ef_search = DEFAULT_HNSW_EF_SEARCH;
         self.create_form_field = 0;
         self.error = None;
         self.message = None;

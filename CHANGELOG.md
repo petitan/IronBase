@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: fulltext and fuzzy index creation, HNSW parameters (tuti-tui 0.3.530)
+
+- The index management create form (`a` then `x`, `n`) makes fulltext and fuzzy indexes too, not only B+ tree
+  ones: `Ctrl+T` switches the kind. Fulltext: language (`none`, the server's default, `hungarian`, `english`,
+  `german`), minimum word length, accent folding. Fuzzy: algorithm (`jaro_winkler`, `levenshtein`,
+  `damerau_levenshtein`) and threshold; a threshold outside 0–1 is refused before the call. The form starts from
+  the server's defaults.
+- The vector index create form (`Shift+V`, create tab) sends `max_vectors` and the HNSW parameters (`m`,
+  `ef_construction`, `ef_search`), starting at the server's defaults; `ironbase-mcp-types` names these defaults
+  (`DEFAULT_HNSW_M`, `DEFAULT_HNSW_EF_CONSTRUCTION`, `DEFAULT_HNSW_EF_SEARCH`; the wire format is unchanged).
+
+### Fixed — Tuti TUI: the vector index form's fields were unreachable (tuti-tui 0.3.530)
+
+- In the vector modal's create tab only the field name could be edited: `Tab`, the key the help named for the next
+  field, was taken by the modal's tab switch before the form saw it, so the dimension (0, which the form refuses)
+  and the metric could not be reached and no vector index could be created from the keyboard. The form's fields
+  are now reached with `↑`/`↓` (`Tab` keeps switching the tab, as on the other two tabs), and the help says so.
+- The dimension's label said "0 = auto", but the server requires a dimension and the form refused 0; the label no
+  longer says it.
+
 ### Added — Tuti TUI: fulltext search options and query analysis (tuti-tui 0.3.529)
 
 - The fulltext search window (`Shift+F`) sends the server's search options: `Ctrl+F` searches every indexed field
