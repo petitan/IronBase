@@ -83,6 +83,8 @@ pub enum ConfirmAction {
     },
     /// Quit with an open transaction: the exit rolls it back
     QuitRollingBack,
+    /// Delete the ACL rules of collections that no longer exist (ACL modal)
+    AclCleanup,
 }
 
 impl Default for ConfirmState {
@@ -199,6 +201,17 @@ impl ConfirmState {
             cancel_text: t().key_cancel().to_string(),
             selected: ConfirmOption::Cancel,
             on_confirm: ConfirmAction::BulkWrite { collection, write },
+        }
+    }
+
+    pub fn acl_cleanup() -> Self {
+        Self {
+            title: t().confirm_acl_cleanup_title().to_string(),
+            message: t().confirm_acl_cleanup().to_string(),
+            confirm_text: t().cmd_delete().to_string(),
+            cancel_text: t().key_cancel().to_string(),
+            selected: ConfirmOption::Cancel,
+            on_confirm: ConfirmAction::AclCleanup,
         }
     }
 

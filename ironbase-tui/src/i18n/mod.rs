@@ -11,6 +11,7 @@ mod en;
 mod hu;
 
 use crate::keymap::{Action, Section};
+use crate::state::admin::CollectionFlag;
 use crate::state::filter::{FilterOperator, SortDirection, ValueType};
 use crate::state::query::QueryTemplate;
 use serde::{Deserialize, Serialize};
@@ -619,6 +620,25 @@ pub trait Messages: Sync + sealed::Sealed {
         avg_ms: f64,
         total_ms: u64,
     ) -> String;
+    // Collection administration (`admin_collection_*`) and ACL cleanup
+    fn admin_collections_title(&self) -> &'static str;
+    fn key_new_system_collection(&self) -> &'static str;
+    fn flag_system(&self) -> &'static str;
+    fn flag_protected(&self) -> &'static str;
+    fn flag_hidden(&self) -> &'static str;
+    /// The server sends no flags (older than 1.0.716)
+    fn flags_unknown(&self) -> &'static str;
+    fn enter_system_collection_name(&self) -> &'static str;
+    /// The drop input's title: type the name to drop it, protected or not
+    fn confirm_force_drop(&self, name: &str) -> String;
+    fn drop_name_mismatch(&self) -> &'static str;
+    fn system_collection_created(&self, name: &str) -> String;
+    fn collection_flag_set(&self, name: &str, flag: CollectionFlag, on: bool) -> String;
+    fn key_acl_cleanup(&self) -> &'static str;
+    fn confirm_acl_cleanup_title(&self) -> &'static str;
+    fn confirm_acl_cleanup(&self) -> &'static str;
+    /// `acl_cleanup`: the orphans found and deleted, and their collections
+    fn acl_cleanup_done(&self, found: usize, deleted: usize, collections: &[String]) -> String;
     fn code_preview_title(&self) -> &'static str;
     /// The script a confirmation is about
     fn script_name_line(&self, name: &str) -> String;
@@ -961,6 +981,7 @@ pub enum Op {
     Rename,
     Begin,
     Commit,
+    SetFlags,
 }
 
 #[cfg(test)]
@@ -1070,6 +1091,7 @@ mod tests {
             Op::Connect,
             Op::CheckUpdate,
             Op::Rename,
+            Op::SetFlags,
         ];
         let mut seen = std::collections::HashSet::new();
         for op in ops {
@@ -1079,6 +1101,49 @@ mod tests {
             // Each operation has its own name
             assert!(seen.insert(e));
         }
+    }
+
+    /// The collection administration and ACL cleanup texts are translated
+    #[test]
+    fn test_collection_admin_texts_differ_between_the_languages() {
+        let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
+        let fixed: [fn(&dyn Messages) -> &'static str; 12] = [
+            |m| m.admin_collections_title(),
+            |m| m.key_new_system_collection(),
+            |m| m.flag_system(),
+            |m| m.flag_protected(),
+            |m| m.flag_hidden(),
+            |m| m.flags_unknown(),
+            |m| m.enter_system_collection_name(),
+            |m| m.drop_name_mismatch(),
+            |m| m.key_acl_cleanup(),
+            |m| m.confirm_acl_cleanup_title(),
+            |m| m.confirm_acl_cleanup(),
+            |m| m.action_label(Action::AdminCollections),
+        ];
+        for text in fixed {
+            assert_ne!(text(hu), text(en));
+        }
+        assert_eq!(
+            hu.collection_flag_set("users", CollectionFlag::Hidden, true),
+            "„users”: rejtett – bekapcsolva"
+        );
+        assert_eq!(
+            en.collection_flag_set("users", CollectionFlag::Protected, false),
+            "\"users\": protected off"
+        );
+        let names = ["a".to_string(), "b".to_string()];
+        assert_eq!(hu.acl_cleanup_done(0, 0, &[]), "Nincs árva ACL-szabály");
+        assert_eq!(
+            hu.acl_cleanup_done(2, 2, &names),
+            "2 árva ACL-szabály törölve: a, b"
+        );
+        assert_eq!(
+            en.acl_cleanup_done(2, 1, &names),
+            "1 of 2 orphan ACL rules deleted: a, b"
+        );
+        assert_ne!(hu.confirm_force_drop("x"), en.confirm_force_drop("x"));
+        assert!(hu.confirm_force_drop("x").ends_with(": x"));
     }
 
     #[test]

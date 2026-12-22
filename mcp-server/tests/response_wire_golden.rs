@@ -79,6 +79,11 @@
 //! before 0.3.472; those cases were recorded with sorted keys, which the typed
 //! response's fixed order replaced.)
 //!
+//! The collection admin group (`admin_collection_*`, on a tenth database)
+//! sorts `admin_collection_list.collections` by name (hash-map order; its
+//! `flags` map is ordered by name already). It also pins `acl_cleanup` beside
+//! a hidden collection, whose rules are no orphans.
+//!
 //! Regenerate (only for an intended wire-format change):
 //! `UPDATE_GOLDEN=1 cargo test --test response_wire_golden`
 
@@ -189,7 +194,7 @@ fn sort_by_name(list: &mut Value) {
 /// Replace exactly the nondeterministic values listed in the module docs
 fn normalize(tool: &str, args: &Value, out: &mut Value) {
     match tool {
-        "collection_list" => sort_by_name(&mut out["collections"]),
+        "collection_list" | "admin_collection_list" => sort_by_name(&mut out["collections"]),
         "find" | "find_with_hint" => sort_keys(&mut out["documents"]),
         "aggregate" => sort_keys(&mut out["results"]),
         "db_checkpoint" => {
@@ -506,6 +511,7 @@ fn render() -> String {
     render_script_admin_group(&mut out);
     render_maintenance_group(&mut out);
     render_transaction_group(&mut out);
+    render_admin_collection_group(&mut out);
     out
 }
 
@@ -1731,6 +1737,66 @@ fn render_script_admin_group(out: &mut String) {
     out.push_str(&tail);
 }
 
+/// The collection admin tools (`admin_collection_list`,
+/// `admin_collection_create_system`, `admin_collection_set_flags`,
+/// `admin_collection_drop_protected`, with the admin key set) and
+/// `acl_cleanup` beside a hidden collection, on a tenth database
+fn render_admin_collection_group(out: &mut String) {
+    let (adapter, _dir) = create_test_adapter();
+    std::env::set_var("IRONBASE_ADMIN_KEY", "golden-admin");
+    macro_rules! case {
+        ($tool:literal, $($label:literal => $json:tt),+ $(,)?) => {
+            $( record(out, &adapter, None, $tool, $label, json!($json)); )+
+        };
+    }
+    dispatch_ok(
+        &adapter,
+        "collection_create",
+        json!({"collection": "users"}),
+    );
+    // Set before `users` is hidden: `acl_set` takes visible collections only
+    dispatch_ok(
+        &adapter,
+        "acl_set",
+        json!({"collection": "users", "rules": [{"principal": "anyone:x", "permissions": "read"}]}),
+    );
+
+    case!("admin_collection_list", "fresh" => {"admin_key": "golden-admin"});
+    case!("admin_collection_create_system",
+        "new" => {"collection": "_system.audit", "admin_key": "golden-admin"},
+        "existing" => {"collection": "_system.audit", "admin_key": "golden-admin"},
+        "wrong admin key" => {"collection": "_system.x", "admin_key": "nope"},
+        "missing collection param" => {"admin_key": "golden-admin"},
+    );
+    case!("admin_collection_set_flags",
+        "one flag" => {"collection": "users", "hidden": true, "admin_key": "golden-admin"},
+        "every flag" => {"collection": "_system.audit", "is_system": false, "protected": false,
+            "hidden": false, "admin_key": "golden-admin"},
+        "no flag" => {"collection": "users", "admin_key": "golden-admin"},
+        "missing collection" => {"collection": "nope", "hidden": true, "admin_key": "golden-admin"},
+    );
+    case!("admin_collection_list", "after flags" => {"admin_key": "golden-admin"});
+    case!("collection_list", "hidden one left out" => {});
+    case!("acl_set",
+        "on a hidden collection" => {"collection": "users",
+            "rules": [{"principal": "anyone:x", "permissions": "write"}]},
+    );
+
+    // A hidden collection exists: its ACL is no orphan
+    case!("acl_cleanup", "beside a hidden collection" => {});
+    case!("acl_get", "of the hidden collection" => {"collection": "users"});
+
+    case!("admin_collection_set_flags",
+        "protect" => {"collection": "users", "protected": true, "admin_key": "golden-admin"},
+    );
+    case!("collection_drop", "protected" => {"collection": "users"});
+    case!("admin_collection_drop_protected",
+        "protected" => {"collection": "users", "admin_key": "golden-admin"},
+        "missing" => {"collection": "users", "admin_key": "golden-admin"},
+    );
+    case!("admin_collection_list", "after drop" => {"admin_key": "golden-admin"});
+}
+
 #[test]
 fn response_wire_format_matches_golden() {
     let actual = render();
@@ -1889,7 +1955,29 @@ fn acl_listener_group_golden_parses_as_the_shared_response_types() {
             _ => return None,
         })
     });
-    assert_eq!(checked, 27);
+    // 27 of this group, 2 of the collection admin group (beside a hidden collection)
+    assert_eq!(checked, 27 + 2);
+}
+
+/// Every recorded response of the collection admin tools parses, strictly,
+/// into the tool's shared response type and serializes back to the same bytes
+#[test]
+fn admin_collection_group_golden_parses_as_the_shared_response_types() {
+    use ironbase_mcp_types::tools::{
+        AdminCollectionCreateSystem, AdminCollectionDropProtected, AdminCollectionList,
+        AdminCollectionSetFlags,
+    };
+
+    let checked = check_golden(|tool, json| {
+        Some(match tool {
+            "admin_collection_list" => same_bytes::<AdminCollectionList>(json),
+            "admin_collection_create_system" => same_bytes::<AdminCollectionCreateSystem>(json),
+            "admin_collection_set_flags" => same_bytes::<AdminCollectionSetFlags>(json),
+            "admin_collection_drop_protected" => same_bytes::<AdminCollectionDropProtected>(json),
+            _ => return None,
+        })
+    });
+    assert_eq!(checked, 9);
 }
 
 /// Every recorded response of the script, API key and `db_open` tool group

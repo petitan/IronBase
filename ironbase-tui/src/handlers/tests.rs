@@ -6801,3 +6801,379 @@ async fn test_rag_auto_embed_form_outcomes() {
         "{screen}"
     );
 }
+
+/// The collection admin modal open with `access`, on a server whose
+/// `admin_collection_list` lists `users` (hidden), `visits` and a system
+/// collection, with their flags
+async fn admin_collections_app(
+    server: &Arc<FakeServer>,
+    access: crate::state::admin::AdminAccess,
+) -> App {
+    server.respond(
+        "admin_collection_list",
+        json!({
+            "collections": ["visits", "users", "_system.acl"],
+            "count": 3,
+            "flags": {
+                "_system.acl": {"is_system": true, "protected": true, "hidden": true},
+                "users": {"is_system": false, "protected": false, "hidden": true},
+                "visits": {"is_system": false, "protected": false, "hidden": false},
+            }
+        }),
+    );
+    let mut app = app_with_server(server).await;
+    app.open_modal = Some(crate::app::OpenModal::AdminCollections(
+        crate::state::admin::AdminCollectionsState::new(access),
+    ));
+    press(&mut app, KeyCode::Char('r')).await;
+    app
+}
+
+fn local_admin() -> crate::state::admin::AdminAccess {
+    crate::state::admin::AdminAccess::new(Some("adm"), true)
+}
+
+#[tokio::test]
+async fn test_admin_collections_show_every_collection_with_its_flags() {
+    let server = two_collections();
+    let app = admin_collections_app(&server, local_admin()).await;
+
+    assert_eq!(
+        server.calls_to("admin_collection_list"),
+        vec![json!({"admin_key": "adm"})]
+    );
+    let screen = render_to_string(&app, 100, 30);
+    assert!(screen.contains("Kollekciók adminisztrálása"), "{screen}");
+    // Sorted by name, the flags as words; the hidden `users` too
+    let lines: Vec<&str> = screen.lines().collect();
+    let row = |text: &str| {
+        lines
+            .iter()
+            .position(|line| line.contains(text))
+            .unwrap_or_else(|| panic!("{text}: {screen}"))
+    };
+    let acl = row("▶ _system.acl");
+    assert!(lines[acl].contains("rendszer, védett, rejtett"), "{screen}");
+    assert!(lines[acl + 1].contains("  users ") && lines[acl + 1].contains("rejtett"));
+    assert!(lines[acl + 2].contains("  visits "), "{screen}");
+    assert!(screen.contains("[h] rejtett"), "{screen}");
+}
+
+#[tokio::test]
+async fn test_admin_collections_fit_a_small_terminal() {
+    let server = two_collections();
+    let app = admin_collections_app(&server, local_admin()).await;
+    let screen = render_to_string(&app, 80, 24);
+    assert!(screen.contains("rendszer, védett, rejtett"), "{screen}");
+    // The help wraps instead of being cut: its last key is shown
+    assert!(screen.contains("[Esc] Bezárás"), "{screen}");
+}
+
+#[tokio::test]
+async fn test_admin_collection_flag_toggle_sends_only_that_flag() {
+    let server = two_collections();
+    server.respond(
+        "admin_collection_set_flags",
+        json!({"success": true, "collection": "users",
+            "flags": {"is_system": null, "protected": null, "hidden": false}}),
+    );
+    let mut app = admin_collections_app(&server, local_admin()).await;
+    press(&mut app, KeyCode::Char('j')).await;
+    assert_eq!(
+        app.admin_collections_state().unwrap().selected_name(),
+        Some("users")
+    );
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Char('h')).await;
+
+    // `users` is hidden: shown now, the other flags left as they are
+    assert_eq!(
+        server.calls_to("admin_collection_set_flags"),
+        vec![json!({"collection": "users", "hidden": false, "admin_key": "adm"})]
+    );
+    let state = app.admin_collections_state().unwrap();
+    assert_eq!(
+        state.success.as_deref(),
+        Some("„users”: rejtett – kikapcsolva")
+    );
+    // This list and the main one are reloaded (a shown collection joins it)
+    assert_eq!(server.calls_to("admin_collection_list").len(), 1);
+    assert_eq!(server.calls_to("collection_list").len(), 1);
+
+    // The other flags, each the opposite of its value
+    server.clear_calls();
+    press(&mut app, KeyCode::Char('p')).await;
+    press(&mut app, KeyCode::Char('s')).await;
+    assert_eq!(
+        server.calls_to("admin_collection_set_flags"),
+        vec![
+            json!({"collection": "users", "protected": true, "admin_key": "adm"}),
+            json!({"collection": "users", "is_system": true, "admin_key": "adm"}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_admin_collection_flag_failure_is_shown() {
+    let server = two_collections();
+    server.fail("admin_collection_set_flags", "Collection 'users' not found");
+    let mut app = admin_collections_app(&server, local_admin()).await;
+    press(&mut app, KeyCode::Char('j')).await;
+
+    press(&mut app, KeyCode::Char('h')).await;
+
+    let state = app.admin_collections_state().unwrap();
+    assert!(state.success.is_none());
+    let error = state.error.clone().unwrap_or_default();
+    assert!(
+        error.starts_with("A jelző beállítása sikertelen"),
+        "{error}"
+    );
+    assert!(error.contains("not found"), "{error}");
+}
+
+#[tokio::test]
+async fn test_admin_collection_flags_of_an_older_server_are_not_toggled() {
+    let server = two_collections();
+    server.respond(
+        "admin_collection_list",
+        json!({"collections": ["users"], "count": 1}),
+    );
+    let mut app = app_with_server(&server).await;
+    app.open_modal = Some(crate::app::OpenModal::AdminCollections(
+        crate::state::admin::AdminCollectionsState::new(local_admin()),
+    ));
+    press(&mut app, KeyCode::Char('r')).await;
+    // In the row, before any message
+    let screen = render_to_string(&app, 100, 30);
+    let row = screen
+        .lines()
+        .find(|line| line.contains("a jelzők ismeretlenek"));
+    assert!(row.is_some_and(|row| row.contains("▶ users")), "{screen}");
+
+    press(&mut app, KeyCode::Char('h')).await;
+
+    assert!(server.calls_to("admin_collection_set_flags").is_empty());
+    let state = app.admin_collections_state().unwrap();
+    assert_eq!(state.error.as_deref(), Some(t().flags_unknown()));
+}
+
+#[tokio::test]
+async fn test_admin_system_collection_is_created_and_selected() {
+    let server = two_collections();
+    server.respond(
+        "admin_collection_create_system",
+        json!({"success": true, "collection": "_system.audit",
+            "flags": {"is_system": true, "protected": true, "hidden": false}}),
+    );
+    let mut app = admin_collections_app(&server, local_admin()).await;
+    press(&mut app, KeyCode::Char('n')).await;
+    // An empty name is not sent
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("admin_collection_create_system").is_empty());
+    assert_eq!(
+        app.admin_collections_state().unwrap().error.as_deref(),
+        Some(t().name_required())
+    );
+
+    type_text(&mut app, "_system.audit").await;
+    let screen = render_to_string(&app, 100, 30);
+    assert!(screen.contains("Az új rendszerkollekció neve"), "{screen}");
+    server.respond(
+        "admin_collection_list",
+        json!({"collections": ["visits", "_system.audit", "users", "_system.acl"], "count": 4}),
+    );
+    server.clear_calls();
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("admin_collection_create_system"),
+        vec![json!({"collection": "_system.audit", "admin_key": "adm"})]
+    );
+    let state = app.admin_collections_state().unwrap();
+    assert_eq!(state.mode, crate::state::admin::AdminCollectionsMode::List);
+    assert_eq!(
+        state.success.as_deref(),
+        Some("Rendszerkollekció létrehozva: _system.audit")
+    );
+    // The new collection is selected, not the one selected before (`_system.acl`)
+    assert_eq!(state.selected_name(), Some("_system.audit"));
+    assert_eq!(server.calls_to("admin_collection_list").len(), 1);
+    assert_eq!(server.calls_to("collection_list").len(), 1);
+}
+
+#[tokio::test]
+async fn test_admin_drop_needs_the_typed_name() {
+    let server = two_collections();
+    server.respond(
+        "admin_collection_drop_protected",
+        json!({"success": true, "dropped": "users"}),
+    );
+    let mut app = admin_collections_app(&server, local_admin()).await;
+    press(&mut app, KeyCode::Char('j')).await;
+    press_with(&mut app, KeyCode::Char('D'), KeyModifiers::SHIFT).await;
+    let screen = render_to_string(&app, 100, 30);
+    assert!(screen.contains("írd be: users"), "{screen}");
+
+    // Another name: nothing is dropped
+    type_text(&mut app, "visits").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server
+        .calls_to("admin_collection_drop_protected")
+        .is_empty());
+    assert_eq!(
+        app.admin_collections_state().unwrap().error.as_deref(),
+        Some(t().drop_name_mismatch())
+    );
+
+    // Esc: back to the list, nothing dropped
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(
+        app.admin_collections_state().unwrap().mode,
+        crate::state::admin::AdminCollectionsMode::List
+    );
+    assert!(server
+        .calls_to("admin_collection_drop_protected")
+        .is_empty());
+
+    press_with(&mut app, KeyCode::Char('D'), KeyModifiers::SHIFT).await;
+    type_text(&mut app, "users").await;
+    server.clear_calls();
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("admin_collection_drop_protected"),
+        vec![json!({"collection": "users", "admin_key": "adm"})]
+    );
+    let state = app.admin_collections_state().unwrap();
+    assert_eq!(state.mode, crate::state::admin::AdminCollectionsMode::List);
+    assert_eq!(
+        state.success.as_deref(),
+        Some(t().collection_dropped("users").as_str())
+    );
+    assert_eq!(server.calls_to("collection_list").len(), 1);
+}
+
+#[tokio::test]
+async fn test_admin_collections_send_no_key_to_a_remote_server() {
+    let server = two_collections();
+    let remote = crate::state::admin::AdminAccess::new(Some("adm"), false);
+    let mut app = admin_collections_app(&server, remote).await;
+    // A listed collection (as if loaded before): still no key goes out
+    app.admin_collections_state_mut().unwrap().set_collections(
+        crate::state::admin::AdminCollectionListResponse {
+            collections: vec!["users".to_string()],
+            count: 1,
+            flags: Default::default(),
+        },
+    );
+    for key in ['n', 's', 'p', 'h', 'D', 'r'] {
+        press(&mut app, KeyCode::Char(key)).await;
+    }
+
+    assert!(server
+        .calls()
+        .iter()
+        .all(|(tool, _)| !tool.starts_with("admin_")));
+    let state = app.admin_collections_state().unwrap();
+    assert_eq!(state.mode, crate::state::admin::AdminCollectionsMode::List);
+    let screen = render_to_string(&app, 200, 30);
+    assert!(screen.contains(t().admin_needs_localhost()), "{screen}");
+
+    // Local, without a key: says what is missing
+    let mut app =
+        admin_collections_app(&server, crate::state::admin::AdminAccess::new(None, true)).await;
+    press(&mut app, KeyCode::Char('n')).await;
+    assert_eq!(
+        app.admin_collections_state().unwrap().mode,
+        crate::state::admin::AdminCollectionsMode::List
+    );
+    let screen = render_to_string(&app, 200, 30);
+    assert!(screen.contains(t().admin_needs_key()), "{screen}");
+}
+
+#[tokio::test]
+async fn test_admin_collections_from_the_actions_menu() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    let screen = render_to_string(&app, 100, 40);
+    assert!(screen.contains("Kollekciók adminisztrálása"), "{screen}");
+    press(&mut app, KeyCode::Char('a')).await;
+    assert_eq!(app.modal(), Some(Modal::AdminCollections));
+}
+
+#[tokio::test]
+async fn test_acl_cleanup_is_confirmed_and_reports_the_orphans() {
+    let server = two_collections();
+    server.respond(
+        "acl_cleanup",
+        json!({"success": true, "orphans_found": 2, "orphans_deleted": 2,
+            "collections": ["old", "temp"]}),
+    );
+    server.respond("acl_list", json!({"rules": [], "count": 0, "note": ""}));
+    let mut app = app_with_server(&server).await;
+    app.open_modal = Some(crate::app::OpenModal::Acl(
+        crate::modals::acl::AclState::new(),
+    ));
+    app.acl_state_mut().unwrap().is_localhost = true;
+    let screen = render_to_string(&app, 200, 30);
+    assert!(screen.contains("[c] árva szabályok törlése"), "{screen}");
+
+    // The dialog starts on Cancel: Enter deletes nothing
+    press(&mut app, KeyCode::Char('c')).await;
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    let screen = render_to_string(&app, 100, 30);
+    assert!(screen.contains("Árva ACL-szabályok törlése"), "{screen}");
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("acl_cleanup").is_empty());
+    assert_eq!(app.modal(), Some(Modal::Acl));
+
+    press(&mut app, KeyCode::Char('c')).await;
+    press(&mut app, KeyCode::Char('y')).await;
+
+    assert_eq!(server.calls_to("acl_cleanup"), vec![json!({})]);
+    assert_eq!(app.modal(), Some(Modal::Acl));
+    let state = app.acl_state_mut().unwrap();
+    assert_eq!(
+        state.success.as_deref(),
+        Some("2 árva ACL-szabály törölve: old, temp")
+    );
+    assert_eq!(server.calls_to("acl_list").len(), 1);
+}
+
+#[tokio::test]
+async fn test_acl_cleanup_needs_a_local_server() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.open_modal = Some(crate::app::OpenModal::Acl(
+        crate::modals::acl::AclState::new(),
+    ));
+    app.acl_state_mut().unwrap().is_localhost = false;
+    press(&mut app, KeyCode::Char('c')).await;
+    assert_eq!(app.modal(), Some(Modal::Acl));
+    let screen = render_to_string(&app, 100, 30);
+    assert!(!screen.contains("árva szabályok"), "{screen}");
+}
+
+#[tokio::test]
+async fn test_admin_drop_failure_is_shown() {
+    let server = two_collections();
+    server.fail(
+        "admin_collection_drop_protected",
+        "Collection 'users' not found",
+    );
+    let mut app = admin_collections_app(&server, local_admin()).await;
+    press(&mut app, KeyCode::Char('j')).await;
+    press_with(&mut app, KeyCode::Char('D'), KeyModifiers::SHIFT).await;
+    type_text(&mut app, "users").await;
+    press(&mut app, KeyCode::Enter).await;
+
+    let state = app.admin_collections_state().unwrap();
+    assert_eq!(state.mode, crate::state::admin::AdminCollectionsMode::List);
+    assert!(state.success.is_none());
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.starts_with("Törlés sikertelen"), "{error}");
+    assert!(error.contains("not found"), "{error}");
+}

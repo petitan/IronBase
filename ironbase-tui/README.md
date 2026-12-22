@@ -116,6 +116,7 @@ the modal (`c` copies it) and is not written to any file.
 | `Shift+I` | Server info; its Maintenance section shows the storage wastage, `p` runs a checkpoint (`db_checkpoint`), `c` a compaction (`db_compact`, a background job, after a confirm), `r` reloads and asks for the job again (localhost only) |
 | `Shift+U` | Check for updates |
 | `Shift+K` | API Key management |
+| `Shift+A` | ACL rules: `Enter` view, `e` edit, `d` delete; `c` removes the rules of collections that no longer exist (`acl_cleanup`, after a confirm; a hidden collection still exists). Local server only for the changes |
 | `Shift+D` | Drop the selected collection (Collections panel, asks for confirmation) |
 | `Shift+V` | Vector search, vector index creation and list (`Tab` switches the tab). The create form: `↑`/`↓` move between its fields (name, dimension, metric, `max_vectors`, HNSW `m`, `ef_construction`, `ef_search`; they start at the server's defaults, `max_vectors` 100000 meaning a ceiling derived from the RAM), `Space` switches the metric |
 | `Shift+F` | Fulltext search (`fulltext_search`) on the collection's fulltext-indexed fields: `Tab` field, `Ctrl+F` every field at once, `Ctrl+O` any word (OR, the server's default) / every word (AND), `Ctrl+G` the AND search's scope (within the document / within one chunk), `Ctrl+T` highlighted snippets in place of the preview, `Ctrl+N` the minimum score field; `Ctrl+R` shows how the field's index tokenizes the query (`fulltext_analyze`) |
@@ -128,6 +129,7 @@ the modal (`c` copies it) and is not written to any file.
 | `a` then `u` | Distinct values of a field (`distinct`) under the active filter; a dotted name works too |
 | `a` then `w` | Bulk write: `update_many`, `delete_many`, `insert_many`, or an upsert (`update_one`); the filter starts as the active filter. `Ctrl+G` operation, `Ctrl+O` field, `Ctrl+U` upsert; `Ctrl+S` counts the documents first and writes only after a confirm (it starts on Cancel) |
 | `a` then `t` | Transaction: `b` begin; while it is open, inserting, editing and deleting a document go into it (the header shows `[TX #id: writes]`, the browser shows the old state until the commit). `c` commit, `a` roll back (asked first when there are writes), `r` refresh the server's write lock state. Bulk writes, opening another database and connecting elsewhere are refused until it ends; quitting rolls it back |
+| `a` then `a` | Collection administration (`IRONBASE_ADMIN_KEY` set and a local server): every collection, the hidden ones too, with its flags. `n` creates a system collection, `s` / `p` / `h` switch the selected one's system / protected / hidden flag, `D` drops it even if protected (type its name to confirm), `r` reloads. The main collection list follows the changes |
 | `a` then `k` | Connection: server URL, API key, TLS check (HTTP; for this session, the config file is not changed) |
 
 If the HTTP connection fails at startup, the connection screen opens with the error and the current settings

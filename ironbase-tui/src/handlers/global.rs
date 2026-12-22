@@ -274,5 +274,6 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
         Action::OpenDatabase => handle_database_open(app),
         Action::Connect => app.open_connect(None),
         Action::Transaction => app.open_transaction_async().await,
+        Action::AdminCollections => super::admin::open_admin_collections(app).await,
     }
 }

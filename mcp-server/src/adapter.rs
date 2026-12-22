@@ -1906,6 +1906,20 @@ impl IronBaseAdapter {
         db.list_all_collections()
     }
 
+    /// Every collection (the hidden ones too) with its flags
+    pub fn list_all_collections_with_flags(
+        &self,
+    ) -> Vec<(String, ironbase_core::storage::CollectionFlags)> {
+        let db = self.db.read();
+        db.list_all_collections()
+            .into_iter()
+            .map(|name| {
+                let flags = db.get_collection_flags(&name).unwrap_or_default();
+                (name, flags)
+            })
+            .collect()
+    }
+
     /// Create a system collection with is_system, protected, hidden flags
     pub fn create_system_collection(&self, name: &str) -> Result<()> {
         let db = self.db.read();

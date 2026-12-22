@@ -2,6 +2,7 @@
 
 use super::{Messages, Op, ToolCategory};
 use crate::keymap::{Action, Section};
+use crate::state::admin::CollectionFlag;
 use crate::state::filter::{FilterOperator, SortDirection, ValueType};
 use crate::state::query::QueryTemplate;
 use std::fmt::Display;
@@ -169,6 +170,7 @@ impl Messages for En {
             Op::Rename => "Renaming",
             Op::Begin => "Beginning the transaction",
             Op::Commit => "The commit",
+            Op::SetFlags => "Setting the flag",
         };
         format!("{op} failed: {error}")
     }
@@ -1573,6 +1575,66 @@ impl Messages for En {
         };
         format!("{runs} runs · last: {last} · average {avg_ms:.1} ms · total {total_ms} ms")
     }
+    fn admin_collections_title(&self) -> &'static str {
+        "Collection administration"
+    }
+    fn key_new_system_collection(&self) -> &'static str {
+        "new system collection"
+    }
+    fn flag_system(&self) -> &'static str {
+        "system"
+    }
+    fn flag_protected(&self) -> &'static str {
+        "protected"
+    }
+    fn flag_hidden(&self) -> &'static str {
+        "hidden"
+    }
+    fn flags_unknown(&self) -> &'static str {
+        "(flags unknown: server before 1.0.716)"
+    }
+    fn enter_system_collection_name(&self) -> &'static str {
+        "Name of the new system collection (conventionally prefixed with _system.)"
+    }
+    fn confirm_force_drop(&self, name: &str) -> String {
+        format!("Drop for good, protected or not – type: {name}")
+    }
+    fn drop_name_mismatch(&self) -> &'static str {
+        "The name typed is not the selected collection's"
+    }
+    fn system_collection_created(&self, name: &str) -> String {
+        format!("System collection created: {name}")
+    }
+    fn collection_flag_set(&self, name: &str, flag: CollectionFlag, on: bool) -> String {
+        let flag = match flag {
+            CollectionFlag::System => self.flag_system(),
+            CollectionFlag::Protected => self.flag_protected(),
+            CollectionFlag::Hidden => self.flag_hidden(),
+        };
+        let state = if on { "on" } else { "off" };
+        format!("\"{name}\": {flag} {state}")
+    }
+    fn key_acl_cleanup(&self) -> &'static str {
+        "remove orphan rules"
+    }
+    fn confirm_acl_cleanup_title(&self) -> &'static str {
+        "Remove orphan ACL rules"
+    }
+    fn confirm_acl_cleanup(&self) -> &'static str {
+        "Delete the ACL rules of collections that no longer exist? A collection \
+         created again under such a name gets the default rules."
+    }
+    fn acl_cleanup_done(&self, found: usize, deleted: usize, collections: &[String]) -> String {
+        if found == 0 {
+            return "No orphan ACL rules".to_string();
+        }
+        let names = collections.join(", ");
+        if deleted == found {
+            format!("{deleted} orphan ACL rule(s) deleted: {names}")
+        } else {
+            format!("{deleted} of {found} orphan ACL rules deleted: {names}")
+        }
+    }
     fn code_preview_title(&self) -> &'static str {
         "Code preview"
     }
@@ -2307,6 +2369,7 @@ impl Messages for En {
             Action::Distinct => "Distinct values of a field",
             Action::FuzzySearch => "Fuzzy (similarity) search",
             Action::Transaction => "Transaction (begin, commit, roll back)",
+            Action::AdminCollections => "Administer collections (hidden, protected)",
             Action::BulkWrite => "Bulk write (update/delete/insert_many, upsert)",
             Action::Indexes => "Index management",
             Action::Query => "Query (JSON)",

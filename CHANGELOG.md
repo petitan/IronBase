@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: collection administration and ACL cleanup (tuti-tui 0.3.535)
+
+- `a` then `a` opens the collection administration modal (`admin_collection_*`): every collection, the hidden ones
+  too, with its flags as words. `n` creates a system collection, `s` / `p` / `h` switch the selected collection's
+  system / protected / hidden flag (only that flag is sent), `D` drops it even if protected, after its name is
+  typed. Each change reloads the list and the main collection list. The admin key goes only to a local server; the
+  modal says what is missing otherwise.
+- `c` in the ACL modal removes the rules of collections that no longer exist (`acl_cleanup`), after a confirm
+  that starts on Cancel, and lists the collections whose rules it removed.
+- The admin key is read from the environment in one place (`state::admin::admin_key_from_env`), also for the API
+  key modal.
+
+### Added — MCP server: collection flags (mcp-server 1.0.716)
+
+- `admin_collection_list` also returns each collection's flags (`flags`: name → `is_system`, `protected`,
+  `hidden`); the other fields are unchanged. The four `admin_collection_*` responses have shared types
+  (`ironbase_mcp_types`), with a wire-format golden test written before the change.
+
+### Fixed — MCP server: `acl_cleanup` and hidden collections (mcp-server 1.0.716)
+
+- `acl_cleanup` took a hidden collection for a dropped one and deleted its ACL rules, so the default rules applied
+  to it from then on. It now checks every collection, the hidden ones too.
+
 ### Added — Tuti TUI: script tags, statistics and any version (tuti-tui 0.3.534)
 
 - Saving a script whose only change is its tags sends `script_tags_remove` / `script_tags_add` instead of
