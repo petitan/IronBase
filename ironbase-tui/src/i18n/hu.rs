@@ -135,6 +135,7 @@ impl Messages for Hu {
             Op::LoadScripts => "A scriptlista betöltése",
             Op::LoadScript => "A script betöltése",
             Op::LoadHistory => "Az előzmények betöltése",
+            Op::LoadScriptVersion => "A scriptverzió betöltése",
             Op::LoadJobs => "A jobok betöltése",
             Op::LoadStatistics => "A statisztika betöltése",
             Op::LoadIndexes => "Az indexek betöltése",
@@ -340,6 +341,9 @@ impl Messages for Hu {
     }
     fn script_saved(&self, version: u32) -> String {
         format!("Script mentve (v{version})")
+    }
+    fn script_tags_saved(&self, version: u32) -> String {
+        format!("Címkék mentve (marad a v{version}, nincs új verzió)")
     }
     fn script_deleted(&self, name: &str) -> String {
         format!("Script törölve: {name}")
@@ -1492,8 +1496,30 @@ impl Messages for Hu {
     fn no_version_history(&self) -> &'static str {
         "Nincsenek korábbi verziók."
     }
-    fn current_marker(&self) -> &'static str {
-        "(aktuális)"
+    fn history_version_input(&self, current: u32, typed: usize) -> String {
+        let typed = if typed > 0 {
+            format!("v{typed}")
+        } else {
+            "_".to_string()
+        };
+        format!("Jelenlegi: v{current}   Verzió száma: {typed}")
+    }
+    fn key_version_number(&self) -> &'static str {
+        "Verziószám"
+    }
+    fn script_stats(
+        &self,
+        runs: u64,
+        last_success: Option<bool>,
+        avg_ms: f64,
+        total_ms: u64,
+    ) -> String {
+        let last = match last_success {
+            Some(true) => "sikeres",
+            Some(false) => "sikertelen",
+            None => "—",
+        };
+        format!("{runs} futás · utolsó: {last} · átlag {avg_ms:.1} ms · össz. {total_ms} ms")
     }
     fn code_preview_title(&self) -> &'static str {
         "Kód előnézete"

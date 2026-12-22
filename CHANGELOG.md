@@ -7,13 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.716, ironbase 0.3.534)
+### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.716, ironbase 0.3.535)
 
 - **Bug:** with `--stdio --config x.toml`, or with `config.toml` only next to the executable (e.g. Claude Desktop launching the binary from another working directory), the `[embedding]` and `[compaction]` sections were not loaded. The embedding / RAG tools ran without an embedding manager, and auto-compaction used its defaults.
 - **Root cause:** `run_stdio_server` read the path straight from the `MCP_CONFIG` env var (default `config.toml` in the working directory), in two places. `--config` is parsed into `cli.config`, but only the HTTP path copied it into `MCP_CONFIG`, after the stdio branch had returned. The executable-directory fallback lived only in the HTTP loader (`load_config`).
 - **Fix:** one shared helper, `http_server::resolve_config_path`, resolves the path for both modes: the requested path (`--config` / `MCP_CONFIG`, default `config.toml` in the working directory) if it exists, else `config.toml` next to the executable. `load_config` uses it; stdio passes `cli.config`, reads the file once and takes `[embedding]` and `[compaction]` from it, and logs the file it loaded. An unreadable or unparsable file is reported on stderr (it was silently treated as absent); stdio still starts on defaults, while HTTP mode exits as before.
 - **Docs:** the header of `mcp-server/config.example.toml` (rewritten in #306) said stdio reads only the `MCP_CONFIG` path; it now gives the one lookup order both modes share.
 - **Tests:** `stdio_config_table_uses_cli_config_path` (fails on the old `MCP_CONFIG` lookup; checks the loaded values), `read_config_table_is_none_for_*` (missing file, invalid TOML), `resolve_config_path_*` (requested path, executable-directory fallback, neither exists).
+
+### Added — Tuti TUI: script tags, statistics and any version (tuti-tui 0.3.534)
+
+- Saving a script whose only change is its tags sends `script_tags_remove` / `script_tags_add` instead of
+  `script_save`: the version stays (the server's tag tools do not archive one). A save with nothing changed sends
+  nothing; a change to the code, description or name saves a new version as before. A failed tag save keeps the
+  change unsaved, so the next save sends it again, and reloads the list with the server's tags.
+- `s` in the script list loads the selected script's run statistics (`script_stats`: runs, the last run's outcome,
+  average and total time), shown while that script is selected.
+- The history takes a typed version number and opens that version read-only with `Enter` (`script_version_get`),
+  also one older than the 20 the history lists. The history shows the current version above the list.
+
+### Fixed — Tuti TUI: script history
+
+- The history marked its newest entry as the current version, but `script_history` lists only the archived ones
+  (the current version is never among them).
 
 ### Added — Tuti TUI: auto-embedding options and status (tuti-tui 0.3.533)
 

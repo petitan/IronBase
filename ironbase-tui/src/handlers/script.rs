@@ -1,9 +1,8 @@
 //! Key handlers: script
 
 use crate::app::App;
-use crate::i18n::t;
 use crate::state::open_state;
-use crate::widgets::Input;
+use crate::widgets::{push_digits, Input};
 use crossterm::event::{KeyCode, KeyModifiers};
 
 /// Async script key handler
@@ -94,6 +93,11 @@ pub(crate) async fn handle_script_browse_key(app: &mut App, key: KeyCode, modifi
             // Refresh script list
             app.load_scripts_async().await;
         }
+        (KeyCode::Char('s'), KeyModifiers::NONE)
+            // Run statistics of the selected script
+            if !open_state!(app, Script).scripts.is_empty() => {
+                app.load_script_stats_async().await;
+            }
         _ => {}
     }
 }
@@ -148,6 +152,18 @@ pub(crate) async fn handle_script_edit_key(app: &mut App, key: KeyCode, modifier
 /// Handle keys in History mode
 pub(crate) async fn handle_script_history_key(app: &mut App, key: KeyCode) {
     match key {
+        // A typed version number: Esc clears it first
+        KeyCode::Esc if open_state!(app, Script).version_input > 0 => {
+            open_state!(app, Script).version_input = 0;
+        }
+        KeyCode::Char(c) if c.is_ascii_digit() => {
+            let state = open_state!(app, Script);
+            state.version_input = push_digits(state.version_input, &c.to_string());
+        }
+        KeyCode::Backspace => open_state!(app, Script).version_input /= 10,
+        KeyCode::Enter if open_state!(app, Script).version_input > 0 => {
+            app.load_script_version_async().await;
+        }
         KeyCode::Esc | KeyCode::Char('q') => {
             // Back to edit mode
             open_state!(app, Script).mode = crate::app::ScriptMode::Edit;
@@ -164,13 +180,8 @@ pub(crate) async fn handle_script_history_key(app: &mut App, key: KeyCode) {
         KeyCode::Enter => {
             // Load selected version into editor (view mode)
             let state = open_state!(app, Script);
-            if let Some(version) = state.versions.get(state.selected_version) {
-                let (code, number) = (version.code.clone(), version.version);
-                state.editor = crate::widgets::TextArea::new(&code);
-                state.mode = crate::app::ScriptMode::Edit;
-                state.focus = crate::app::ScriptFocus::Editor;
-                state.message = Some(t().version_loaded_readonly(number));
-                state.dirty = true; // Mark as dirty so user knows it's not the current version
+            if let Some(version) = state.versions.get(state.selected_version).cloned() {
+                state.show_version(&version);
             }
         }
         KeyCode::Char('r')
