@@ -8,7 +8,7 @@ use crate::state::open_state;
 use crate::widgets::Input;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ironbase_mcp_types::params::{AclCollectionParams, AclSetParams, NoParams};
-use ironbase_mcp_types::tools::{AclDelete, AclList, AclSet};
+use ironbase_mcp_types::tools::{AclCleanup, AclDelete, AclList, AclSet};
 
 /// The server's custom ACLs (`acl_list`)
 pub(crate) async fn load_acls(
@@ -42,6 +42,23 @@ async fn refresh_acls(app: &mut App) {
     }
 }
 
+/// Delete the rules of collections that no longer exist (`acl_cleanup`),
+/// confirmed; the ACL modal (given back by the dialog) shows the outcome
+pub(crate) async fn do_acl_cleanup(app: &mut App) {
+    let Some(ref db) = app.db else { return };
+    match db.call::<AclCleanup>(&NoParams {}).await {
+        Ok(cleaned) => {
+            open_state!(app, Acl).set_success(t().acl_cleanup_done(
+                cleaned.orphans_found,
+                cleaned.orphans_deleted,
+                &cleaned.collections,
+            ));
+            refresh_acls(app).await;
+        }
+        Err(e) => open_state!(app, Acl).set_error(t().failed(Op::Delete, &e)),
+    }
+}
+
 /// ACL modal key handler
 pub(crate) async fn handle_acl_key_async(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
     use crate::modals::acl::{AclModalMode, EditField};
@@ -65,6 +82,9 @@ pub(crate) async fn handle_acl_key_async(app: &mut App, key: KeyCode, modifiers:
             }
             KeyCode::Char('d') if open_state!(app, Acl).is_localhost => {
                 open_state!(app, Acl).start_delete();
+            }
+            KeyCode::Char('c') if open_state!(app, Acl).is_localhost => {
+                app.open_confirm(crate::modals::confirm::ConfirmState::acl_cleanup());
             }
             _ => {}
         },

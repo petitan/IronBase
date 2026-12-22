@@ -677,6 +677,8 @@ fn render_list_mode(frame: &mut Frame, area: Rect, state: &AclState, theme: &The
             Span::raw(format!(" {}  ", t().key_edit())),
             Span::styled("[d]", Style::default().fg(theme.accent)),
             Span::raw(format!(" {}  ", t().cmd_delete())),
+            Span::styled("[c]", Style::default().fg(theme.accent)),
+            Span::raw(format!(" {}  ", t().key_acl_cleanup())),
         ]);
     }
 
@@ -685,7 +687,9 @@ fn render_list_mode(frame: &mut Frame, area: Rect, state: &AclState, theme: &The
         Span::raw(format!(" {}", t().key_close())),
     ]);
 
-    let help = Paragraph::new(Line::from(help_spans)).style(Style::default().fg(theme.muted));
+    let help = Paragraph::new(Line::from(help_spans))
+        .style(Style::default().fg(theme.muted))
+        .wrap(ratatui::widgets::Wrap { trim: true });
     frame.render_widget(help, chunks[0]);
 
     // ACL list

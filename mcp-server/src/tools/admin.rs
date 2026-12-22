@@ -9,10 +9,12 @@ use crate::error::{McpError, Result};
 use crate::jobs::{JobManager, JobType};
 use crate::ServerInfo;
 use ironbase_mcp_types::responses::{
-    ApiKeyChangeResponse, ApiKeyCreateResponse, ApiKeyListResponse, DbCompactResponse,
-    DbOpenResponse, DbStatsResponse, DbStatsServer, Flag, StorageWastage,
+    AdminCollectionCreateSystemResponse, AdminCollectionDropResponse, AdminCollectionListResponse,
+    AdminCollectionSetFlagsResponse, ApiKeyChangeResponse, ApiKeyCreateResponse,
+    ApiKeyListResponse, CollectionFlags, DbCompactResponse, DbOpenResponse, DbStatsResponse,
+    DbStatsServer, Flag, RequestedCollectionFlags, StorageWastage,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::Arc;
 
 use super::params::{
@@ -181,8 +183,24 @@ fn handle_admin_list_all_collections(
     adapter: &Arc<IronBaseAdapter>,
 ) -> Result<Value> {
     AdminKeyParams::parse(params)?; // validate params; admin key gated centrally
-    let collections = adapter.list_all_collections();
-    Ok(json!({"collections": collections, "count": collections.len()}))
+    let listed = adapter.list_all_collections_with_flags();
+    let flags = listed
+        .iter()
+        .map(|(name, flags)| {
+            let flags = CollectionFlags {
+                is_system: flags.is_system,
+                protected: flags.protected,
+                hidden: flags.hidden,
+            };
+            (name.clone(), flags)
+        })
+        .collect();
+    let collections: Vec<String> = listed.into_iter().map(|(name, _)| name).collect();
+    Ok(serde_json::to_value(AdminCollectionListResponse {
+        count: collections.len(),
+        collections,
+        flags,
+    })?)
 }
 
 fn handle_admin_create_system_collection(
@@ -191,9 +209,15 @@ fn handle_admin_create_system_collection(
 ) -> Result<Value> {
     let p: AdminCollectionParams = AdminCollectionParams::parse(params)?;
     adapter.create_system_collection(&p.collection)?;
-    Ok(
-        json!({"success": true, "collection": p.collection, "flags": {"is_system": true, "protected": true, "hidden": false}}),
-    )
+    Ok(serde_json::to_value(AdminCollectionCreateSystemResponse {
+        success: true,
+        collection: p.collection,
+        flags: CollectionFlags {
+            is_system: true,
+            protected: true,
+            hidden: false,
+        },
+    })?)
 }
 
 fn handle_admin_set_collection_flags(
@@ -202,15 +226,24 @@ fn handle_admin_set_collection_flags(
 ) -> Result<Value> {
     let p: AdminFlagsParams = AdminFlagsParams::parse(params)?;
     adapter.set_collection_flags(&p.collection, p.is_system, p.protected, p.hidden)?;
-    Ok(
-        json!({"success": true, "collection": p.collection, "flags": {"is_system": p.is_system, "protected": p.protected, "hidden": p.hidden}}),
-    )
+    Ok(serde_json::to_value(AdminCollectionSetFlagsResponse {
+        success: true,
+        collection: p.collection,
+        flags: RequestedCollectionFlags {
+            is_system: p.is_system,
+            protected: p.protected,
+            hidden: p.hidden,
+        },
+    })?)
 }
 
 fn handle_admin_drop_protected(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Value> {
     let p: AdminCollectionParams = AdminCollectionParams::parse(params)?;
     adapter.force_drop_collection(&p.collection)?;
-    Ok(json!({"success": true, "dropped": p.collection}))
+    Ok(serde_json::to_value(AdminCollectionDropResponse {
+        success: true,
+        dropped: p.collection,
+    })?)
 }
 
 fn handle_admin_apikey_create(

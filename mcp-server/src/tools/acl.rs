@@ -169,7 +169,9 @@ fn handle_acl_delete(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Va
 }
 
 fn handle_acl_cleanup(adapter: &Arc<IronBaseAdapter>) -> Result<Value> {
-    let existing_collections = adapter.list_collections();
+    // Every collection, the hidden ones too: a hidden collection exists, and
+    // its rules are no orphans (`list_collections` leaves it out)
+    let existing_collections = adapter.list_all_collections();
 
     // Get all ACL rules
     let acl_result = adapter.find(SYSTEM_ACL_COLLECTION, json!({}), FindOptions::default())?;

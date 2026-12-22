@@ -645,6 +645,12 @@ impl App {
         Listener,
         crate::modals::listener::ListenerState
     );
+    modal_state!(
+        admin_collections_state,
+        admin_collections_state_mut,
+        AdminCollections,
+        crate::state::admin::AdminCollectionsState
+    );
 
     /// Open a modal of `kind` with an empty state: for the modals without
     /// state of their own (the others have their own `open_*`, which fills it
@@ -1978,7 +1984,7 @@ impl App {
     }
 
     /// Refresh collections + documents and surface a failure
-    async fn reload_collections_async(&mut self) {
+    pub(crate) async fn reload_collections_async(&mut self) {
         if let Err(e) = self.refresh_collections_async().await {
             self.set_error(t().failed(Op::Refresh, &e));
         }
@@ -2421,6 +2427,7 @@ impl App {
                 }
             }
             ConfirmAction::QuitRollingBack => self.should_quit = true,
+            ConfirmAction::AclCleanup => crate::handlers::acl_cleanup(self).await,
         }
     }
 

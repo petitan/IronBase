@@ -2155,6 +2155,65 @@ pub struct ScriptTagsRemoveResponse {
 }
 
 // ============================================================================
+// Collection administration (`admin_collection_*`)
+// ============================================================================
+
+/// A collection's protection and visibility flags
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionFlags {
+    /// A system collection (modifications restricted)
+    pub is_system: bool,
+    /// `collection_drop` refuses it (`admin_collection_drop_protected` drops it)
+    pub protected: bool,
+    /// Left out of `collection_list`
+    pub hidden: bool,
+}
+
+/// `admin_collection_list` response: every collection, the hidden ones too
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminCollectionListResponse {
+    pub collections: Vec<String>,
+    pub count: usize,
+    /// Each collection's flags, by name (absent from a server before 1.0.716)
+    #[serde(default)]
+    pub flags: std::collections::BTreeMap<String, CollectionFlags>,
+}
+
+/// `admin_collection_create_system` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminCollectionCreateSystemResponse {
+    pub success: bool,
+    pub collection: String,
+    /// The new collection's flags (system and protected)
+    pub flags: CollectionFlags,
+}
+
+/// The flags an `admin_collection_set_flags` call set: `None` for one it
+/// left as it was
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestedCollectionFlags {
+    pub is_system: Option<bool>,
+    pub protected: Option<bool>,
+    pub hidden: Option<bool>,
+}
+
+/// `admin_collection_set_flags` response: echoes the request's flags
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminCollectionSetFlagsResponse {
+    pub success: bool,
+    pub collection: String,
+    pub flags: RequestedCollectionFlags,
+}
+
+/// `admin_collection_drop_protected` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminCollectionDropResponse {
+    pub success: bool,
+    /// The dropped collection's name
+    pub dropped: String,
+}
+
+// ============================================================================
 // API keys and the database file
 // ============================================================================
 

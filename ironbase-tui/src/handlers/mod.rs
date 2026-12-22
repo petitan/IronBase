@@ -6,6 +6,7 @@
 
 mod acl;
 mod actions;
+mod admin;
 mod api_key;
 mod bulk;
 mod confirm;
@@ -38,8 +39,10 @@ mod tests;
 
 use crate::app::{App, Modal, OpenModal};
 use crate::widgets::{Input, InputOutcome};
+pub(crate) use acl::do_acl_cleanup as acl_cleanup;
 use acl::handle_acl_key_async;
 use actions::handle_actions_key_async;
+use admin::handle_admin_collections_key_async;
 use api_key::handle_api_key_key_async;
 use bulk::handle_bulk_key_async;
 use confirm::handle_confirm_key_async;
@@ -150,6 +153,9 @@ pub fn handle_paste(app: &mut App, text: &str) {
         Some(Modal::Bulk) => app
             .bulk_state_mut()
             .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
+        Some(Modal::AdminCollections) => app
+            .admin_collections_state_mut()
+            .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
         Some(
             Modal::Actions
             | Modal::Help
@@ -195,6 +201,9 @@ pub(crate) async fn handle_modal_key_async(app: &mut App, key: KeyCode, modifier
         Some(Modal::Distinct) => handle_distinct_key_async(app, key, modifiers).await,
         Some(Modal::Bulk) => handle_bulk_key_async(app, key, modifiers).await,
         Some(Modal::Transaction) => handle_transaction_key_async(app, key).await,
+        Some(Modal::AdminCollections) => {
+            handle_admin_collections_key_async(app, key, modifiers).await
+        }
         None => {}
     }
 }

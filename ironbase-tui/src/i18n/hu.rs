@@ -2,6 +2,7 @@
 
 use super::{Messages, Op, ToolCategory};
 use crate::keymap::{Action, Section};
+use crate::state::admin::CollectionFlag;
 use crate::state::filter::{FilterOperator, SortDirection, ValueType};
 use crate::state::query::QueryTemplate;
 use std::fmt::Display;
@@ -169,6 +170,7 @@ impl Messages for Hu {
             Op::Rename => "Átnevezés",
             Op::Begin => "A tranzakció indítása",
             Op::Commit => "A commit",
+            Op::SetFlags => "A jelző beállítása",
         };
         format!("{op} sikertelen: {error}")
     }
@@ -1521,6 +1523,66 @@ impl Messages for Hu {
         };
         format!("{runs} futás · utolsó: {last} · átlag {avg_ms:.1} ms · össz. {total_ms} ms")
     }
+    fn admin_collections_title(&self) -> &'static str {
+        "Kollekciók adminisztrálása"
+    }
+    fn key_new_system_collection(&self) -> &'static str {
+        "új rendszerkollekció"
+    }
+    fn flag_system(&self) -> &'static str {
+        "rendszer"
+    }
+    fn flag_protected(&self) -> &'static str {
+        "védett"
+    }
+    fn flag_hidden(&self) -> &'static str {
+        "rejtett"
+    }
+    fn flags_unknown(&self) -> &'static str {
+        "(a jelzők ismeretlenek: 1.0.716 előtti szerver)"
+    }
+    fn enter_system_collection_name(&self) -> &'static str {
+        "Az új rendszerkollekció neve (szokás szerint _system. előtaggal)"
+    }
+    fn confirm_force_drop(&self, name: &str) -> String {
+        format!("Végleges törlés, védelem ellenére is – írd be: {name}")
+    }
+    fn drop_name_mismatch(&self) -> &'static str {
+        "A beírt név nem a kijelölt kollekció neve"
+    }
+    fn system_collection_created(&self, name: &str) -> String {
+        format!("Rendszerkollekció létrehozva: {name}")
+    }
+    fn collection_flag_set(&self, name: &str, flag: CollectionFlag, on: bool) -> String {
+        let flag = match flag {
+            CollectionFlag::System => self.flag_system(),
+            CollectionFlag::Protected => self.flag_protected(),
+            CollectionFlag::Hidden => self.flag_hidden(),
+        };
+        let state = if on { "bekapcsolva" } else { "kikapcsolva" };
+        format!("„{name}”: {flag} – {state}")
+    }
+    fn key_acl_cleanup(&self) -> &'static str {
+        "árva szabályok törlése"
+    }
+    fn confirm_acl_cleanup_title(&self) -> &'static str {
+        "Árva ACL-szabályok törlése"
+    }
+    fn confirm_acl_cleanup(&self) -> &'static str {
+        "Törlöd a már nem létező kollekciók ACL-szabályait? Ha ilyen nevű kollekció \
+         később újra létrejön, az alapértelmezett szabályok vonatkoznak rá."
+    }
+    fn acl_cleanup_done(&self, found: usize, deleted: usize, collections: &[String]) -> String {
+        if found == 0 {
+            return "Nincs árva ACL-szabály".to_string();
+        }
+        let names = collections.join(", ");
+        if deleted == found {
+            format!("{deleted} árva ACL-szabály törölve: {names}")
+        } else {
+            format!("{found} árva ACL-szabályból {deleted} törölve: {names}")
+        }
+    }
     fn code_preview_title(&self) -> &'static str {
         "Kód előnézete"
     }
@@ -2234,6 +2296,7 @@ impl Messages for Hu {
             Action::Distinct => "Egy mező egyedi értékei (distinct)",
             Action::FuzzySearch => "Hasonlósági (fuzzy) keresés",
             Action::Transaction => "Tranzakció (indítás, commit, rollback)",
+            Action::AdminCollections => "Kollekciók adminisztrálása (rejtett, védett)",
             Action::BulkWrite => "Tömeges írás (update/delete/insert_many, upsert)",
             Action::Indexes => "Indexkezelés",
             Action::Query => "Lekérdezés (JSON)",

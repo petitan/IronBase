@@ -7,13 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.716, ironbase 0.3.535)
+### Fixed — stdio mode: `--config` and the config next to the executable are honoured (mcp-server 1.0.717, ironbase 0.3.536)
 
 - **Bug:** with `--stdio --config x.toml`, or with `config.toml` only next to the executable (e.g. Claude Desktop launching the binary from another working directory), the `[embedding]` and `[compaction]` sections were not loaded. The embedding / RAG tools ran without an embedding manager, and auto-compaction used its defaults.
 - **Root cause:** `run_stdio_server` read the path straight from the `MCP_CONFIG` env var (default `config.toml` in the working directory), in two places. `--config` is parsed into `cli.config`, but only the HTTP path copied it into `MCP_CONFIG`, after the stdio branch had returned. The executable-directory fallback lived only in the HTTP loader (`load_config`).
 - **Fix:** one shared helper, `http_server::resolve_config_path`, resolves the path for both modes: the requested path (`--config` / `MCP_CONFIG`, default `config.toml` in the working directory) if it exists, else `config.toml` next to the executable. `load_config` uses it; stdio passes `cli.config`, reads the file once and takes `[embedding]` and `[compaction]` from it, and logs the file it loaded. An unreadable or unparsable file is reported on stderr (it was silently treated as absent); stdio still starts on defaults, while HTTP mode exits as before.
 - **Docs:** the header of `mcp-server/config.example.toml` (rewritten in #306) said stdio reads only the `MCP_CONFIG` path; it now gives the one lookup order both modes share.
 - **Tests:** `stdio_config_table_uses_cli_config_path` (fails on the old `MCP_CONFIG` lookup; checks the loaded values), `read_config_table_is_none_for_*` (missing file, invalid TOML), `resolve_config_path_*` (requested path, executable-directory fallback, neither exists).
+
+### Added — Tuti TUI: collection administration and ACL cleanup (tuti-tui 0.3.535)
+
+- `a` then `a` opens the collection administration modal (`admin_collection_*`): every collection, the hidden ones
+  too, with its flags as words. `n` creates a system collection, `s` / `p` / `h` switch the selected collection's
+  system / protected / hidden flag (only that flag is sent), `D` drops it even if protected, after its name is
+  typed. Each change reloads the list and the main collection list. The admin key goes only to a local server; the
+  modal says what is missing otherwise.
+- `c` in the ACL modal removes the rules of collections that no longer exist (`acl_cleanup`), after a confirm
+  that starts on Cancel, and lists the collections whose rules it removed.
+- The admin key is read from the environment in one place (`state::admin::admin_key_from_env`), also for the API
+  key modal.
+
+### Added — MCP server: collection flags (mcp-server 1.0.716)
+
+- `admin_collection_list` also returns each collection's flags (`flags`: name → `is_system`, `protected`,
+  `hidden`); the other fields are unchanged. The four `admin_collection_*` responses have shared types
+  (`ironbase_mcp_types`), with a wire-format golden test written before the change.
+
+### Fixed — MCP server: `acl_cleanup` and hidden collections (mcp-server 1.0.716)
+
+- `acl_cleanup` took a hidden collection for a dropped one and deleted its ACL rules, so the default rules applied
+  to it from then on. It now checks every collection, the hidden ones too.
 
 ### Added — Tuti TUI: script tags, statistics and any version (tuti-tui 0.3.534)
 
