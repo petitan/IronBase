@@ -2102,3 +2102,79 @@ out: {"success":true,"message":"Transaction rolled back successfully"}
 in:  {"collection":"t","sort":{"_id":1}}
 out: {"documents":[{"_id":1,"a":10},{"_id":3,"a":3},{"_id":4,"a":4}],"count":3}
 
+## admin_collection_list / fresh
+in:  {"admin_key":"golden-admin"}
+out: {"collections":["_system.acl","_system.api_keys","_system.listeners","_system.script_versions","_system.scripts","users"],"count":6}
+
+## admin_collection_create_system / new
+in:  {"collection":"_system.audit","admin_key":"golden-admin"}
+out: {"success":true,"collection":"_system.audit","flags":{"is_system":true,"protected":true,"hidden":false}}
+
+## admin_collection_create_system / existing
+in:  {"collection":"_system.audit","admin_key":"golden-admin"}
+err: ValidationError Collection '_system.audit' already exists
+
+## admin_collection_create_system / wrong admin key
+in:  {"collection":"_system.x","admin_key":"nope"}
+err: InvalidParams Admin authentication failed
+
+## admin_collection_create_system / missing collection param
+in:  {"admin_key":"golden-admin"}
+err: InvalidParams missing field `collection`
+
+## admin_collection_set_flags / one flag
+in:  {"collection":"users","hidden":true,"admin_key":"golden-admin"}
+out: {"success":true,"collection":"users","flags":{"is_system":null,"protected":null,"hidden":true}}
+
+## admin_collection_set_flags / every flag
+in:  {"collection":"_system.audit","is_system":false,"protected":false,"hidden":false,"admin_key":"golden-admin"}
+out: {"success":true,"collection":"_system.audit","flags":{"is_system":false,"protected":false,"hidden":false}}
+
+## admin_collection_set_flags / no flag
+in:  {"collection":"users","admin_key":"golden-admin"}
+out: {"success":true,"collection":"users","flags":{"is_system":null,"protected":null,"hidden":null}}
+
+## admin_collection_set_flags / missing collection
+in:  {"collection":"nope","hidden":true,"admin_key":"golden-admin"}
+err: CollectionNotFound Collection 'nope' not found
+
+## admin_collection_list / after flags
+in:  {"admin_key":"golden-admin"}
+out: {"collections":["_system.acl","_system.api_keys","_system.audit","_system.listeners","_system.script_versions","_system.scripts","users"],"count":7}
+
+## collection_list / hidden one left out
+in:  {}
+out: {"collections":["_system.audit"]}
+
+## acl_set / on a hidden collection
+in:  {"collection":"users","rules":[{"principal":"anyone:x","permissions":"write"}]}
+err: InvalidParams Collection 'users' does not exist. Create it first before setting ACL.
+
+## acl_cleanup / beside a hidden collection
+in:  {}
+out: {"success":true,"orphans_found":1,"orphans_deleted":1,"collections":["users"]}
+
+## acl_get / of the hidden collection
+in:  {"collection":"users"}
+out: {"collection":"users","rules":null,"note":"No custom ACL for this collection. Default rules apply."}
+
+## admin_collection_set_flags / protect
+in:  {"collection":"users","protected":true,"admin_key":"golden-admin"}
+out: {"success":true,"collection":"users","flags":{"is_system":null,"protected":true,"hidden":null}}
+
+## collection_drop / protected
+in:  {"collection":"users"}
+err: InvalidParams Cannot drop protected collection 'users'
+
+## admin_collection_drop_protected / protected
+in:  {"collection":"users","admin_key":"golden-admin"}
+out: {"success":true,"dropped":"users"}
+
+## admin_collection_drop_protected / missing
+in:  {"collection":"users","admin_key":"golden-admin"}
+err: CollectionNotFound Collection 'users' not found
+
+## admin_collection_list / after drop
+in:  {"admin_key":"golden-admin"}
+out: {"collections":["_system.acl","_system.api_keys","_system.audit","_system.listeners","_system.script_versions","_system.scripts"],"count":6}
+
