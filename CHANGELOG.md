@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: script tags, statistics and any version (tuti-tui 0.3.534)
+
+- Saving a script whose only change is its tags sends `script_tags_remove` / `script_tags_add` instead of
+  `script_save`: the version stays (the server's tag tools do not archive one). A save with nothing changed sends
+  nothing; a change to the code, description or name saves a new version as before. A failed tag save keeps the
+  change unsaved, so the next save sends it again, and reloads the list with the server's tags.
+- `s` in the script list loads the selected script's run statistics (`script_stats`: runs, the last run's outcome,
+  average and total time), shown while that script is selected.
+- The history takes a typed version number and opens that version read-only with `Enter` (`script_version_get`),
+  also one older than the 20 the history lists. The history shows the current version above the list.
+
+### Fixed — Tuti TUI: script history
+
+- The history marked its newest entry as the current version, but `script_history` lists only the archived ones
+  (the current version is never among them).
+
 ### Added — Tuti TUI: auto-embedding options and status (tuti-tui 0.3.533)
 
 - The RAG modal's Models tab opens an auto-embedding form on `e` instead of enabling at once with fixed

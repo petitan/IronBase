@@ -222,6 +222,8 @@ pub trait Messages: Sync + sealed::Sealed {
     // Scripts
     fn script_name_required(&self) -> &'static str;
     fn script_saved(&self, version: u32) -> String;
+    /// A tag-only change: stored without a new version
+    fn script_tags_saved(&self, version: u32) -> String;
     fn script_deleted(&self, name: &str) -> String;
     fn script_rolled_back(&self, version: u32) -> String;
     /// `search` answered in another shape than the one asked for
@@ -606,7 +608,17 @@ pub trait Messages: Sync + sealed::Sealed {
     fn script_result_placeholder(&self) -> &'static str;
     fn script_history_title(&self, name: &str) -> String;
     fn no_version_history(&self) -> &'static str;
-    fn current_marker(&self) -> &'static str;
+    /// The history line: the current version, and the version number typed
+    fn history_version_input(&self, current: u32, typed: usize) -> String;
+    fn key_version_number(&self) -> &'static str;
+    /// `script_stats`: runs, the last run's outcome, average and total time
+    fn script_stats(
+        &self,
+        runs: u64,
+        last_success: Option<bool>,
+        avg_ms: f64,
+        total_ms: u64,
+    ) -> String;
     fn code_preview_title(&self) -> &'static str;
     /// The script a confirmation is about
     fn script_name_line(&self, name: &str) -> String;
@@ -915,6 +927,7 @@ pub enum Op {
     LoadScripts,
     LoadScript,
     LoadHistory,
+    LoadScriptVersion,
     LoadJobs,
     LoadStatistics,
     LoadIndexes,
@@ -1025,6 +1038,7 @@ mod tests {
             Op::LoadScripts,
             Op::LoadScript,
             Op::LoadHistory,
+            Op::LoadScriptVersion,
             Op::LoadJobs,
             Op::LoadStatistics,
             Op::LoadIndexes,
@@ -1568,8 +1582,8 @@ mod tests {
             |m| m.result_error(),
             |m| m.script_result_placeholder(),
             |m| m.no_version_history(),
-            |m| m.current_marker(),
             |m| m.code_preview_title(),
+            |m| m.key_version_number(),
             |m| m.rag_title(),
             |m| m.tab_import(),
             |m| m.tab_models(),

@@ -37,7 +37,7 @@ pub enum ScriptFocus {
 }
 
 // The browse list entries and the history versions: the server's own types
-pub use ironbase_mcp_types::responses::{ScriptInfo, ScriptVersion};
+pub use ironbase_mcp_types::responses::{ScriptInfo, ScriptStats, ScriptVersion};
 
 /// Script execution result
 #[derive(Debug, Clone)]
@@ -81,9 +81,41 @@ pub struct ScriptState {
     pub scripts: Vec<ScriptInfo>,
     pub selected_script: usize,
 
+    /// Run statistics of a listed script (`s`), shown while it is selected
+    pub stats: Option<ScriptStats>,
+
     // History mode
     pub versions: Vec<ScriptVersion>,
     pub selected_version: usize,
+    /// A version number typed in the history (0: none), loaded with Enter
+    pub version_input: usize,
+
+    /// The script as the server has it (loaded or last saved): a save that
+    /// only changes its tags needs no new version
+    pub saved: Option<SavedScript>,
+}
+
+/// A stored script's name, code, description and tags
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedScript {
+    pub name: String,
+    pub code: String,
+    pub description: Option<String>,
+    pub tags: Vec<String>,
+}
+
+/// What a save of the editor's script has to send
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptChange {
+    /// Nothing differs from the stored script
+    None,
+    /// Only the tags differ: removed, added (no new version)
+    Tags {
+        removed: Vec<String>,
+        added: Vec<String>,
+    },
+    /// The code, description or name differs, or the script is new: `script_save`
+    Save,
 }
 
 impl Default for ScriptState {
@@ -108,8 +140,11 @@ impl Default for ScriptState {
             confirm_action: None,
             scripts: Vec::new(),
             selected_script: 0,
+            stats: None,
             versions: Vec::new(),
             selected_version: 0,
+            version_input: 0,
+            saved: None,
         }
     }
 }
@@ -121,6 +156,7 @@ impl ScriptState {
 
     /// Reset to browse mode
     pub fn reset_to_browse(&mut self) {
+        self.saved = None;
         self.mode = ScriptMode::Browse;
         self.focus = ScriptFocus::List;
         self.error = None;
@@ -138,6 +174,7 @@ impl ScriptState {
 
     /// Start new script
     pub fn start_new(&mut self) {
+        self.saved = None;
         self.mode = ScriptMode::New;
         self.focus = ScriptFocus::Name;
         self.editor = TextArea::with_cursor("// IronRhai script\n", 1, 0);
@@ -166,6 +203,12 @@ impl ScriptState {
         self.mode = ScriptMode::Edit;
         self.focus = ScriptFocus::Editor;
         self.editor = TextArea::new(&code);
+        self.saved = Some(SavedScript {
+            name: name.clone(),
+            code,
+            description: desc.clone(),
+            tags: tags.clone(),
+        });
         self.name.set_value(name);
         self.description.set_value(desc.unwrap_or_default());
         self.tags = tags;
@@ -187,6 +230,7 @@ impl ScriptState {
 
     /// Switch to inline mode (ad-hoc execution)
     pub fn enter_inline(&mut self) {
+        self.saved = None;
         self.mode = ScriptMode::Inline;
         self.focus = ScriptFocus::Editor;
         self.editor = TextArea::with_cursor("// Ad-hoc script\n", 1, 0);
@@ -269,6 +313,73 @@ impl ScriptState {
         self.stop_tag_typing();
     }
 
+    /// The description as a save sends it (empty: none)
+    pub fn description_value(&self) -> Option<String> {
+        Some(self.description.value().to_string()).filter(|d| !d.is_empty())
+    }
+
+    /// What differs from the stored script (see [`ScriptChange`])
+    pub fn change(&self) -> ScriptChange {
+        let Some(ref saved) = self.saved else {
+            return ScriptChange::Save;
+        };
+        if saved.name != self.name.value()
+            || saved.code != self.editor.text()
+            || saved.description != self.description_value()
+        {
+            return ScriptChange::Save;
+        }
+        let removed: Vec<String> = saved
+            .tags
+            .iter()
+            .filter(|tag| !self.tags.contains(tag))
+            .cloned()
+            .collect();
+        let added: Vec<String> = self
+            .tags
+            .iter()
+            .filter(|tag| !saved.tags.contains(tag))
+            .cloned()
+            .collect();
+        if removed.is_empty() && added.is_empty() {
+            ScriptChange::None
+        } else {
+            ScriptChange::Tags { removed, added }
+        }
+    }
+
+    /// The editor's script is now the stored one
+    pub fn mark_saved(&mut self) {
+        self.saved = Some(SavedScript {
+            name: self.name.value().to_string(),
+            code: self.editor.text(),
+            description: self.description_value(),
+            tags: self.tags.clone(),
+        });
+        self.dirty = false;
+    }
+
+    /// Open a stored version in the editor, read-only: saving it makes a
+    /// new version (the history's Enter and a typed version number)
+    pub fn show_version(&mut self, version: &ScriptVersion) {
+        self.editor = TextArea::new(&version.code);
+        self.mode = ScriptMode::Edit;
+        self.focus = ScriptFocus::Editor;
+        self.version_input = 0;
+        self.error = None;
+        self.message = Some(crate::i18n::t().version_loaded_readonly(version.version));
+        // Marked dirty so the user knows it's not the current version
+        self.dirty = true;
+    }
+
+    /// The selected script's statistics, if loaded for it
+    pub fn selected_stats(&self) -> Option<&ScriptStats> {
+        let selected = self.scripts.get(self.selected_script)?;
+        self.stats
+            .as_ref()
+            .filter(|stats| stats.name == selected.name)
+    }
+
     // === Tag operations ===
 
     pub fn add_tag(&mut self) {
@@ -288,6 +399,55 @@ impl ScriptState {
 mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyModifiers};
+
+    /// Only a tag difference is a tag change; the code, the description
+    /// or the name make it a new version; a new or inline script, or one
+    /// after going back to the list, is never compared to an earlier one
+    #[test]
+    fn test_change_compares_with_the_stored_script() {
+        let tags = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let mut state = ScriptState::new();
+        let load = |state: &mut ScriptState| {
+            state.load_script("s".into(), "c".into(), Some("d".into()), tags(&["a"]), 2);
+        };
+        load(&mut state);
+        assert_eq!(state.change(), ScriptChange::None);
+        state.tags = tags(&["b"]);
+        assert_eq!(
+            state.change(),
+            ScriptChange::Tags {
+                removed: tags(&["a"]),
+                added: tags(&["b"])
+            }
+        );
+        load(&mut state);
+        state.description.set_value("other");
+        assert_eq!(state.change(), ScriptChange::Save);
+        load(&mut state);
+        state.description.clear();
+        assert_eq!(state.change(), ScriptChange::Save);
+        load(&mut state);
+        state.name.set_value("t");
+        assert_eq!(state.change(), ScriptChange::Save);
+
+        // The same name, code, description and tags typed again
+        let retype = |state: &mut ScriptState| {
+            state.name.set_value("s");
+            state.editor.set_text("c");
+            state.description.set_value("d");
+            state.tags = tags(&["a"]);
+        };
+        for open_other in [
+            ScriptState::start_new as fn(&mut ScriptState),
+            ScriptState::enter_inline,
+            ScriptState::reset_to_browse,
+        ] {
+            load(&mut state);
+            open_other(&mut state);
+            retype(&mut state);
+            assert_eq!(state.change(), ScriptChange::Save);
+        }
+    }
 
     /// Editing the code marks the script changed; a cursor move does not
     #[test]

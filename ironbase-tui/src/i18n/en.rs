@@ -135,6 +135,7 @@ impl Messages for En {
             Op::LoadScripts => "Loading the script list",
             Op::LoadScript => "Loading the script",
             Op::LoadHistory => "Loading the history",
+            Op::LoadScriptVersion => "Loading the script version",
             Op::LoadJobs => "Loading the jobs",
             Op::LoadStatistics => "Loading the statistics",
             Op::LoadIndexes => "Loading the indexes",
@@ -344,6 +345,9 @@ impl Messages for En {
     }
     fn script_saved(&self, version: u32) -> String {
         format!("Script saved (v{version})")
+    }
+    fn script_tags_saved(&self, version: u32) -> String {
+        format!("Tags saved (still v{version}, no new version)")
     }
     fn script_deleted(&self, name: &str) -> String {
         format!("Script deleted: {name}")
@@ -1544,8 +1548,30 @@ impl Messages for En {
     fn no_version_history(&self) -> &'static str {
         "No version history."
     }
-    fn current_marker(&self) -> &'static str {
-        "(current)"
+    fn history_version_input(&self, current: u32, typed: usize) -> String {
+        let typed = if typed > 0 {
+            format!("v{typed}")
+        } else {
+            "_".to_string()
+        };
+        format!("Current: v{current}   Version number: {typed}")
+    }
+    fn key_version_number(&self) -> &'static str {
+        "Version number"
+    }
+    fn script_stats(
+        &self,
+        runs: u64,
+        last_success: Option<bool>,
+        avg_ms: f64,
+        total_ms: u64,
+    ) -> String {
+        let last = match last_success {
+            Some(true) => "succeeded",
+            Some(false) => "failed",
+            None => "—",
+        };
+        format!("{runs} runs · last: {last} · average {avg_ms:.1} ms · total {total_ms} ms")
     }
     fn code_preview_title(&self) -> &'static str {
         "Code preview"
