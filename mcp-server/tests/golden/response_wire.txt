@@ -2104,7 +2104,7 @@ out: {"documents":[{"_id":1,"a":10},{"_id":3,"a":3},{"_id":4,"a":4}],"count":3}
 
 ## admin_collection_list / fresh
 in:  {"admin_key":"golden-admin"}
-out: {"collections":["_system.acl","_system.api_keys","_system.listeners","_system.script_versions","_system.scripts","users"],"count":6}
+out: {"collections":["_system.acl","_system.api_keys","_system.listeners","_system.script_versions","_system.scripts","users"],"count":6,"flags":{"_system.acl":{"is_system":true,"protected":true,"hidden":true},"_system.api_keys":{"is_system":true,"protected":true,"hidden":true},"_system.listeners":{"is_system":true,"protected":true,"hidden":true},"_system.script_versions":{"is_system":true,"protected":true,"hidden":true},"_system.scripts":{"is_system":true,"protected":true,"hidden":true},"users":{"is_system":false,"protected":false,"hidden":false}}}
 
 ## admin_collection_create_system / new
 in:  {"collection":"_system.audit","admin_key":"golden-admin"}
@@ -2140,7 +2140,7 @@ err: CollectionNotFound Collection 'nope' not found
 
 ## admin_collection_list / after flags
 in:  {"admin_key":"golden-admin"}
-out: {"collections":["_system.acl","_system.api_keys","_system.audit","_system.listeners","_system.script_versions","_system.scripts","users"],"count":7}
+out: {"collections":["_system.acl","_system.api_keys","_system.audit","_system.listeners","_system.script_versions","_system.scripts","users"],"count":7,"flags":{"_system.acl":{"is_system":true,"protected":true,"hidden":true},"_system.api_keys":{"is_system":true,"protected":true,"hidden":true},"_system.audit":{"is_system":false,"protected":false,"hidden":false},"_system.listeners":{"is_system":true,"protected":true,"hidden":true},"_system.script_versions":{"is_system":true,"protected":true,"hidden":true},"_system.scripts":{"is_system":true,"protected":true,"hidden":true},"users":{"is_system":false,"protected":false,"hidden":true}}}
 
 ## collection_list / hidden one left out
 in:  {}
@@ -2152,11 +2152,11 @@ err: InvalidParams Collection 'users' does not exist. Create it first before set
 
 ## acl_cleanup / beside a hidden collection
 in:  {}
-out: {"success":true,"orphans_found":1,"orphans_deleted":1,"collections":["users"]}
+out: {"success":true,"orphans_found":0,"orphans_deleted":0,"collections":[]}
 
 ## acl_get / of the hidden collection
 in:  {"collection":"users"}
-out: {"collection":"users","rules":null,"note":"No custom ACL for this collection. Default rules apply."}
+out: {"_id":1,"collection":"users","rules":[{"principal":{"type":"anyone"},"permissions":{"read":true,"write":false,"admin":false}}]}
 
 ## admin_collection_set_flags / protect
 in:  {"collection":"users","protected":true,"admin_key":"golden-admin"}
@@ -2176,5 +2176,5 @@ err: CollectionNotFound Collection 'users' not found
 
 ## admin_collection_list / after drop
 in:  {"admin_key":"golden-admin"}
-out: {"collections":["_system.acl","_system.api_keys","_system.audit","_system.listeners","_system.script_versions","_system.scripts"],"count":6}
+out: {"collections":["_system.acl","_system.api_keys","_system.audit","_system.listeners","_system.script_versions","_system.scripts"],"count":6,"flags":{"_system.acl":{"is_system":true,"protected":true,"hidden":true},"_system.api_keys":{"is_system":true,"protected":true,"hidden":true},"_system.audit":{"is_system":false,"protected":false,"hidden":false},"_system.listeners":{"is_system":true,"protected":true,"hidden":true},"_system.script_versions":{"is_system":true,"protected":true,"hidden":true},"_system.scripts":{"is_system":true,"protected":true,"hidden":true}}}
 

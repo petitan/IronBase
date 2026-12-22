@@ -198,6 +198,11 @@ pub fn render_ui(frame: &mut Frame, app: &App) {
                     modals::schema::render(frame, frame.area(), state, &theme);
                 }
             }
+            Modal::AdminCollections => {
+                if let Some(state) = app.admin_collections_state() {
+                    modals::admin::render(frame, frame.area(), state, &theme);
+                }
+            }
         }
     }
 }

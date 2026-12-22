@@ -136,10 +136,13 @@ tools! {
     DbOpen => "db_open", DbOpenParams => DbOpenResponse;
     DbCheckpoint => "db_checkpoint", NoParams => DbCheckpointResponse;
     DbCompact => "db_compact", NoParams => DbCompactResponse;
-    AdminCollectionList => "admin_collection_list", AdminKeyParams;
-    AdminCollectionCreateSystem => "admin_collection_create_system", AdminCollectionParams;
-    AdminCollectionSetFlags => "admin_collection_set_flags", AdminFlagsParams;
-    AdminCollectionDropProtected => "admin_collection_drop_protected", AdminCollectionParams;
+    AdminCollectionList => "admin_collection_list", AdminKeyParams => AdminCollectionListResponse;
+    AdminCollectionCreateSystem => "admin_collection_create_system", AdminCollectionParams
+        => AdminCollectionCreateSystemResponse;
+    AdminCollectionSetFlags => "admin_collection_set_flags", AdminFlagsParams
+        => AdminCollectionSetFlagsResponse;
+    AdminCollectionDropProtected => "admin_collection_drop_protected", AdminCollectionParams
+        => AdminCollectionDropResponse;
     AdminApikeyCreate => "admin_apikey_create", AdminApiKeyCreateParams => ApiKeyCreateResponse;
     AdminApikeyList => "admin_apikey_list", AdminKeyParams => ApiKeyListResponse;
     AdminApikeyRevoke => "admin_apikey_revoke", AdminApiKeyIdParams => ApiKeyChangeResponse;

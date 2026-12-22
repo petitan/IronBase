@@ -71,12 +71,9 @@ impl ApiKeyState {
     }
 
     pub fn new() -> Self {
-        // Try to get admin key from environment
-        let admin_key = std::env::var("IRONBASE_ADMIN_KEY").ok();
-        // Never in the log, even if the server echoes it in an error text
-        if let Some(key) = &admin_key {
-            crate::logging::register_secret(key);
-        }
+        // From the environment; never in the log, even if the server echoes
+        // it in an error text
+        let admin_key = crate::state::admin::admin_key_from_env();
 
         Self {
             mode: ApiKeyModalMode::List,

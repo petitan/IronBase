@@ -59,6 +59,7 @@ pub enum Modal {
     Distinct,
     Bulk,
     Transaction,
+    AdminCollections,
 }
 
 /// The open modal and the state it owns: it is created when the modal opens
@@ -93,6 +94,7 @@ pub enum OpenModal {
     Distinct(crate::state::distinct::DistinctState),
     Bulk(crate::state::bulk::BulkState),
     Transaction(crate::state::transaction::TransactionState),
+    AdminCollections(crate::state::admin::AdminCollectionsState),
     /// A confirm dialog; `previous` is the modal it was opened from, given
     /// back as it was when the dialog closes (`None`: back to the panes)
     Confirm {
@@ -127,6 +129,7 @@ impl OpenModal {
             Modal::Distinct => OpenModal::Distinct(Default::default()),
             Modal::Bulk => OpenModal::Bulk(Default::default()),
             Modal::Transaction => OpenModal::Transaction(Default::default()),
+            Modal::AdminCollections => OpenModal::AdminCollections(Default::default()),
             Modal::Confirm => OpenModal::Confirm {
                 state: Default::default(),
                 previous: None,
@@ -161,6 +164,7 @@ impl OpenModal {
             OpenModal::Distinct(_) => Modal::Distinct,
             OpenModal::Bulk(_) => Modal::Bulk,
             OpenModal::Transaction(_) => Modal::Transaction,
+            OpenModal::AdminCollections(_) => Modal::AdminCollections,
             OpenModal::Confirm { .. } => Modal::Confirm,
         }
     }

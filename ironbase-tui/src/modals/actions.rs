@@ -75,6 +75,7 @@ fn get_context_actions(app: &App) -> Vec<ActionItem> {
                 }
                 Action::NewCollection
                 | Action::Transaction
+                | Action::AdminCollections
                 | Action::Scripts
                 | Action::OpenDatabase
                 | Action::Connect => true,

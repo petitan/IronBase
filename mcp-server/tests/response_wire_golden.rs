@@ -79,6 +79,11 @@
 //! before 0.3.472; those cases were recorded with sorted keys, which the typed
 //! response's fixed order replaced.)
 //!
+//! The collection admin group (`admin_collection_*`, on a tenth database)
+//! sorts `admin_collection_list.collections` by name (hash-map order; its
+//! `flags` map is ordered by name already). It also pins `acl_cleanup` beside
+//! a hidden collection, whose rules are no orphans.
+//!
 //! Regenerate (only for an intended wire-format change):
 //! `UPDATE_GOLDEN=1 cargo test --test response_wire_golden`
 
@@ -1744,7 +1749,11 @@ fn render_admin_collection_group(out: &mut String) {
             $( record(out, &adapter, None, $tool, $label, json!($json)); )+
         };
     }
-    dispatch_ok(&adapter, "collection_create", json!({"collection": "users"}));
+    dispatch_ok(
+        &adapter,
+        "collection_create",
+        json!({"collection": "users"}),
+    );
     // Set before `users` is hidden: `acl_set` takes visible collections only
     dispatch_ok(
         &adapter,
@@ -1946,7 +1955,29 @@ fn acl_listener_group_golden_parses_as_the_shared_response_types() {
             _ => return None,
         })
     });
-    assert_eq!(checked, 27);
+    // 27 of this group, 2 of the collection admin group (beside a hidden collection)
+    assert_eq!(checked, 27 + 2);
+}
+
+/// Every recorded response of the collection admin tools parses, strictly,
+/// into the tool's shared response type and serializes back to the same bytes
+#[test]
+fn admin_collection_group_golden_parses_as_the_shared_response_types() {
+    use ironbase_mcp_types::tools::{
+        AdminCollectionCreateSystem, AdminCollectionDropProtected, AdminCollectionList,
+        AdminCollectionSetFlags,
+    };
+
+    let checked = check_golden(|tool, json| {
+        Some(match tool {
+            "admin_collection_list" => same_bytes::<AdminCollectionList>(json),
+            "admin_collection_create_system" => same_bytes::<AdminCollectionCreateSystem>(json),
+            "admin_collection_set_flags" => same_bytes::<AdminCollectionSetFlags>(json),
+            "admin_collection_drop_protected" => same_bytes::<AdminCollectionDropProtected>(json),
+            _ => return None,
+        })
+    });
+    assert_eq!(checked, 9);
 }
 
 /// Every recorded response of the script, API key and `db_open` tool group
