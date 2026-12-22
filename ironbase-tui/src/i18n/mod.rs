@@ -638,6 +638,27 @@ pub trait Messages: Sync + sealed::Sealed {
     fn label_provider_space(&self) -> &'static str;
     fn label_language_space(&self) -> &'static str;
     fn key_enable_auto_embed(&self) -> &'static str;
+    /// The auto-embedding form's first line: who embeds (the model is the
+    /// provider's, `None` until the models are loaded)
+    fn auto_embed_form_provider(&self, provider: &str, model: Option<&str>) -> String;
+    /// No provider selected: the server's default embeds
+    fn server_default_provider(&self) -> &'static str;
+    fn label_skip_if_exists(&self) -> &'static str;
+    fn label_chunking(&self) -> &'static str;
+    /// No chunking: the source field is embedded as one text
+    fn chunking_whole_text(&self) -> &'static str;
+    /// A dimension of 0: the provider's
+    fn dimension_from_provider(&self) -> &'static str;
+    /// The stored vectors' space: model, dimension, chunking, the skip flag
+    fn auto_embed_space(
+        &self,
+        model: Option<&str>,
+        dimension: Option<usize>,
+        chunking: Option<(&str, usize, usize)>,
+        skip_if_exists: bool,
+    ) -> String;
+    /// A running re-embed writes into this shadow field
+    fn auto_embed_reembed_field(&self, field: &str) -> String;
     fn key_cache_stats(&self) -> &'static str;
     fn key_clear_cache(&self) -> &'static str;
     fn key_test_embed(&self) -> &'static str;

@@ -1,7 +1,10 @@
 //! RAG & Embedding state
 
 use crate::widgets::{push_digits, Input, InputOutcome, TextArea, TextInput};
-use ironbase_mcp_types::params::SearchParams;
+use ironbase_mcp_types::defaults::{
+    DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE, DEFAULT_EMBEDDING_FIELD, DEFAULT_TEXT_FIELD,
+};
+use ironbase_mcp_types::params::{AutoEmbedEnableParams, ChunkingParams, SearchParams};
 use ironbase_mcp_types::responses::{
     AutoEmbedStatusResponse, EmbedCacheStatsResponse, EmbedTextResponse, JobInfo, ModelInfo,
     RagChunksLoadResponse, RagCollectionStatsResponse, RagDocumentImportResponse, SearchBody,
@@ -12,6 +15,155 @@ use ironbase_mcp_types::responses::{
 /// citation-marked text block
 pub const SEARCH_FORMAT_STRUCTURED: &str = "structured";
 pub const SEARCH_FORMAT_CONTEXT_BLOCK: &str = "context_block";
+
+/// The chunking modes of `auto_embed_enable` and `rag_document_import`
+pub const CHUNK_MODES: [&str; 3] = ["auto", "markdown", "text"];
+
+/// The fields of the auto-embedding form, in focus order
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoEmbedField {
+    Source,
+    Target,
+    Dimension,
+    SkipIfExists,
+    Chunking,
+    ChunkSize,
+    Overlap,
+}
+
+impl AutoEmbedField {
+    const ORDER: [Self; 7] = [
+        Self::Source,
+        Self::Target,
+        Self::Dimension,
+        Self::SkipIfExists,
+        Self::Chunking,
+        Self::ChunkSize,
+        Self::Overlap,
+    ];
+
+    fn index(self) -> usize {
+        Self::ORDER.iter().position(|f| *f == self).unwrap_or(0)
+    }
+}
+
+/// The `auto_embed_enable` form (Models tab, `e`): the selected provider
+/// embeds `source` into `target`. The model is the provider's: the server
+/// stores its name with the configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoEmbedForm {
+    pub source: TextInput,
+    pub target: TextInput,
+    /// Expected vector dimension; 0: the provider's
+    pub dimension: usize,
+    pub skip_if_exists: bool,
+    /// Index into [`CHUNK_MODES`]; `None`: the source is embedded as one text
+    pub chunking: Option<usize>,
+    pub chunk_size: usize,
+    pub overlap: usize,
+    pub field: AutoEmbedField,
+}
+
+impl AutoEmbedForm {
+    /// Start from the collection's configuration, else the server's defaults
+    pub fn new(status: Option<&AutoEmbedStatusResponse>) -> Self {
+        let config = match status {
+            Some(AutoEmbedStatusResponse::Configured { config, .. }) => Some(config.as_ref()),
+            _ => None,
+        };
+        let chunking = config.and_then(|c| c.chunking.as_ref());
+        Self {
+            source: TextInput::new(config.map_or(DEFAULT_TEXT_FIELD, |c| c.source_field.as_str())),
+            target: TextInput::new(
+                config.map_or(DEFAULT_EMBEDDING_FIELD, |c| c.target_field.as_str()),
+            ),
+            dimension: 0,
+            skip_if_exists: config.is_some_and(|c| c.skip_if_exists),
+            chunking: chunking.map(|c| CHUNK_MODES.iter().position(|m| *m == c.mode).unwrap_or(0)),
+            chunk_size: chunking.map_or(DEFAULT_CHUNK_SIZE, |c| c.chunk_size),
+            overlap: chunking.map_or(DEFAULT_CHUNK_OVERLAP, |c| c.overlap),
+            field: AutoEmbedField::Source,
+        }
+    }
+
+    pub fn next_field(&mut self) {
+        let order = AutoEmbedField::ORDER;
+        self.field = order[(self.field.index() + 1) % order.len()];
+    }
+
+    pub fn prev_field(&mut self) {
+        let order = AutoEmbedField::ORDER;
+        self.field = order[(self.field.index() + order.len() - 1) % order.len()];
+    }
+
+    /// Space: the skip flag, or the chunking mode (none → each mode → none)
+    pub fn toggle(&mut self) {
+        match self.field {
+            AutoEmbedField::SkipIfExists => self.skip_if_exists = !self.skip_if_exists,
+            AutoEmbedField::Chunking => {
+                self.chunking = match self.chunking {
+                    None => Some(0),
+                    Some(i) if i + 1 < CHUNK_MODES.len() => Some(i + 1),
+                    Some(_) => None,
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The focused number field
+    pub fn number_mut(&mut self) -> Option<&mut usize> {
+        match self.field {
+            AutoEmbedField::Dimension => Some(&mut self.dimension),
+            AutoEmbedField::ChunkSize => Some(&mut self.chunk_size),
+            AutoEmbedField::Overlap => Some(&mut self.overlap),
+            _ => None,
+        }
+    }
+
+    /// The focused text field
+    pub fn input_mut(&mut self) -> Option<&mut TextInput> {
+        match self.field {
+            AutoEmbedField::Source => Some(&mut self.source),
+            AutoEmbedField::Target => Some(&mut self.target),
+            _ => None,
+        }
+    }
+
+    /// Edit the focused field: a text field takes the input, a number field
+    /// the digits of a paste (its keys: the handler)
+    pub fn apply(&mut self, input: Input) -> InputOutcome {
+        if let Some(field) = self.input_mut() {
+            return field.apply(input);
+        }
+        match (self.number_mut(), input) {
+            (Some(number), Input::Paste(text)) => {
+                *number = push_digits(*number, text);
+                InputOutcome::Changed
+            }
+            _ => InputOutcome::Ignored,
+        }
+    }
+
+    /// The `auto_embed_enable` arguments for `provider` (the server checks
+    /// the fields, the dimension and the chunking)
+    pub fn params(&self, collection: &str, provider: Option<String>) -> AutoEmbedEnableParams {
+        AutoEmbedEnableParams {
+            collection: collection.to_string(),
+            source_field: self.source.value().trim().to_string(),
+            target_field: self.target.value().trim().to_string(),
+            provider,
+            model: None,
+            dimension: (self.dimension > 0).then_some(self.dimension),
+            skip_if_exists: self.skip_if_exists,
+            chunking: self.chunking.map(|mode| ChunkingParams {
+                mode: CHUNK_MODES[mode].to_string(),
+                chunk_size: self.chunk_size,
+                overlap: self.overlap,
+            }),
+        }
+    }
+}
 
 /// Every chunk of one search document (`rag_chunks_load`, pure load: in
 /// document order, adjacent chunks merged)
@@ -149,6 +301,8 @@ pub struct RagState {
     pub embed_test_result: Option<EmbedTextResponse>,
     /// Sub-mode: 0=main view, 1=test input
     pub models_mode: usize,
+    /// The auto-embedding form, while open
+    pub auto_embed_form: Option<AutoEmbedForm>,
 
     // === Jobs tab ===
     /// The server's jobs, newest first
@@ -201,6 +355,10 @@ impl RagState {
     pub fn handle_text_input(&mut self, input: Input) -> InputOutcome {
         let outcome = if self.active_tab == RagTab::Import && self.import_form_field == 0 {
             self.import_content.apply(input)
+        } else if let (RagTab::Models, Some(form)) =
+            (self.active_tab, self.auto_embed_form.as_mut())
+        {
+            form.apply(input)
         } else if let (RagTab::Import, 2 | 3, Input::Paste(text)) =
             (self.active_tab, self.import_form_field, input)
         {
@@ -437,12 +595,11 @@ impl RagState {
     }
 
     pub fn toggle_import_mode(&mut self) {
-        self.import_mode = match self.import_mode.as_str() {
-            "auto" => "markdown".to_string(),
-            "markdown" => "text".to_string(),
-            "text" => "auto".to_string(),
-            _ => "auto".to_string(),
-        };
+        let next = CHUNK_MODES
+            .iter()
+            .position(|m| *m == self.import_mode)
+            .map_or(0, |i| (i + 1) % CHUNK_MODES.len());
+        self.import_mode = CHUNK_MODES[next].to_string();
     }
 
     // === Collections tab ===
@@ -473,4 +630,21 @@ impl RagState {
 /// The sequence number of a `job_<n>` id (jobs are numbered in creation order)
 fn job_number(id: &str) -> Option<u64> {
     id.strip_prefix("job_")?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The import mode goes round the chunking modes
+    #[test]
+    fn test_import_mode_cycles_the_chunking_modes() {
+        let mut state = RagState::new("kb".into());
+        let mut seen = vec![state.import_mode.clone()];
+        for _ in 0..3 {
+            state.toggle_import_mode();
+            seen.push(state.import_mode.clone());
+        }
+        assert_eq!(seen, ["auto", "markdown", "text", "auto"]);
+    }
 }
