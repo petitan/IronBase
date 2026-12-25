@@ -250,15 +250,21 @@ pub(crate) fn handle_request(
             }
         }
 
-        "resources/list" => Some(create_success_response(
-            {
-                if is_notification {
-                    return None;
-                }
-                get_resources_list(service.adapter())
-            },
-            request.id.clone(),
-        )),
+        "resources/list" => {
+            if is_notification {
+                return None;
+            }
+            // It names every visible collection: the same checks as collection_list
+            let caller = CallerContext::new(remote_addr, api_key.map(|s| s.to_string()));
+            let ctx = ServiceContext::new(caller, is_initialized, None);
+            if let Err(msg) = service.authorize_resource_list(&ctx) {
+                return Some(create_error_response(-32001, &msg, request.id.clone()));
+            }
+            Some(create_success_response(
+                get_resources_list(service.adapter()),
+                request.id.clone(),
+            ))
+        }
 
         "resources/read" => {
             if is_notification {
@@ -308,6 +314,86 @@ pub(crate) fn handle_request(
 mod tests {
     use super::*;
     use crate::transport::pbt::{assert_answers, random_request, tool_names, Gen};
+
+    fn service(dir: &std::path::Path, require_api_key: bool) -> crate::IronBaseService {
+        let adapter = Arc::new(crate::IronBaseAdapter::new(dir.join("h.mlite")).unwrap());
+        adapter
+            .insert_one("users", serde_json::json!({"name": "a", "n": 1}))
+            .unwrap();
+        crate::IronBaseService::new(
+            adapter.clone(),
+            crate::AclManager::new(adapter),
+            crate::ApiKeyCache::new(60, false),
+            crate::ServerInfo {
+                protocol: "http".into(),
+                host: "localhost".into(),
+                port: 0,
+                require_api_key,
+            },
+            require_api_key,
+            crate::scripting::LimitsManager::new(),
+            None,
+            None,
+        )
+    }
+
+    /// `resources/list` names the collections: a caller that may not call
+    /// `collection_list` (here: no API key where one is required) gets an
+    /// error, not the names; a caller that may gets the list
+    #[test]
+    fn test_resources_list_is_authorized() {
+        let dir = tempfile::tempdir().unwrap();
+        let keyed = service(dir.path(), true);
+        let dir = tempfile::tempdir().unwrap();
+        let open = service(dir.path(), false);
+        let local: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let external: SocketAddr = "8.8.8.8:5000".parse().unwrap();
+        let initialized = Mutex::new(HashSet::new());
+        for addr in [local, external] {
+            super::super::mark_client_initialized(
+                &initialized,
+                &super::super::client_identity(None, Some(addr)),
+            );
+        }
+        let list = |service: &crate::IronBaseService, addr| {
+            let request: McpRequest = serde_json::from_value(serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "resources/list"
+            }))
+            .unwrap();
+            let response = handle_request(
+                &request,
+                service,
+                &initialized,
+                None,
+                Some(addr),
+                Duration::from_secs(30),
+                None,
+            )
+            .unwrap();
+            serde_json::to_value(response).unwrap()
+        };
+
+        let denied = list(&keyed, external);
+        assert_eq!(denied["error"]["code"], -32001, "{denied}");
+        assert!(!denied.to_string().contains("users"), "{denied}");
+
+        let listed = list(&open, external);
+        let uris: Vec<&str> = listed["result"]["resources"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{listed}"))
+            .iter()
+            .filter_map(|r| r["uri"].as_str())
+            .collect();
+        assert_eq!(
+            uris,
+            [
+                "ironbase://stats",
+                "ironbase://collections/users",
+                "ironbase://schemas/users",
+                "ironbase://indexes/users"
+            ]
+        );
+    }
 
     /// P8: the HTTP handler answers any request with its id, like the stdio
     /// one, for an initialized localhost client and an external one (which

@@ -23,6 +23,7 @@ mod help;
 mod index;
 mod insert;
 mod listener;
+mod mcp;
 mod new_collection;
 mod query;
 mod rag;
@@ -60,6 +61,8 @@ use help::handle_help_key;
 use index::handle_index_key_async;
 use insert::handle_insert_key_async;
 use listener::handle_listener_key_async;
+use mcp::handle_mcp_browser_key_async;
+pub(crate) use mcp::open_mcp_browser;
 use new_collection::handle_new_collection_key_async;
 use query::handle_query_key_async;
 use rag::handle_rag_key_async;
@@ -156,6 +159,9 @@ pub fn handle_paste(app: &mut App, text: &str) {
         Some(Modal::AdminCollections) => app
             .admin_collections_state_mut()
             .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
+        Some(Modal::McpBrowser) => app
+            .mcp_browser_state_mut()
+            .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
         Some(
             Modal::Actions
             | Modal::Help
@@ -204,6 +210,7 @@ pub(crate) async fn handle_modal_key_async(app: &mut App, key: KeyCode, modifier
         Some(Modal::AdminCollections) => {
             handle_admin_collections_key_async(app, key, modifiers).await
         }
+        Some(Modal::McpBrowser) => handle_mcp_browser_key_async(app, key, modifiers).await,
         None => {}
     }
 }

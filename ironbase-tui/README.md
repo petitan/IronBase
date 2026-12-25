@@ -113,7 +113,7 @@ the modal (`c` copies it) and is not written to any file.
 
 | Key | Action |
 |-----|--------|
-| `Shift+I` | Server info; its Maintenance section shows the storage wastage, `p` runs a checkpoint (`db_checkpoint`), `c` a compaction (`db_compact`, a background job, after a confirm), `r` reloads and asks for the job again (localhost only) |
+| `Shift+I` | Server info (with the `ping` round trip; `m` opens the MCP resources and prompts); its Maintenance section shows the storage wastage, `p` runs a checkpoint (`db_checkpoint`), `c` a compaction (`db_compact`, a background job, after a confirm), `r` reloads and asks for the job again (localhost only) |
 | `Shift+U` | Check for updates |
 | `Shift+K` | API Key management |
 | `Shift+A` | ACL rules: `Enter` view, `e` edit, `d` delete; `c` removes the rules of collections that no longer exist (`acl_cleanup`, after a confirm; a hidden collection still exists). Local server only for the changes |
@@ -130,6 +130,7 @@ the modal (`c` copies it) and is not written to any file.
 | `a` then `w` | Bulk write: `update_many`, `delete_many`, `insert_many`, or an upsert (`update_one`); the filter starts as the active filter. `Ctrl+G` operation, `Ctrl+O` field, `Ctrl+U` upsert; `Ctrl+S` counts the documents first and writes only after a confirm (it starts on Cancel) |
 | `a` then `t` | Transaction: `b` begin; while it is open, inserting, editing and deleting a document go into it (the header shows `[TX #id: writes]`, the browser shows the old state until the commit). `c` commit, `a` roll back (asked first when there are writes), `r` refresh the server's write lock state. Bulk writes, opening another database and connecting elsewhere are refused until it ends; quitting rolls it back |
 | `a` then `a` | Collection administration (`IRONBASE_ADMIN_KEY` set and a local server): every collection, the hidden ones too, with its flags. `n` creates a system collection, `s` / `p` / `h` switch the selected one's system / protected / hidden flag, `D` drops it even if protected (type its name to confirm), `r` reloads. The main collection list follows the changes |
+| `a` then `p` | MCP resources and prompts (also `m` in the server info): `Tab` switches the list, `Enter` reads a resource or gets a prompt (asking for its arguments; `*` marks a required one), `j`/`k` scroll the text, `y` copies it, `Esc` goes back |
 | `a` then `k` | Connection: server URL, API key, TLS check (HTTP; for this session, the config file is not changed) |
 
 If the HTTP connection fails at startup, the connection screen opens with the error and the current settings

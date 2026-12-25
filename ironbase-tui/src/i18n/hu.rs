@@ -170,6 +170,7 @@ impl Messages for Hu {
             Op::Rename => "Átnevezés",
             Op::Begin => "A tranzakció indítása",
             Op::Commit => "A commit",
+            Op::Read => "Az olvasás",
             Op::SetFlags => "A jelző beállítása",
         };
         format!("{op} sikertelen: {error}")
@@ -1583,6 +1584,33 @@ impl Messages for Hu {
             format!("{found} árva ACL-szabályból {deleted} törölve: {names}")
         }
     }
+    fn mcp_browser_title(&self) -> &'static str {
+        "MCP-erőforrások és promptok"
+    }
+    fn tab_resources(&self) -> &'static str {
+        "Erőforrások"
+    }
+    fn tab_prompts(&self) -> &'static str {
+        "Promptok"
+    }
+    fn no_resources(&self) -> &'static str {
+        "A szerver nem ad erőforrást"
+    }
+    fn no_prompts(&self) -> &'static str {
+        "A szerver nem ad promptot"
+    }
+    fn prompt_arguments_title(&self, name: &str) -> String {
+        format!("„{name}” argumentumai (* kötelező)")
+    }
+    fn argument_required(&self, name: &str) -> String {
+        format!("Kötelező argumentum: {name}")
+    }
+    fn label_ping(&self) -> &'static str {
+        "Válaszidő (ping)"
+    }
+    fn ping_ms(&self, ms: f64) -> String {
+        format!("{ms:.1} ms")
+    }
     fn code_preview_title(&self) -> &'static str {
         "Kód előnézete"
     }
@@ -2297,6 +2325,7 @@ impl Messages for Hu {
             Action::FuzzySearch => "Hasonlósági (fuzzy) keresés",
             Action::Transaction => "Tranzakció (indítás, commit, rollback)",
             Action::AdminCollections => "Kollekciók adminisztrálása (rejtett, védett)",
+            Action::McpBrowser => "MCP-erőforrások és promptok",
             Action::BulkWrite => "Tömeges írás (update/delete/insert_many, upsert)",
             Action::Indexes => "Indexkezelés",
             Action::Query => "Lekérdezés (JSON)",

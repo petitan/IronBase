@@ -60,6 +60,7 @@ pub enum Modal {
     Bulk,
     Transaction,
     AdminCollections,
+    McpBrowser,
 }
 
 /// The open modal and the state it owns: it is created when the modal opens
@@ -95,6 +96,7 @@ pub enum OpenModal {
     Bulk(crate::state::bulk::BulkState),
     Transaction(crate::state::transaction::TransactionState),
     AdminCollections(crate::state::admin::AdminCollectionsState),
+    McpBrowser(crate::state::mcp::McpBrowserState),
     /// A confirm dialog; `previous` is the modal it was opened from, given
     /// back as it was when the dialog closes (`None`: back to the panes)
     Confirm {
@@ -130,6 +132,7 @@ impl OpenModal {
             Modal::Bulk => OpenModal::Bulk(Default::default()),
             Modal::Transaction => OpenModal::Transaction(Default::default()),
             Modal::AdminCollections => OpenModal::AdminCollections(Default::default()),
+            Modal::McpBrowser => OpenModal::McpBrowser(Default::default()),
             Modal::Confirm => OpenModal::Confirm {
                 state: Default::default(),
                 previous: None,
@@ -165,6 +168,7 @@ impl OpenModal {
             OpenModal::Bulk(_) => Modal::Bulk,
             OpenModal::Transaction(_) => Modal::Transaction,
             OpenModal::AdminCollections(_) => Modal::AdminCollections,
+            OpenModal::McpBrowser(_) => Modal::McpBrowser,
             OpenModal::Confirm { .. } => Modal::Confirm,
         }
     }

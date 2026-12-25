@@ -18,6 +18,7 @@ pub mod help;
 pub mod index;
 pub mod insert;
 pub mod listener;
+pub mod mcp;
 pub mod new_collection;
 pub mod query;
 pub mod rag;

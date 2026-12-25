@@ -2,100 +2,63 @@
 // MCP Resources implementation - exposes database structure as readable resources
 
 use crate::adapter::IronBaseAdapter;
-use serde::{Deserialize, Serialize};
+pub use ironbase_mcp_types::protocol::{
+    Resource, ResourceContent, ResourcesListResponse, ResourcesReadResponse,
+};
 use serde_json::{json, Value};
 
-/// Resource definition for MCP resources/list
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Resource {
-    /// Unique URI identifying this resource
-    pub uri: String,
-    /// Human-readable name
-    pub name: String,
-    /// Optional description
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// MIME type of the resource content
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
-}
-
-/// Response for resources/list
-#[derive(Debug, Serialize)]
-pub struct ResourcesListResponse {
-    pub resources: Vec<Resource>,
-}
-
-/// Response for resources/read
-#[derive(Debug, Serialize)]
-pub struct ResourcesReadResponse {
-    pub contents: Vec<ResourceContent>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResourceContent {
-    pub uri: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-}
-
-/// Get list of all available resources from the database
-pub fn get_resources_list(_adapter: &IronBaseAdapter) -> Value {
-    // TEMPORARILY DISABLED - all resources
-    json!({
-        "resources": []
-    })
-}
-
-#[allow(dead_code)]
-fn get_resources_list_full(adapter: &IronBaseAdapter) -> Value {
-    let mut resources = Vec::new();
-
-    // Add database stats resource
-    resources.push(Resource {
+/// Every resource of the database: its statistics, and for each visible,
+/// non-system collection (by name) its overview, schema and indexes
+pub fn get_resources_list(adapter: &IronBaseAdapter) -> Value {
+    let mut resources = vec![Resource {
         uri: "ironbase://stats".to_string(),
         name: "Database Statistics".to_string(),
         description: Some("Overall database statistics and metrics".to_string()),
         mime_type: Some("application/json".to_string()),
-    });
+    }];
 
-    // Add collections as resources
-    let collections = adapter.list_collections();
+    // Sorted by name: the storage lists collections in hash-map order
+    let mut collections = adapter.list_collections();
+    collections.sort();
     for coll_name in collections {
-        // Skip system collections for non-localhost (they can still be read if authorized)
-        if !coll_name.starts_with("_system.") {
-            resources.push(Resource {
-                uri: format!("ironbase://collections/{}", coll_name),
-                name: coll_name.clone(),
-                description: Some(format!("Collection: {}", coll_name)),
-                mime_type: Some("application/json".to_string()),
-            });
-
-            // Add schema resource if collection has a schema
-            resources.push(Resource {
-                uri: format!("ironbase://schemas/{}", coll_name),
-                name: format!("{} schema", coll_name),
-                description: Some(format!("JSON Schema for collection {}", coll_name)),
-                mime_type: Some("application/schema+json".to_string()),
-            });
-
-            // Add indexes resource
-            resources.push(Resource {
-                uri: format!("ironbase://indexes/{}", coll_name),
-                name: format!("{} indexes", coll_name),
-                description: Some(format!("Index definitions for collection {}", coll_name)),
-                mime_type: Some("application/json".to_string()),
-            });
+        // System collections are not listed (they can still be read if authorized)
+        if coll_name.starts_with("_system.") {
+            continue;
         }
+        resources.push(Resource {
+            uri: format!("ironbase://collections/{}", coll_name),
+            name: coll_name.clone(),
+            description: Some(format!("Collection: {}", coll_name)),
+            mime_type: Some("application/json".to_string()),
+        });
+        resources.push(Resource {
+            uri: format!("ironbase://schemas/{}", coll_name),
+            name: format!("{} schema", coll_name),
+            description: Some(format!("JSON Schema for collection {}", coll_name)),
+            mime_type: Some("application/schema+json".to_string()),
+        });
+        resources.push(Resource {
+            uri: format!("ironbase://indexes/{}", coll_name),
+            name: format!("{} indexes", coll_name),
+            description: Some(format!("Index definitions for collection {}", coll_name)),
+            mime_type: Some("application/json".to_string()),
+        });
     }
 
-    json!({
-        "resources": resources
+    serde_json::to_value(ResourcesListResponse { resources })
+        .unwrap_or_else(|_| json!({"resources": []}))
+}
+
+/// One text content, as `resources/read` returns it
+fn text_content(uri: String, mime_type: &str, text: String) -> Value {
+    serde_json::to_value(ResourcesReadResponse {
+        contents: vec![ResourceContent {
+            uri,
+            mime_type: Some(mime_type.to_string()),
+            text: Some(text),
+        }],
     })
+    .unwrap_or_else(|_| json!({"contents": []}))
 }
 
 /// Read a specific resource by URI
@@ -123,13 +86,11 @@ pub fn read_resource(adapter: &IronBaseAdapter, uri: &str) -> Result<Value, Stri
 fn read_stats_resource(adapter: &IronBaseAdapter) -> Result<Value, String> {
     let stats = adapter.stats();
 
-    Ok(json!({
-        "contents": [{
-            "uri": "ironbase://stats",
-            "mimeType": "application/json",
-            "text": serde_json::to_string_pretty(&stats).unwrap_or_else(|_| "{}".to_string())
-        }]
-    }))
+    Ok(text_content(
+        "ironbase://stats".to_string(),
+        "application/json",
+        serde_json::to_string_pretty(&stats).unwrap_or_else(|_| "{}".to_string()),
+    ))
 }
 
 fn read_collection_resource(adapter: &IronBaseAdapter, name: &str) -> Result<Value, String> {
@@ -149,13 +110,11 @@ fn read_collection_resource(adapter: &IronBaseAdapter, name: &str) -> Result<Val
         "sampleDocument": sample
     });
 
-    Ok(json!({
-        "contents": [{
-            "uri": format!("ironbase://collections/{}", name),
-            "mimeType": "application/json",
-            "text": serde_json::to_string_pretty(&info).unwrap_or_else(|_| "{}".to_string())
-        }]
-    }))
+    Ok(text_content(
+        format!("ironbase://collections/{}", name),
+        "application/json",
+        serde_json::to_string_pretty(&info).unwrap_or_else(|_| "{}".to_string()),
+    ))
 }
 
 fn read_schema_resource(adapter: &IronBaseAdapter, name: &str) -> Result<Value, String> {
@@ -166,25 +125,21 @@ fn read_schema_resource(adapter: &IronBaseAdapter, name: &str) -> Result<Value, 
         None => "null".to_string(),
     };
 
-    Ok(json!({
-        "contents": [{
-            "uri": format!("ironbase://schemas/{}", name),
-            "mimeType": "application/schema+json",
-            "text": schema_text
-        }]
-    }))
+    Ok(text_content(
+        format!("ironbase://schemas/{}", name),
+        "application/schema+json",
+        schema_text,
+    ))
 }
 
 fn read_indexes_resource(adapter: &IronBaseAdapter, name: &str) -> Result<Value, String> {
     let indexes = adapter.list_indexes(name).map_err(|e| e.to_string())?;
 
-    Ok(json!({
-        "contents": [{
-            "uri": format!("ironbase://indexes/{}", name),
-            "mimeType": "application/json",
-            "text": serde_json::to_string_pretty(&indexes).unwrap_or_else(|_| "[]".to_string())
-        }]
-    }))
+    Ok(text_content(
+        format!("ironbase://indexes/{}", name),
+        "application/json",
+        serde_json::to_string_pretty(&indexes).unwrap_or_else(|_| "[]".to_string()),
+    ))
 }
 
 #[cfg(test)]

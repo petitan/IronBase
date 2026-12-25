@@ -10,5 +10,5 @@ mod transport;
 
 pub use client::McpClient;
 pub use error::{McpError, McpResult};
-pub use protocol::{JsonRpcRequest, JsonRpcResponse};
+pub use protocol::{JsonRpcError, JsonRpcRequest, JsonRpcResponse};
 pub use transport::Transport;

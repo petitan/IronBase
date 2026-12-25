@@ -8,6 +8,7 @@ use anyhow::Result;
 use ironbase_mcp_types::params::{
     CountParams, FindParams, IndexListParams, NoParams, SchemaGetParams, VectorSearchParams,
 };
+use ironbase_mcp_types::protocol::{Prompt, PromptsGetResponse, Resource, ResourcesReadResponse};
 use ironbase_mcp_types::responses::{
     BTreeIndexStats, FulltextIndexInfo, FuzzyIndexInfo, IndexListResponse, IndexStatsResponse,
     VectorIndexInfo, VectorSearchHit,
@@ -17,6 +18,7 @@ use ironbase_mcp_types::tools::{
 };
 use ironbase_mcp_types::Tool;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// `sort` with `_id` as its last key (unless `_id` is a key already):
@@ -255,10 +257,46 @@ impl DbWrapper {
             .map_err(|e| anyhow::anyhow!("{}", e))
     }
 
-    /// Get list of available MCP prompts
-    pub async fn prompts_list(&self) -> Result<Vec<Value>> {
+    /// Every prompt of the server (`prompts/list`)
+    pub async fn prompts_list(&self) -> Result<Vec<Prompt>> {
         self.client
             .prompts_list()
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e))
+    }
+
+    /// A prompt's messages, with its arguments (`prompts/get`)
+    pub async fn prompts_get(
+        &self,
+        name: &str,
+        arguments: &BTreeMap<String, String>,
+    ) -> Result<PromptsGetResponse> {
+        self.client
+            .prompts_get(name, arguments)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e))
+    }
+
+    /// Every resource of the server (`resources/list`)
+    pub async fn resources_list(&self) -> Result<Vec<Resource>> {
+        self.client
+            .resources_list()
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e))
+    }
+
+    /// A resource's content (`resources/read`)
+    pub async fn resources_read(&self, uri: &str) -> Result<ResourcesReadResponse> {
+        self.client
+            .resources_read(uri)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e))
+    }
+
+    /// The server's answer time (`ping`)
+    pub async fn ping(&self) -> Result<std::time::Duration> {
+        self.client
+            .ping()
             .await
             .map_err(|e| anyhow::anyhow!("{}", e))
     }

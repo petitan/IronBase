@@ -15,14 +15,6 @@ use serde_json::{json, Value};
 
 /// Get the list of all available prompts for MCP prompts/list
 pub fn get_prompts_list() -> Value {
-    // TEMPORARILY DISABLED - all prompts
-    json!({
-        "prompts": []
-    })
-}
-
-#[allow(dead_code)]
-fn get_prompts_list_full() -> Value {
     json!({
         "prompts": [
             {
@@ -165,5 +157,55 @@ pub fn get_prompt_content(name: &str, arguments: &Value) -> Option<Value> {
         "rhai-scripting" => Some(admin::rhai_scripting()),
 
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironbase_mcp_types::protocol::{PromptsGetResponse, PromptsListResponse};
+
+    fn listed() -> PromptsListResponse {
+        serde_json::from_value(get_prompts_list()).expect("prompts/list parses")
+    }
+
+    #[test]
+    fn test_prompts_list_is_not_empty_and_names_are_unique() {
+        let prompts = listed().prompts;
+        assert_eq!(prompts.len(), 18);
+        let mut names: Vec<&str> = prompts.iter().map(|p| p.name.as_str()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), prompts.len());
+    }
+
+    #[test]
+    fn test_every_listed_prompt_has_content() {
+        for prompt in listed().prompts {
+            let content = get_prompt_content(&prompt.name, &json!({}))
+                .unwrap_or_else(|| panic!("{} has no content", prompt.name));
+            let parsed: PromptsGetResponse = serde_json::from_value(content)
+                .unwrap_or_else(|e| panic!("{}: {}", prompt.name, e));
+            assert!(!parsed.messages.is_empty(), "{}", prompt.name);
+            assert!(parsed.messages.iter().all(|m| m.content.kind == "text"));
+        }
+        assert!(get_prompt_content("nope", &json!({})).is_none());
+    }
+
+    #[test]
+    fn test_discover_schema_takes_sample_size_as_string_or_number() {
+        let text = |args: Value| {
+            let content = get_prompt_content("discover-schema", &args).unwrap();
+            content["messages"][0]["content"]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let as_string = text(json!({"collection": "users", "sample_size": "5"}));
+        assert!(as_string.contains("sampling 5 documents"), "{}", as_string);
+        let as_number = text(json!({"collection": "users", "sample_size": 7}));
+        assert!(as_number.contains("sampling 7 documents"), "{}", as_number);
+        let default = text(json!({"collection": "users"}));
+        assert!(default.contains("sampling 10 documents"), "{}", default);
     }
 }
