@@ -114,37 +114,6 @@ pub(crate) fn compaction_precheck(db_path: &str) -> Result<()> {
     SpaceCheck::new(db_path, data_bytes).ensure(0, "before starting")
 }
 
-/// Test hook: the free space `available_space` reports, one value per call
-/// (the last one repeats), for this thread only
-#[cfg(test)]
-pub(crate) mod test_space {
-    use std::cell::RefCell;
-
-    thread_local! {
-        static QUEUE: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
-    }
-
-    /// Report these values, in order, then the last one forever
-    pub(crate) fn set(values: &[u64]) {
-        QUEUE.with(|q| *q.borrow_mut() = values.iter().rev().copied().collect());
-    }
-
-    pub(crate) fn clear() {
-        QUEUE.with(|q| q.borrow_mut().clear());
-    }
-
-    pub(super) fn next() -> Option<u64> {
-        QUEUE.with(|q| {
-            let mut q = q.borrow_mut();
-            match q.len() {
-                0 => None,
-                1 => q.last().copied(),
-                _ => q.pop(),
-            }
-        })
-    }
-}
-
 /// Compaction configuration
 #[derive(Debug, Clone, Default)]
 pub struct CompactionConfig {
@@ -1146,4 +1115,35 @@ fn write_doc_to_temp(
     }
 
     Ok(new_offset)
+}
+
+/// Test hook: the free space `available_space` reports, one value per call
+/// (the last one repeats), for this thread only
+#[cfg(test)]
+pub(crate) mod test_space {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static QUEUE: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Report these values, in order, then the last one forever
+    pub(crate) fn set(values: &[u64]) {
+        QUEUE.with(|q| *q.borrow_mut() = values.iter().rev().copied().collect());
+    }
+
+    pub(crate) fn clear() {
+        QUEUE.with(|q| q.borrow_mut().clear());
+    }
+
+    pub(super) fn next() -> Option<u64> {
+        QUEUE.with(|q| {
+            let mut q = q.borrow_mut();
+            match q.len() {
+                0 => None,
+                1 => q.last().copied(),
+                _ => q.pop(),
+            }
+        })
+    }
 }
