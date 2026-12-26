@@ -136,7 +136,7 @@ out: {"values":["Győr","Pécs"],"count":2}
 
 ## distinct / array elements
 in:  {"collection":"users","field":"tags"}
-out: {"values":[["rust","db"],[],["go"]],"count":3}
+out: {"values":["rust","db","go"],"count":3}
 
 ## distinct / nested field
 in:  {"collection":"users","field":"address.zip"}
