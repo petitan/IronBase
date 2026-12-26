@@ -336,6 +336,22 @@ impl IronBaseService {
             // Unknown resource: read_resource rejects it
             _ => return Ok(()),
         };
+        self.authorize_as_tool(ctx, tool, args)
+    }
+
+    /// Authorize `resources/list`: it names every visible collection, so it
+    /// needs the same checks as `collection_list`
+    pub fn authorize_resource_list(&self, ctx: &ServiceContext) -> Result<(), String> {
+        self.authorize_as_tool(ctx, "collection_list", serde_json::json!({}))
+    }
+
+    /// The API-key, localhost and ACL checks of calling `tool` with `args`
+    fn authorize_as_tool(
+        &self,
+        ctx: &ServiceContext,
+        tool: &str,
+        args: Value,
+    ) -> Result<(), String> {
         let request = ToolRequest::new(tool, args);
         self.check_api_key(ctx, tool)?;
         self.check_localhost_requirement(ctx, tool)?;
@@ -751,5 +767,32 @@ mod tests {
             .authorize_resource(&external(), "ironbase://collections/users")
             .unwrap_err();
         assert!(err.contains("API key required"), "{err}");
+    }
+
+    /// `resources/list` names every visible collection: it is authorized like
+    /// `collection_list`, so without the required API key it is denied.
+    #[test]
+    fn test_resource_list_is_authorized_like_collection_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = test_service(dir.path());
+        assert!(open.authorize_resource_list(&external()).is_ok());
+        assert!(open
+            .authorize_resource_list(&ServiceContext::localhost())
+            .is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        let keyed = test_service_with_key(dir.path(), true);
+        let err = keyed.authorize_resource_list(&external()).unwrap_err();
+        assert!(err.contains("API key required"), "{err}");
+        assert!(
+            matches!(
+                keyed.execute_tool(
+                    &external(),
+                    &ToolRequest::new("collection_list", serde_json::json!({}))
+                ),
+                ToolResult::AccessDenied(_)
+            ),
+            "collection_list and resources/list must agree"
+        );
     }
 }

@@ -589,10 +589,51 @@ impl FakeServer {
     }
 }
 
+impl FakeServer {
+    /// An MCP method that is not a tool call, logged like one under its
+    /// method name; `respond`/`fail` script it by that name. Unscripted, the
+    /// lists are empty and `ping` answers.
+    fn method(&self, method: &str, params: &Value) -> Result<Value, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((method.to_string(), params.clone()));
+        if let Some(scripted) = self.scripted.lock().unwrap().get(method) {
+            return scripted.clone();
+        }
+        match method {
+            "ping" => Ok(serde_json::json!({})),
+            "tools/list" => Ok(serde_json::json!({"tools": []})),
+            "prompts/list" => Ok(serde_json::json!({"prompts": []})),
+            "resources/list" => Ok(serde_json::json!({"resources": []})),
+            other => Err(format!("Method not found: {}", other)),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl Transport for FakeServer {
     async fn send(&self, request: &JsonRpcRequest) -> McpResult<JsonRpcResponse> {
         let params = request.params.clone().unwrap_or_default();
+        if request.method != "tools/call" {
+            let (result, error) = match self.method(&request.method, &params) {
+                Ok(value) => (Some(value), None),
+                Err(message) => (
+                    None,
+                    Some(crate::mcp::JsonRpcError {
+                        code: -32602,
+                        message,
+                        data: None,
+                    }),
+                ),
+            };
+            return Ok(JsonRpcResponse {
+                jsonrpc: "2.0".to_string(),
+                id: Some(request.id),
+                result,
+                error,
+            });
+        }
         let name = params["name"].as_str().unwrap_or_default();
         let (text, is_error) = match self.call(name, &params["arguments"]) {
             Ok(value) => (value.to_string(), false),

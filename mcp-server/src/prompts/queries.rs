@@ -9,9 +9,10 @@ pub fn discover_schema(arguments: &Value) -> Value {
         .get("collection")
         .and_then(|v| v.as_str())
         .unwrap_or("unknown");
+    // MCP sends prompt arguments as strings; a number is accepted too
     let sample_size = arguments
         .get("sample_size")
-        .and_then(|v| v.as_u64())
+        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()))
         .unwrap_or(10);
 
     json!({

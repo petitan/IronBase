@@ -467,7 +467,7 @@ impl App {
         &mut self,
         db_stats: ironbase_mcp_types::responses::DbStatsResponse,
         tools: Vec<serde_json::Value>,
-        prompts: Vec<serde_json::Value>,
+        prompts: Vec<ironbase_mcp_types::protocol::Prompt>,
     ) {
         if let Some(OpenModal::ServerInfo(state)) = &mut self.open_modal {
             state.update(db_stats, tools, prompts);
@@ -650,6 +650,12 @@ impl App {
         admin_collections_state_mut,
         AdminCollections,
         crate::state::admin::AdminCollectionsState
+    );
+    modal_state!(
+        mcp_browser_state,
+        mcp_browser_state_mut,
+        McpBrowser,
+        crate::state::mcp::McpBrowserState
     );
 
     /// Open a modal of `kind` with an empty state: for the modals without

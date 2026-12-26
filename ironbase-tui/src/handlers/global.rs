@@ -275,5 +275,6 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
         Action::Connect => app.open_connect(None),
         Action::Transaction => app.open_transaction_async().await,
         Action::AdminCollections => super::admin::open_admin_collections(app).await,
+        Action::McpBrowser => super::mcp::open_mcp_browser(app).await,
     }
 }

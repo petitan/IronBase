@@ -84,13 +84,20 @@
 //! `flags` map is ordered by name already). It also pins `acl_cleanup` beside
 //! a hidden collection, whose rules are no orphans.
 //!
+//! The MCP protocol group (`resources/list`, `resources/read`, `prompts/list`,
+//! `prompts/get`, on an eleventh database) records the methods that are not
+//! tool calls, by calling the server's builders directly. The statistics
+//! resource's text (sizes and timings) is replaced by a placeholder. Another
+//! test parses these results with the shared protocol types.
+//!
 //! Regenerate (only for an intended wire-format change):
 //! `UPDATE_GOLDEN=1 cargo test --test response_wire_golden`
 
 use mcp_ironbase::embedding::{CacheConfig, EmbeddingResult};
 use mcp_ironbase::{
-    dispatch_tool, EmbeddingError, EmbeddingManager, EmbeddingProvider, IronBaseAdapter,
-    JobManager, JobType, ServerInfo,
+    dispatch_tool, get_prompt_content, get_prompts_list, get_resources_list, read_resource,
+    EmbeddingError, EmbeddingManager, EmbeddingProvider, IronBaseAdapter, JobManager, JobType,
+    ServerInfo,
 };
 use serde_json::{json, Value};
 use std::fmt::Write;
@@ -512,6 +519,7 @@ fn render() -> String {
     render_maintenance_group(&mut out);
     render_transaction_group(&mut out);
     render_admin_collection_group(&mut out);
+    render_mcp_protocol_group(&mut out);
     out
 }
 
@@ -1797,6 +1805,125 @@ fn render_admin_collection_group(out: &mut String) {
     case!("admin_collection_list", "after drop" => {"admin_key": "golden-admin"});
 }
 
+/// Records one MCP protocol method's result (or error) like a tool case
+fn record_method(
+    out: &mut String,
+    method: &str,
+    label: &str,
+    args: Value,
+    result: Result<Value, String>,
+) {
+    writeln!(out, "## {method} / {label}").unwrap();
+    writeln!(out, "in:  {args}").unwrap();
+    match result {
+        Ok(v) => writeln!(out, "out: {}", serde_json::to_string(&v).unwrap()).unwrap(),
+        Err(e) => writeln!(out, "err: {e}").unwrap(),
+    }
+    out.push('\n');
+}
+
+/// "users" with a document, an index and a schema; "empty" with nothing;
+/// `_system.acl` (an ACL rule, hidden) and `_system.audit` (shown), which
+/// the list leaves out as system collections
+fn render_mcp_protocol_group(out: &mut String) {
+    let (adapter, _dir) = create_test_adapter();
+    std::env::set_var("IRONBASE_ADMIN_KEY", "golden-admin");
+    dispatch_ok(
+        &adapter,
+        "admin_collection_create_system",
+        json!({"collection": "_system.audit", "admin_key": "golden-admin"}),
+    );
+    dispatch_ok(
+        &adapter,
+        "admin_collection_set_flags",
+        json!({"collection": "_system.audit", "hidden": false, "admin_key": "golden-admin"}),
+    );
+    assert!(adapter
+        .list_collections()
+        .contains(&"_system.audit".to_string()));
+    dispatch_ok(
+        &adapter,
+        "insert_one",
+        json!({"collection": "users", "document": {"_id": 1, "name": "Ádám"}}),
+    );
+    dispatch_ok(
+        &adapter,
+        "index_create",
+        json!({"collection": "users", "field": "name"}),
+    );
+    dispatch_ok(
+        &adapter,
+        "schema_set",
+        json!({"collection": "users",
+        "schema": {"type": "object", "required": ["name"]}}),
+    );
+    dispatch_ok(
+        &adapter,
+        "collection_create",
+        json!({"collection": "empty"}),
+    );
+    dispatch_ok(
+        &adapter,
+        "acl_set",
+        json!({"collection": "users",
+        "rules": [{"principal": "anyone:x", "permissions": "read"}]}),
+    );
+
+    record_method(
+        out,
+        "resources/list",
+        "two collections and an ACL",
+        json!({}),
+        Ok(get_resources_list(&adapter)),
+    );
+    for (label, uri) in [
+        ("stats", "ironbase://stats"),
+        ("collection", "ironbase://collections/users"),
+        ("empty collection", "ironbase://collections/empty"),
+        ("schema", "ironbase://schemas/users"),
+        ("no schema", "ironbase://schemas/empty"),
+        ("indexes", "ironbase://indexes/users"),
+        ("missing collection", "ironbase://collections/nope"),
+        ("unknown type", "ironbase://nope/users"),
+        ("other scheme", "http://stats"),
+    ] {
+        let mut result = read_resource(&adapter, uri);
+        if uri == "ironbase://stats" {
+            if let Ok(v) = &mut result {
+                v["contents"][0]["text"] = json!("<stats>");
+            }
+        }
+        record_method(out, "resources/read", label, json!({"uri": uri}), result);
+    }
+
+    record_method(
+        out,
+        "prompts/list",
+        "every prompt",
+        json!({}),
+        Ok(get_prompts_list()),
+    );
+    for (label, name, args) in [
+        (
+            "string argument",
+            "discover-schema",
+            json!({"collection": "users", "sample_size": "3"}),
+        ),
+        ("no argument", "discover-schema", json!({})),
+        ("unknown", "nope", json!({})),
+    ] {
+        let result =
+            get_prompt_content(name, &args).ok_or_else(|| format!("Prompt '{name}' not found"));
+        record_method(
+            out,
+            "prompts/get",
+            label,
+            json!({"name": name, "arguments": args}),
+            result,
+        );
+    }
+}
+
 #[test]
 fn response_wire_format_matches_golden() {
     let actual = render();
@@ -2230,4 +2357,35 @@ fn render_transaction_group(out: &mut String) {
         "after commit and rollback",
         json!({"collection": "t", "sort": {"_id": 1}}),
     );
+}
+
+/// Parses a recorded result, strictly, into `T` and checks that it
+/// serializes back to the same bytes
+fn same_bytes_as<T: serde::de::DeserializeOwned + serde::Serialize>(
+    json: &str,
+) -> Result<(), String> {
+    let parsed: T = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let back = serde_json::to_string(&parsed).unwrap();
+    assert_eq!(back, json, "does not round-trip");
+    Ok(())
+}
+
+/// Every recorded result of the MCP protocol group parses, strictly, into the
+/// shared protocol type and serializes back to the same bytes
+#[test]
+fn mcp_protocol_group_golden_parses_as_the_shared_protocol_types() {
+    use ironbase_mcp_types::protocol::{
+        PromptsGetResponse, PromptsListResponse, ResourcesListResponse, ResourcesReadResponse,
+    };
+
+    let checked = check_golden(|method, json| {
+        Some(match method {
+            "resources/list" => same_bytes_as::<ResourcesListResponse>(json),
+            "resources/read" => same_bytes_as::<ResourcesReadResponse>(json),
+            "prompts/list" => same_bytes_as::<PromptsListResponse>(json),
+            "prompts/get" => same_bytes_as::<PromptsGetResponse>(json),
+            _ => return None,
+        })
+    });
+    assert_eq!(checked, 10);
 }

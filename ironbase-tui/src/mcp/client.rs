@@ -4,8 +4,13 @@ use crate::logging::{redact_arguments, sanitize_for_log};
 use crate::mcp::error::{McpError, McpResult};
 use crate::mcp::protocol::{JsonRpcRequest, JsonRpcResponse, ToolCallResult};
 use crate::mcp::transport::{HttpTransport, StdioTransport, Transport};
+use ironbase_mcp_types::protocol::{
+    Prompt, PromptsGetResponse, PromptsListResponse, Resource, ResourcesListResponse,
+    ResourcesReadResponse,
+};
 use ironbase_mcp_types::Tool;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -229,30 +234,90 @@ impl McpClient {
         Ok(tools)
     }
 
-    /// Get list of available MCP prompts
-    pub async fn prompts_list(&self) -> McpResult<Vec<Value>> {
+    /// Send an MCP method that is not a tool call and parse its result,
+    /// strictly, as `T`; the outcome is logged like a tool call's
+    async fn method<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Option<Value>,
+    ) -> McpResult<T> {
         if !self.initialized {
             return Err(McpError::NotInitialized);
         }
+        let started = Instant::now();
+        let result = self.send_method(method, params).await;
+        log_outcome("mcp method", method, started, &result);
+        result
+    }
 
-        let request = JsonRpcRequest::new("prompts/list", None);
-        let response = self.transport.send(&request).await?;
-
+    async fn send_method<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Option<Value>,
+    ) -> McpResult<T> {
+        let request = JsonRpcRequest::new(method, params.clone());
+        let mut response = self.send_cancellable(&request).await?;
+        // The server restarted and forgot this client: initialize again and
+        // repeat the request once (as for a tool call)
+        if method != "ping"
+            && response
+                .error
+                .as_ref()
+                .is_some_and(|e| e.code == NOT_INITIALIZED)
+        {
+            tracing::info!(
+                method,
+                "server does not know this session: initializing again"
+            );
+            self.handshake().await?;
+            response = self
+                .send_cancellable(&JsonRpcRequest::new(method, params))
+                .await?;
+        }
         if let Some(error) = response.error {
             return Err(McpError::rpc(error.code, error.message));
         }
-
         let result = response
             .result
             .ok_or_else(|| McpError::invalid_response("Missing result in response"))?;
+        serde_json::from_value(result)
+            .map_err(|e| McpError::invalid_response(format!("{}: {}", method, e)))
+    }
 
-        // Extract prompts array
-        let prompts: Vec<Value> = result
-            .get("prompts")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
+    /// Every prompt of the server (`prompts/list`)
+    pub async fn prompts_list(&self) -> McpResult<Vec<Prompt>> {
+        let list: PromptsListResponse = self.method("prompts/list", None).await?;
+        Ok(list.prompts)
+    }
 
-        Ok(prompts)
+    /// A prompt's messages, with its arguments (strings, as MCP sends them)
+    pub async fn prompts_get(
+        &self,
+        name: &str,
+        arguments: &BTreeMap<String, String>,
+    ) -> McpResult<PromptsGetResponse> {
+        let params = serde_json::json!({"name": name, "arguments": arguments});
+        self.method("prompts/get", Some(params)).await
+    }
+
+    /// Every resource of the server (`resources/list`)
+    pub async fn resources_list(&self) -> McpResult<Vec<Resource>> {
+        let list: ResourcesListResponse = self.method("resources/list", None).await?;
+        Ok(list.resources)
+    }
+
+    /// A resource's content (`resources/read`)
+    pub async fn resources_read(&self, uri: &str) -> McpResult<ResourcesReadResponse> {
+        self.method("resources/read", Some(serde_json::json!({"uri": uri})))
+            .await
+    }
+
+    /// Ask the server whether it answers (`ping`); returns the round trip.
+    /// Allowed before `initialize`, so it does not need a handshake.
+    pub async fn ping(&self) -> McpResult<std::time::Duration> {
+        let started = Instant::now();
+        let _: Value = self.send_method("ping", None).await?;
+        Ok(started.elapsed())
     }
 }
 
@@ -334,6 +399,7 @@ mod tests {
                     "code": self.refusal,
                     "message": "refused"
                 }}),
+                "prompts/list" => serde_json::json!({"result": {"prompts": []}}),
                 _ => serde_json::json!({"result": {"content": [
                     {"type": "text", "text": "{\"collections\": [\"users\"]}"}
                 ]}}),
@@ -388,6 +454,58 @@ mod tests {
             error
         );
         assert_eq!(*server.methods.lock().unwrap(), vec!["tools/call"]);
+    }
+
+    /// A method that is not a tool call is repeated after a new handshake too
+    #[tokio::test]
+    async fn test_a_restarted_server_is_initialized_again_for_a_method() {
+        let server = RestartedServer::refusing_with(NOT_INITIALIZED);
+        let client = McpClient::with_transport(server.clone());
+
+        assert_eq!(client.prompts_list().await.unwrap(), vec![]);
+        assert_eq!(
+            *server.methods.lock().unwrap(),
+            vec!["prompts/list", "initialize", "prompts/list"]
+        );
+    }
+
+    /// `ping` is allowed before `initialize`: its error is reported as it is
+    #[tokio::test]
+    async fn test_ping_is_not_retried() {
+        let server = RestartedServer::refusing_with(NOT_INITIALIZED);
+        let client = McpClient::with_transport(server.clone());
+
+        let error = client.ping().await.unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                McpError::Rpc {
+                    code: NOT_INITIALIZED,
+                    ..
+                }
+            ),
+            "{}",
+            error
+        );
+        assert_eq!(*server.methods.lock().unwrap(), vec!["ping"]);
+    }
+
+    /// A result of the wrong shape is an error naming the method, not an
+    /// empty list
+    #[tokio::test]
+    async fn test_a_method_result_is_parsed_strictly() {
+        let server = RestartedServer::refusing_with(-32602);
+        *server.initialized.lock().unwrap() = true;
+        let client = McpClient::with_transport(server.clone());
+
+        let error = client.resources_list().await.unwrap_err();
+
+        assert!(
+            matches!(&error, McpError::InvalidResponse(m) if m.starts_with("resources/list:")),
+            "{}",
+            error
+        );
     }
 
     /// A server that answers a tool call only when told to, and records the

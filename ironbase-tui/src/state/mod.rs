@@ -14,6 +14,7 @@ pub mod fulltext;
 pub mod fuzzy;
 pub mod index;
 pub mod insert;
+pub mod mcp;
 pub mod query;
 pub mod rag;
 pub mod schema;

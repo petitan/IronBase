@@ -203,6 +203,11 @@ pub fn render_ui(frame: &mut Frame, app: &App) {
                     modals::admin::render(frame, frame.area(), state, &theme);
                 }
             }
+            Modal::McpBrowser => {
+                if let Some(state) = app.mcp_browser_state() {
+                    modals::mcp::render(frame, frame.area(), state, &theme);
+                }
+            }
         }
     }
 }

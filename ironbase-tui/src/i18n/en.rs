@@ -170,6 +170,7 @@ impl Messages for En {
             Op::Rename => "Renaming",
             Op::Begin => "Beginning the transaction",
             Op::Commit => "The commit",
+            Op::Read => "Reading",
             Op::SetFlags => "Setting the flag",
         };
         format!("{op} failed: {error}")
@@ -1635,6 +1636,33 @@ impl Messages for En {
             format!("{deleted} of {found} orphan ACL rules deleted: {names}")
         }
     }
+    fn mcp_browser_title(&self) -> &'static str {
+        "MCP resources and prompts"
+    }
+    fn tab_resources(&self) -> &'static str {
+        "Resources"
+    }
+    fn tab_prompts(&self) -> &'static str {
+        "Prompts"
+    }
+    fn no_resources(&self) -> &'static str {
+        "The server offers no resources"
+    }
+    fn no_prompts(&self) -> &'static str {
+        "The server offers no prompts"
+    }
+    fn prompt_arguments_title(&self, name: &str) -> String {
+        format!("Arguments of “{name}” (* required)")
+    }
+    fn argument_required(&self, name: &str) -> String {
+        format!("Required argument: {name}")
+    }
+    fn label_ping(&self) -> &'static str {
+        "Ping"
+    }
+    fn ping_ms(&self, ms: f64) -> String {
+        format!("{ms:.1} ms")
+    }
     fn code_preview_title(&self) -> &'static str {
         "Code preview"
     }
@@ -2370,6 +2398,7 @@ impl Messages for En {
             Action::FuzzySearch => "Fuzzy (similarity) search",
             Action::Transaction => "Transaction (begin, commit, roll back)",
             Action::AdminCollections => "Administer collections (hidden, protected)",
+            Action::McpBrowser => "MCP resources and prompts",
             Action::BulkWrite => "Bulk write (update/delete/insert_many, upsert)",
             Action::Indexes => "Index management",
             Action::Query => "Query (JSON)",

@@ -801,7 +801,8 @@ impl IronBaseAdapter {
                         Err(e) => {
                             tracing::warn!(
                                 "Failed to list B-tree indexes for collection '{}': {}",
-                                name, e
+                                name,
+                                e
                             );
                             None
                         }
@@ -816,14 +817,16 @@ impl IronBaseAdapter {
                         Err(e) => {
                             tracing::warn!(
                                 "Failed to list vector indexes for collection '{}': {}",
-                                name, e
+                                name,
+                                e
                             );
                             None
                         }
                     })
                     .unwrap_or_default();
 
-                let vector_count: usize = vector_index_list.iter().map(|idx| idx.vector_count).sum();
+                let vector_count: usize =
+                    vector_index_list.iter().map(|idx| idx.vector_count).sum();
 
                 let vector_indexes: Vec<DbStatsVectorIndex> = vector_index_list
                     .iter()

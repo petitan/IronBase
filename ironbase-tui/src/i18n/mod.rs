@@ -639,6 +639,17 @@ pub trait Messages: Sync + sealed::Sealed {
     fn confirm_acl_cleanup(&self) -> &'static str;
     /// `acl_cleanup`: the orphans found and deleted, and their collections
     fn acl_cleanup_done(&self, found: usize, deleted: usize, collections: &[String]) -> String;
+    // MCP resources and prompts browser, `ping`
+    fn mcp_browser_title(&self) -> &'static str;
+    fn tab_resources(&self) -> &'static str;
+    fn tab_prompts(&self) -> &'static str;
+    fn no_resources(&self) -> &'static str;
+    fn no_prompts(&self) -> &'static str;
+    /// The prompt argument inputs' title
+    fn prompt_arguments_title(&self, name: &str) -> String;
+    fn argument_required(&self, name: &str) -> String;
+    fn label_ping(&self) -> &'static str;
+    fn ping_ms(&self, ms: f64) -> String;
     fn code_preview_title(&self) -> &'static str;
     /// The script a confirmation is about
     fn script_name_line(&self, name: &str) -> String;
@@ -982,6 +993,7 @@ pub enum Op {
     Begin,
     Commit,
     SetFlags,
+    Read,
 }
 
 #[cfg(test)]
@@ -1092,6 +1104,7 @@ mod tests {
             Op::CheckUpdate,
             Op::Rename,
             Op::SetFlags,
+            Op::Read,
         ];
         let mut seen = std::collections::HashSet::new();
         for op in ops {

@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Tuti TUI: MCP resources, prompts and ping (tuti-tui 0.3.536)
+
+- `a` then `p` (or `m` in the server info) opens the MCP browser: the server's resources and prompts in two tabs
+  (`Tab`). `Enter` reads a resource (`resources/read`) or gets a prompt (`prompts/get`); a prompt that takes
+  arguments asks for them first, one input each, and refuses to send while a required one is empty (an empty
+  optional one is left out). The text scrolls (`j`/`k`, PgUp/PgDn, `g`/`G`) and `y` copies it.
+- The server info shows the `ping` round trip and the prompts as typed results.
+- The client sends these methods through one typed path: the result is parsed strictly (a wrong shape is an
+  error naming the method, not an empty list), and a server that restarted is initialized again once, as for a
+  tool call (not for `ping`, which needs no handshake).
+
+### Changed — MCP server: resources and prompts listed again (mcp-server 1.0.717)
+
+- `resources/list` and `prompts/list` answered with empty lists since January 2026 ("temporarily disabled", with
+  no reason recorded), while `resources/read` and `prompts/get` worked. Both list again: the 18 prompts, and the
+  database statistics plus, for each visible, non-system collection (sorted by name), its overview, schema and
+  indexes. Over HTTP, `resources/list` needs the same rights as `collection_list` (API key, ACL), since it names
+  the collections. The results have shared types (`ironbase_mcp_types::protocol`), pinned by the wire-format
+  golden test.
+
+### Fixed — MCP server: `discover-schema` prompt's `sample_size` (mcp-server 1.0.717)
+
+- MCP sends prompt arguments as strings, but `sample_size` was read only as a number, so `"5"` fell back to 10. A
+  numeric string is accepted now; a number still is.
+
 ### Added — Tuti TUI: collection administration and ACL cleanup (tuti-tui 0.3.535)
 
 - `a` then `a` opens the collection administration modal (`admin_collection_*`): every collection, the hidden ones

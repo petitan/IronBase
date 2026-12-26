@@ -2178,3 +2178,59 @@ err: CollectionNotFound Collection 'users' not found
 in:  {"admin_key":"golden-admin"}
 out: {"collections":["_system.acl","_system.api_keys","_system.audit","_system.listeners","_system.script_versions","_system.scripts"],"count":6,"flags":{"_system.acl":{"is_system":true,"protected":true,"hidden":true},"_system.api_keys":{"is_system":true,"protected":true,"hidden":true},"_system.audit":{"is_system":false,"protected":false,"hidden":false},"_system.listeners":{"is_system":true,"protected":true,"hidden":true},"_system.script_versions":{"is_system":true,"protected":true,"hidden":true},"_system.scripts":{"is_system":true,"protected":true,"hidden":true}}}
 
+## resources/list / two collections and an ACL
+in:  {}
+out: {"resources":[{"uri":"ironbase://stats","name":"Database Statistics","description":"Overall database statistics and metrics","mimeType":"application/json"},{"uri":"ironbase://collections/empty","name":"empty","description":"Collection: empty","mimeType":"application/json"},{"uri":"ironbase://schemas/empty","name":"empty schema","description":"JSON Schema for collection empty","mimeType":"application/schema+json"},{"uri":"ironbase://indexes/empty","name":"empty indexes","description":"Index definitions for collection empty","mimeType":"application/json"},{"uri":"ironbase://collections/users","name":"users","description":"Collection: users","mimeType":"application/json"},{"uri":"ironbase://schemas/users","name":"users schema","description":"JSON Schema for collection users","mimeType":"application/schema+json"},{"uri":"ironbase://indexes/users","name":"users indexes","description":"Index definitions for collection users","mimeType":"application/json"}]}
+
+## resources/read / stats
+in:  {"uri":"ironbase://stats"}
+out: {"contents":[{"uri":"ironbase://stats","mimeType":"application/json","text":"<stats>"}]}
+
+## resources/read / collection
+in:  {"uri":"ironbase://collections/users"}
+out: {"contents":[{"uri":"ironbase://collections/users","mimeType":"application/json","text":"{\n  \"collection\": \"users\",\n  \"documentCount\": 1,\n  \"sampleDocument\": {\n    \"_id\": 1,\n    \"name\": \"Ádám\"\n  }\n}"}]}
+
+## resources/read / empty collection
+in:  {"uri":"ironbase://collections/empty"}
+out: {"contents":[{"uri":"ironbase://collections/empty","mimeType":"application/json","text":"{\n  \"collection\": \"empty\",\n  \"documentCount\": 0,\n  \"sampleDocument\": null\n}"}]}
+
+## resources/read / schema
+in:  {"uri":"ironbase://schemas/users"}
+out: {"contents":[{"uri":"ironbase://schemas/users","mimeType":"application/schema+json","text":"{\n  \"type\": \"object\",\n  \"required\": [\n    \"name\"\n  ]\n}"}]}
+
+## resources/read / no schema
+in:  {"uri":"ironbase://schemas/empty"}
+out: {"contents":[{"uri":"ironbase://schemas/empty","mimeType":"application/schema+json","text":"null"}]}
+
+## resources/read / indexes
+in:  {"uri":"ironbase://indexes/users"}
+out: {"contents":[{"uri":"ironbase://indexes/users","mimeType":"application/json","text":"[\n  \"users_id\",\n  \"users_name\"\n]"}]}
+
+## resources/read / missing collection
+in:  {"uri":"ironbase://collections/nope"}
+err: Collection 'nope' not found
+
+## resources/read / unknown type
+in:  {"uri":"ironbase://nope/users"}
+err: Unknown resource type in URI: ironbase://nope/users
+
+## resources/read / other scheme
+in:  {"uri":"http://stats"}
+err: Invalid resource URI: http://stats. Must start with ironbase://
+
+## prompts/list / every prompt
+in:  {}
+out: {"prompts":[{"name":"best-practices","description":"Guidelines for safe, efficient database operations to avoid context overflow.","arguments":[]},{"name":"discover-schema","description":"Analyze a collection's structure by examining sample documents","arguments":[{"name":"collection","description":"The collection name to analyze","required":true},{"name":"sample_size","description":"Number of documents to sample (default: 10)","required":false}]},{"name":"query-operators","description":"Reference guide for all IronBase query operators with examples","arguments":[]},{"name":"aggregation-guide","description":"Guide for building aggregation pipelines with $match, $group, $project, $sort","arguments":[]},{"name":"aggregation-limits","description":"Guide for aggregation memory limits and OOM prevention","arguments":[]},{"name":"query-examples","description":"Common query patterns and examples","arguments":[{"name":"category","description":"Query category: 'crud', 'aggregation', 'indexes', or 'all'","required":false}]},{"name":"date-query","description":"Help building date range queries from natural language","arguments":[{"name":"date_expression","description":"Natural language date expression","required":true},{"name":"date_field","description":"Name of the date field in documents","required":true}]},{"name":"wildcard-operator","description":"Guide for using $** recursive descent wildcard operator","arguments":[]},{"name":"schema-validation","description":"Guide for JSON schema validation on collections","arguments":[{"name":"collection","description":"The collection name","required":true}]},{"name":"index-optimization","description":"Guide for optimizing queries with indexes","arguments":[{"name":"collection","description":"The collection to analyze","required":true}]},{"name":"transaction-guide","description":"Guide for ACID transactions with begin, commit, rollback","arguments":[]},{"name":"rhai-scripting","description":"Guide for writing Rhai scripts","arguments":[]},{"name":"fuzzy-search","description":"Guide for fuzzy text search algorithms","arguments":[{"name":"field","description":"The field name to search","required":false}]},{"name":"fulltext-search","description":"Guide for full-text search with TF-IDF","arguments":[{"name":"language","description":"Language for stemming","required":false}]},{"name":"acl-guide","description":"Guide for Access Control Lists","arguments":[]},{"name":"database-admin","description":"Guide for database administration","arguments":[]},{"name":"security-guide","description":"Comprehensive security guide","arguments":[]},{"name":"listener-config","description":"Guide for HTTP/HTTPS listener configuration","arguments":[]}]}
+
+## prompts/get / string argument
+in:  {"name":"discover-schema","arguments":{"collection":"users","sample_size":"3"}}
+out: {"messages":[{"role":"user","content":{"type":"text","text":"Analyze the schema of the 'users' collection by sampling 3 documents.\n\nUse the 'find' tool to retrieve sample documents:\n```json\n{\n\"collection\": \"users\",\n\"query\": {},\n\"limit\": 3\n}\n```\n\nThen provide a summary including:\n1. All field names and their types\n2. Nested object structure\n3. Array fields and their element types\n4. Optional vs required fields (based on presence)\n5. Suggested indexes based on likely query patterns"}}]}
+
+## prompts/get / no argument
+in:  {"name":"discover-schema","arguments":{}}
+out: {"messages":[{"role":"user","content":{"type":"text","text":"Analyze the schema of the 'unknown' collection by sampling 10 documents.\n\nUse the 'find' tool to retrieve sample documents:\n```json\n{\n\"collection\": \"unknown\",\n\"query\": {},\n\"limit\": 10\n}\n```\n\nThen provide a summary including:\n1. All field names and their types\n2. Nested object structure\n3. Array fields and their element types\n4. Optional vs required fields (based on presence)\n5. Suggested indexes based on likely query patterns"}}]}
+
+## prompts/get / unknown
+in:  {"name":"nope","arguments":{}}
+err: Prompt 'nope' not found
+

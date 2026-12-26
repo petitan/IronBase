@@ -7177,3 +7177,290 @@ async fn test_admin_drop_failure_is_shown() {
     assert!(error.starts_with("Törlés sikertelen"), "{error}");
     assert!(error.contains("not found"), "{error}");
 }
+
+/// The MCP browser over scripted lists: two resources, a prompt without
+/// arguments and one with a required and an optional argument
+async fn mcp_browser_app(server: &Arc<FakeServer>) -> App {
+    server.respond(
+        "resources/list",
+        json!({"resources": [
+            {"uri": "ironbase://stats", "name": "Database Statistics",
+                "description": "Overall database statistics and metrics",
+                "mimeType": "application/json"},
+            {"uri": "ironbase://collections/users", "name": "users",
+                "description": "Collection: users", "mimeType": "application/json"},
+        ]}),
+    );
+    server.respond(
+        "prompts/list",
+        json!({"prompts": [
+            {"name": "best-practices", "description": "Guidelines for safe operations",
+                "arguments": []},
+            {"name": "discover-schema", "description": "Analyze a collection's structure",
+                "arguments": [
+                    {"name": "collection", "description": "The collection name", "required": true},
+                    {"name": "sample_size", "description": "Documents to sample", "required": false},
+                ]},
+        ]}),
+    );
+    let mut app = app_with_server(server).await;
+    crate::handlers::open_mcp_browser(&mut app).await;
+    app
+}
+
+fn prompt_result(text: &str) -> Value {
+    json!({"messages": [{"role": "user", "content": {"type": "text", "text": text}}]})
+}
+
+#[tokio::test]
+async fn test_mcp_browser_lists_the_resources_and_the_prompts() {
+    let server = two_collections();
+    let mut app = mcp_browser_app(&server).await;
+
+    assert_eq!(app.modal(), Some(Modal::McpBrowser));
+    assert_eq!(server.calls_to("resources/list").len(), 1);
+    assert_eq!(server.calls_to("prompts/list").len(), 1);
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("Erőforrások (2)"), "{screen}");
+    assert!(screen.contains("Promptok (2)"), "{screen}");
+    assert!(
+        line_with(&screen, "▶ Database Statistics").contains("ironbase://stats"),
+        "{screen}"
+    );
+    // (the main pane behind lists `users` too)
+    assert!(
+        line_with(&screen, "ironbase://collections/users").contains("  users "),
+        "{screen}"
+    );
+
+    press(&mut app, KeyCode::Tab).await;
+    let screen = render_to_string(&app, 120, 30);
+    assert!(
+        line_with(&screen, "▶ best-practices").contains("Guidelines for safe operations"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Char('j')).await;
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("▶ discover-schema"), "{screen}");
+}
+
+#[tokio::test]
+async fn test_mcp_browser_reads_the_selected_resource() {
+    let server = two_collections();
+    server.respond(
+        "resources/read",
+        json!({"contents": [{"uri": "ironbase://collections/users",
+            "mimeType": "application/json", "text": "{\n  \"documentCount\": 4\n}"}]}),
+    );
+    let mut app = mcp_browser_app(&server).await;
+
+    press(&mut app, KeyCode::Char('j')).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("resources/read"),
+        vec![json!({"uri": "ironbase://collections/users"})]
+    );
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("ironbase://collections/users"), "{screen}");
+    assert!(screen.contains("\"documentCount\": 4"), "{screen}");
+    assert!(screen.contains("[y] "), "{screen}");
+
+    // Esc goes back to the list, the selection kept
+    press(&mut app, KeyCode::Esc).await;
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("▶ users"), "{screen}");
+    assert_eq!(app.modal(), Some(Modal::McpBrowser));
+}
+
+#[tokio::test]
+async fn test_mcp_browser_gets_a_prompt_without_arguments_at_once() {
+    let server = two_collections();
+    server.respond(
+        "prompts/get",
+        prompt_result("# Best practices\nCount first."),
+    );
+    let mut app = mcp_browser_app(&server).await;
+
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("prompts/get"),
+        vec![json!({"name": "best-practices", "arguments": {}})]
+    );
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("[user]"), "{screen}");
+    assert!(screen.contains("Count first."), "{screen}");
+}
+
+#[tokio::test]
+async fn test_mcp_browser_asks_for_the_prompt_arguments() {
+    let server = two_collections();
+    server.respond(
+        "prompts/get",
+        prompt_result("Analyze the schema of 'users'"),
+    );
+    let mut app = mcp_browser_app(&server).await;
+
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char('j')).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    let screen = render_to_string(&app, 120, 30);
+    assert!(
+        screen.contains("„discover-schema” argumentumai"),
+        "{screen}"
+    );
+    assert!(
+        line_with(&screen, "collection*:").contains("The collection name"),
+        "{screen}"
+    );
+    assert!(line_with(&screen, "sample_size:").contains("Documents to sample"));
+
+    // The required argument is empty: nothing is sent
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("prompts/get").is_empty());
+    let screen = render_to_string(&app, 120, 30);
+    assert!(
+        screen.contains("Kötelező argumentum: collection"),
+        "{screen}"
+    );
+
+    // `j` is typed into the field, not a navigation key; the optional
+    // argument is left out while empty
+    type_text(&mut app, "jobs").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("prompts/get"),
+        vec![json!({"name": "discover-schema", "arguments": {"collection": "jobs"}})]
+    );
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("Analyze the schema of 'users'"), "{screen}");
+
+    // Back on the list, again with both: each as a string
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Enter).await;
+    type_text(&mut app, "users").await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "5").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("prompts/get")[1],
+        json!({"name": "discover-schema",
+            "arguments": {"collection": "users", "sample_size": "5"}})
+    );
+}
+
+#[tokio::test]
+async fn test_mcp_browser_failures_are_shown() {
+    let server = two_collections();
+    server.fail("resources/read", "Unknown resource type in URI");
+    let mut app = mcp_browser_app(&server).await;
+
+    press(&mut app, KeyCode::Enter).await;
+
+    let state = app.mcp_browser_state().unwrap();
+    assert_eq!(state.view, crate::state::mcp::McpView::List);
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.starts_with("Az olvasás sikertelen"), "{error}");
+    assert!(error.contains("Unknown resource type"), "{error}");
+
+    server.fail("prompts/list", "boom");
+    press(&mut app, KeyCode::Char('r')).await;
+    let error = app.mcp_browser_state().unwrap().error.clone();
+    assert!(
+        error
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("prompts/list:"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_mcp_browser_content_scrolls_within_its_lines() {
+    let server = two_collections();
+    let text: Vec<String> = (1..=60).map(|i| format!("line {i}")).collect();
+    server.respond("prompts/get", prompt_result(&text.join("\n")));
+    let mut app = mcp_browser_app(&server).await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    press(&mut app, KeyCode::Char('j')).await;
+    press(&mut app, KeyCode::PageDown).await;
+    assert_eq!(app.mcp_browser_state().unwrap().scroll, 11);
+    press(&mut app, KeyCode::Char('G')).await;
+    // "[user]" + 60 lines: the last line on top at most
+    assert_eq!(app.mcp_browser_state().unwrap().scroll, 60);
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("line 60"), "{screen}");
+    press(&mut app, KeyCode::Char('g')).await;
+    assert_eq!(app.mcp_browser_state().unwrap().scroll, 0);
+}
+
+#[tokio::test]
+async fn test_mcp_browser_fits_a_small_terminal() {
+    let server = two_collections();
+    let app = mcp_browser_app(&server).await;
+    let screen = render_to_string(&app, 80, 24);
+    assert!(screen.contains("Erőforrások (2)"), "{screen}");
+    assert!(screen.contains("▶ Database Statistics"), "{screen}");
+    assert!(screen.contains("[Esc]"), "{screen}");
+}
+
+#[tokio::test]
+async fn test_mcp_browser_from_the_actions_menu_and_the_server_info() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    let screen = render_to_string(&app, 100, 40);
+    assert!(screen.contains("MCP-erőforrások és promptok"), "{screen}");
+    press(&mut app, KeyCode::Char('p')).await;
+    assert_eq!(app.modal(), Some(Modal::McpBrowser));
+
+    press(&mut app, KeyCode::Esc).await;
+    server.respond("db_stats", wire(DB_STATS));
+    shift(&mut app, 'I').await;
+    let screen = render_to_string(&app, 140, 45);
+    assert!(
+        screen.contains("[m] MCP-erőforrások és promptok"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Char('m')).await;
+    assert_eq!(app.modal(), Some(Modal::McpBrowser));
+}
+
+#[tokio::test]
+async fn test_server_info_shows_the_ping_and_the_prompts() {
+    let server = two_collections();
+    server.respond("db_stats", wire(DB_STATS));
+    server.respond(
+        "prompts/list",
+        json!({"prompts": [{"name": "acl-guide", "description": "ACL rules", "arguments": []}]}),
+    );
+    let mut app = app_with_server(&server).await;
+
+    shift(&mut app, 'I').await;
+
+    assert_eq!(server.calls_to("ping").len(), 1);
+    let screen = render_to_string(&app, 140, 60);
+    assert!(
+        line_with(&screen, &format!("{}:", t().label_ping())).contains(" ms"),
+        "{screen}"
+    );
+    assert!(
+        line_with(&screen, "acl-guide").contains("ACL rules"),
+        "{screen}"
+    );
+
+    // A failed ping is shown in its row; the rest of the modal stays
+    server.fail("ping", "no answer");
+    press(&mut app, KeyCode::Char('r')).await;
+    let screen = render_to_string(&app, 140, 60);
+    assert!(
+        line_with(&screen, &format!("{}:", t().label_ping())).contains("no answer"),
+        "{screen}"
+    );
+    assert!(screen.contains("acl-guide"), "{screen}");
+}
