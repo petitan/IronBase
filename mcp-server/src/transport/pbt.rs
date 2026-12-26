@@ -1,5 +1,5 @@
 //! P8 (property-based testing plan): random JSON-RPC requests for the
-//! transport handlers (stdio `HandlerContext` and the HTTP handler), and the
+//! MCP handlers (the rmcp `IronBaseMcp` and the HTTP handler), and the
 //! answer every request must get.
 
 use super::{McpRequest, McpResponse};

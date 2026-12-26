@@ -1,6 +1,6 @@
 [package]
 name = "mcp-ironbase-server"
-version = "1.0.719"
+version = "1.0.720"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -26,6 +26,9 @@ tower-http = { version = "0.5", features = ["trace", "cors"] }
 # TLS support (using ring for better Windows compatibility - no cmake required)
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2"
+
+# MCP protocol: the official Rust SDK
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io"] }
 
 # Configuration
 toml = { workspace = true }
