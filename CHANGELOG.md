@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — MCP server: HTTP on `rmcp` Streamable HTTP; clients must send the Streamable HTTP headers (R2; ironbase-core 0.3.540, mcp-server 1.0.721)
+
+- **Breaking for HTTP clients:** `/mcp` is the MCP Streamable HTTP transport of `rmcp`. A POST must
+  send `Accept: application/json, text/event-stream` (else 406) and, after the handshake, the
+  `MCP-Protocol-Version` header; 2026-07-28 requests also send `Mcp-Method` (and `Mcp-Name` for
+  tool calls). The TUI and `ironbase-bridge` are updated in the next steps (R3, R4) and released
+  together with the server.
+- Same handler as stdio (`mcp_server::IronBaseMcp`), with the service backend: the API key
+  (`Authorization: Bearer`, else the tool's `api_key` argument), the localhost-only tools, the ACL,
+  the resource authorization (-32001) and the tool time limit (-32008) work as before; the
+  `admin_*` tools are listed only for localhost callers.
+- Every request is stateless (no `Mcp-Session-Id`): one JSON answer per POST. Protocols
+  `2024-11-05` to `2026-07-28`. A client that goes away cancels its running tool.
+- The `Host` header is not validated, as before (rmcp's DNS-rebinding check is off); the listeners
+  and the ACL decide who may connect.
+- Removed: the hand-written HTTP JSON-RPC dispatch (`http_server/handler.rs`, `client.rs`,
+  `response.rs`, `state.rs`), the per-client `initialize` tracking, the request tracker
+  (`cancellation.rs`), the JSON-RPC types (`transport/`) and the unused `tower 0.4` and
+  `tower-http` dependencies. `tests/e2e_smoke.sh` sends the new headers.
+
 ### Changed — MCP server: stdio on the official Rust SDK (`rmcp` 3.17), protocol 2026-07-28 (R1; ironbase-core 0.3.539, mcp-server 1.0.720)
 
 - The stdio transport runs on `rmcp`, which owns the protocol: JSON-RPC framing, the lifecycle,
@@ -25,8 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A message that is not a typed MCP request (for example, `params` that is not an object) gets an
   id-less `Invalid request` (-32600). The session continues.
 - Removed: the hand-written stdio JSON-RPC loop (`main.rs`) and its duplicate `HandlerContext`
-  (`transport/handler.rs`), replaced by one handler, `mcp_server::IronBaseMcp`. The HTTP transport
-  follows in the next step (R2).
+  (`transport/handler.rs`), replaced by one handler, `mcp_server::IronBaseMcp`.
 
 ### Fixed — `find_with_hint` answers when the filter cannot use the hinted index (#325; ironbase-core 0.3.538, mcp-server 1.0.719)
 
