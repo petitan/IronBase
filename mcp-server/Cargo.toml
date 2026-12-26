@@ -1,6 +1,6 @@
 [package]
 name = "mcp-ironbase-server"
-version = "1.0.718"
+version = "1.0.719"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true

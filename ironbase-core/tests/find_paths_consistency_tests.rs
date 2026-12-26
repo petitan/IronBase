@@ -192,10 +192,14 @@ fn find_with_hint_matches_unhinted_find() {
         );
         assert!(!hinted.is_empty(), "{q}");
     }
-    // An operator the index cannot serve is an explicit error, not [].
-    assert!(coll
-        .find_with_hint(&json!({"a": {"$ne": 1}}), &a_idx)
-        .is_err());
+    // An operator the index cannot serve answers like the unhinted find,
+    // not [] and not an error (MongoDB; #325)
+    let ne = json!({"a": {"$ne": 1}});
+    assert_eq!(
+        ids(&coll.find_with_hint(&ne, &a_idx).unwrap()),
+        ids(&coll.find(&ne).unwrap())
+    );
+    assert_eq!(ids(&coll.find(&ne).unwrap()), vec![2, 3]);
 }
 
 /// File storage: an empty collection next to one with documents. Its scan
