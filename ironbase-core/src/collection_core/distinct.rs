@@ -92,21 +92,19 @@ impl<S: Storage + RawStorage> CollectionCore<S> {
         // e.g., {"_id": "123"} should match DocumentId::Int(123)
         if let Some(doc_id) = Self::extract_id_query(query_json) {
             // Try original ID first
+            let mut collector = DistinctCollector::new(max_bytes);
             if let Some(doc) = self.read_document_by_id(&doc_id)? {
                 // PERF: Direct Value→Document conversion (no serialization)
                 let document = Document::from_value_owned(doc)?;
-                let values: Vec<Value> = document.get_all(field).into_iter().cloned().collect();
-                return Ok(values);
-            }
-            // Try normalized version (string "123" → int 123)
-            if let Some(normalized) = Self::normalize_document_id(&doc_id) {
+                collector.add_document(&document, field)?;
+            } else if let Some(normalized) = Self::normalize_document_id(&doc_id) {
+                // Try normalized version (string "123" → int 123)
                 if let Some(doc) = self.read_document_by_id(&normalized)? {
                     let document = Document::from_value_owned(doc)?;
-                    let values: Vec<Value> = document.get_all(field).into_iter().cloned().collect();
-                    return Ok(values);
+                    collector.add_document(&document, field)?;
                 }
             }
-            return Ok(Vec::new());
+            return Ok(collector.values);
         }
 
         // INDEX-BASED OPTIMIZATION: use index to get distinct values without loading documents
@@ -139,14 +137,9 @@ impl<S: Storage + RawStorage> CollectionCore<S> {
             deadline,
         )?;
 
-        // Collect distinct values with cancellation checks
-        // hash → indexes into distinct_values with that hash
-        let mut seen: HashMap<u64, Vec<usize>> = HashMap::new();
-        let mut distinct_values = Vec::new();
-        let mut total_bytes: usize = 0;
-
+        let mut collector = DistinctCollector::new(max_bytes);
         let estimated_unique = doc_ids.len().min(MAX_ESTIMATED_UNIQUE);
-        distinct_values.try_reserve(estimated_unique).map_err(|e| {
+        collector.values.try_reserve(estimated_unique).map_err(|e| {
             IronBaseError::OutOfMemory(format!(
                 "Cannot allocate for ~{} distinct values ({}). \
                 Solutions: 1) Use indexed distinct, 2) Add a query filter, 3) Increase system memory.",
@@ -162,41 +155,11 @@ impl<S: Storage + RawStorage> CollectionCore<S> {
 
             if let Some(doc) = self.read_document_by_id(doc_id)? {
                 let document = Document::from_value_owned(doc)?;
-
-                for field_value in document.get_all(field) {
-                    let value_hash = crate::value_utils::value_hash(field_value);
-
-                    if is_new_distinct(&mut seen, &distinct_values, value_hash, field_value) {
-                        total_bytes = total_bytes
-                            .saturating_add(crate::find_options::estimate_json_size(field_value));
-                        if total_bytes > max_bytes {
-                            return Err(distinct_limit_error(distinct_values.len(), max_bytes));
-                        }
-                        // Dynamic memory check every N new distinct values
-                        if distinct_values.len() % MEMORY_CHECK_INTERVAL == 0
-                            && !distinct_values.is_empty()
-                        {
-                            distinct_values
-                                .try_reserve(MEMORY_CHECK_INTERVAL)
-                                .map_err(|e| {
-                                    IronBaseError::OutOfMemory(format!(
-                                        "Out of memory at {} distinct values ({}). \
-                                    Consider using a more restrictive query filter.",
-                                        distinct_values.len(),
-                                        e
-                                    ))
-                                })?;
-                        }
-                        seen.entry(value_hash)
-                            .or_default()
-                            .push(distinct_values.len());
-                        distinct_values.push(field_value.clone());
-                    }
-                }
+                collector.add_document(&document, field)?;
             }
         }
 
-        Ok(distinct_values)
+        Ok(collector.values)
     }
 
     /// Try to get distinct values using an index on the field
@@ -262,6 +225,75 @@ impl<S: Storage + RawStorage> CollectionCore<S> {
 
         // No suitable index found
         Ok(None)
+    }
+}
+
+/// The values `distinct` takes from a document: as MongoDB, an array gives
+/// its elements, one level deep (a nested array is one value, an empty
+/// array none), on a top-level and a dotted path alike (#322)
+fn distinct_values_of<'a>(document: &'a Document, field: &str) -> Vec<&'a Value> {
+    let mut values = Vec::new();
+    for value in document.get_all(field) {
+        match value {
+            Value::Array(items) => values.extend(items.iter()),
+            other => values.push(other),
+        }
+    }
+    values
+}
+
+/// The distinct values collected so far, within the byte limit
+struct DistinctCollector {
+    /// hash → indexes into `values` with that hash
+    seen: HashMap<u64, Vec<usize>>,
+    values: Vec<Value>,
+    total_bytes: usize,
+    max_bytes: usize,
+}
+
+impl DistinctCollector {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            seen: HashMap::new(),
+            values: Vec::new(),
+            total_bytes: 0,
+            max_bytes,
+        }
+    }
+
+    /// Add the document's new distinct values of `field`
+    fn add_document(&mut self, document: &Document, field: &str) -> Result<()> {
+        for field_value in distinct_values_of(document, field) {
+            let value_hash = crate::value_utils::value_hash(field_value);
+            if !is_new_distinct(&mut self.seen, &self.values, value_hash, field_value) {
+                continue;
+            }
+            self.total_bytes = self
+                .total_bytes
+                .saturating_add(crate::find_options::estimate_json_size(field_value));
+            if self.total_bytes > self.max_bytes {
+                return Err(distinct_limit_error(self.values.len(), self.max_bytes));
+            }
+            // Dynamic memory check every N new distinct values
+            if self.values.len() % MEMORY_CHECK_INTERVAL == 0 && !self.values.is_empty() {
+                self.values
+                    .try_reserve(MEMORY_CHECK_INTERVAL)
+                    .map_err(|e| {
+                        IronBaseError::OutOfMemory(format!(
+                            "Out of memory at {} distinct values ({}). \
+                            Consider using a more restrictive query filter.",
+                            self.values.len(),
+                            e
+                        ))
+                    })?;
+            }
+            self.seen
+                .entry(value_hash)
+                .or_default()
+                .push(self.values.len());
+            self.values.push(field_value.clone());
+        }
+        Ok(())
     }
 }
 
@@ -356,5 +388,61 @@ mod tests {
             }
         }
         assert_eq!(values, vec![json!("a"), json!("b"), json!(1)]);
+    }
+    fn sorted(mut values: Vec<Value>) -> Vec<Value> {
+        values.sort_by_key(|v| v.to_string());
+        values
+    }
+
+    /// #322: as MongoDB, an array value gives its elements (one level: a
+    /// nested array is one value), an empty array gives nothing — on the
+    /// scan, the `_id` and the dotted path, with or without an index
+    #[test]
+    fn distinct_takes_the_elements_of_an_array() {
+        let db = DatabaseCore::<MemoryStorage>::open_memory().unwrap();
+        let docs = [
+            json!({"_id": 1, "tags": ["rust", "db"], "items": [{"n": ["a", "b"]}, {"n": "c"}]}),
+            json!({"_id": 2, "tags": [], "items": []}),
+            json!({"_id": 3, "tags": ["go", ["x", "y"], "rust"]}),
+            json!({"_id": 4, "tags": "solo"}),
+        ];
+        for doc in docs {
+            let fields: HashMap<String, Value> = serde_json::from_value(doc).unwrap();
+            db.insert_one("c", fields).unwrap();
+        }
+        let coll = db.collection("c").unwrap();
+        let tags = vec![
+            json!("db"),
+            json!("go"),
+            json!("rust"),
+            json!("solo"),
+            json!(["x", "y"]),
+        ];
+        let scan = json!({"_id": {"$gte": 0}});
+        assert_eq!(
+            sorted(coll.distinct("tags", &scan).unwrap()),
+            sorted(tags.clone())
+        );
+        assert_eq!(
+            sorted(coll.distinct("tags", &json!({})).unwrap()),
+            sorted(tags.clone())
+        );
+        assert_eq!(
+            sorted(coll.distinct("items.n", &scan).unwrap()),
+            vec![json!("a"), json!("b"), json!("c")]
+        );
+        assert_eq!(
+            sorted(coll.distinct("tags", &json!({"_id": 1})).unwrap()),
+            vec![json!("db"), json!("rust")]
+        );
+        assert!(coll
+            .distinct("tags", &json!({"_id": 2}))
+            .unwrap()
+            .is_empty());
+        coll.create_index("tags".to_string(), false, false).unwrap();
+        assert_eq!(
+            sorted(coll.distinct("tags", &json!({})).unwrap()),
+            sorted(tags)
+        );
     }
 }

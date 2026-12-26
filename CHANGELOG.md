@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — `distinct` takes the elements of an array (#322; ironbase-core 0.3.537, mcp-server 1.0.718)
+
+- As in MongoDB, `distinct` on a field holding an array returns the array's elements, one level deep (a nested
+  array is one value; an empty array gives no value), on a top-level and a dotted path alike. It returned
+  the whole arrays: `{"tags": ["rust","db"]}` gave `["rust","db"]` as one value.
+- The `_id` query path goes through the same collection, so it also drops duplicate values now.
+- Every entry point (Rust, Python, C#, MCP `distinct`, Rhai) shares the one core path. The wire-format
+  golden case `distinct / array elements` now records `["rust","db","go"]`.
+- The indexed path is unchanged: it still runs only when the index holds every document once under a
+  scalar key, so an array field is scanned (an indexed array `distinct` is a possible later optimization).
+
 ### Changed — Tuti TUI: documentation (phase 8)
 
 - The READMEs' key reference (`ironbase-tui/README.md`, `ironbase-tui/docs/README_HU.md`) is generated from the
