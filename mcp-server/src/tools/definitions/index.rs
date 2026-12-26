@@ -266,7 +266,7 @@ pub fn tools() -> Vec<Value> {
         json!({
             "name": "find_with_hint",
             "title": "Query with Index Hint",
-            "description": "Execute a query forcing a specific index. Useful for testing index performance.",
+            "description": "Execute a query forcing a specific index. Useful for testing index performance. If the filter cannot use the index, the query runs without it and returns the same documents (as MongoDB); an index that does not exist is an error.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

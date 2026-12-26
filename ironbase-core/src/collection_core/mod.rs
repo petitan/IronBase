@@ -1771,20 +1771,34 @@ impl<S: Storage + RawStorage> CollectionCore<S> {
     }
 
     /// Create a query plan for a hinted index
+    /// The plan of a hinted query: `None` when the filter cannot use the
+    /// hinted index. MongoDB then scans the whole index; this index has no
+    /// key for a missing, null or (unique/compound) object value, so such a
+    /// scan would drop documents: the caller runs the query unhinted
+    /// instead, with the same result (#325). An index that does not exist is
+    /// an error, as in MongoDB.
     fn create_plan_for_hint(
         &self,
         query_json: &Value,
         index_name: &str,
         _field: &str,
-    ) -> Result<QueryPlan> {
+    ) -> Result<Option<QueryPlan>> {
         // Plan with the regular planner restricted to the hinted index, so a
         // hint gets exactly the plans (and safety rules: Null keys, numeric
         // buckets, compound prefixes) an unhinted query would. The former
         // hand-rolled parser turned every non-range operator object ($eq,
         // $in, $ne, $regex, $exists) into an equality on IndexKey::Null and
         // silently returned [] (audit 2026-10-07 Q10).
+        // The `_id` index exists but is not among the planner's indexes:
+        // hinted, it plans nothing, and the query runs unhinted
         let hinted: Vec<_> = {
             let indexes = self.indexes.read();
+            if indexes.get_btree_index(index_name).is_none() {
+                return Err(IronBaseError::IndexError(format!(
+                    "Index '{}' not found (hint)",
+                    index_name
+                )));
+            }
             indexes
                 .list_indexes_with_compound_info()
                 .into_iter()
@@ -1792,14 +1806,7 @@ impl<S: Storage + RawStorage> CollectionCore<S> {
                 .collect()
         };
         let candidates = QueryPlanner::collect_candidates(query_json, &hinted);
-        QueryPlanner::select_best_candidate(candidates)
-            .map(|c| c.plan)
-            .ok_or_else(|| {
-                IronBaseError::IndexError(format!(
-                    "Cannot use index '{}' for this query",
-                    index_name
-                ))
-            })
+        Ok(QueryPlanner::select_best_candidate(candidates).map(|c| c.plan))
     }
 
     /// Execute query using an index
@@ -3050,8 +3057,10 @@ impl<S: Storage + RawStorage> CollectionCore<S> {
         let parsed_query = Query::from_json(query_json)?;
 
         let plan = if let Some(hint_name) = hint {
+            // A hint the filter cannot use plans like an unhinted query
+            // without an index (#325): a sort index or a scan below
             let field = self.extract_field_from_index_name(hint_name);
-            Some(self.create_plan_for_hint(query_json, hint_name, &field)?)
+            self.create_plan_for_hint(query_json, hint_name, &field)?
         } else {
             if let Some((logical_op, clauses)) = QueryPlanner::extract_logical_clauses(query_json) {
                 // Try clause merge optimization first: rewrite $and/$or to implicit form

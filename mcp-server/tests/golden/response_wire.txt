@@ -52,7 +52,7 @@ out: {"documents":[{"_id":1,"address":{"geo":{"lat":47.68,"lon":17.63},"zip":"90
 
 ## find_with_hint / sort skip limit
 in:  {"collection":"users","query":{},"hint":"users_age","sort":{"age":-1},"skip":1,"limit":2}
-err: IndexError Cannot use index 'users_age' for this query
+out: {"documents":[{"_id":1,"address":{"geo":{"lat":47.68,"lon":17.63},"zip":"9021"},"age":30,"bio":"Rust fejlesztő és király","city":"Győr","email":"almos@example.hu","emb":[0.1,0.2,0.3],"name":"Álmos","nick":null,"tags":["rust","db"]},{"_id":4,"age":25.5,"email":"dora@example.com","meta":{"active":true,"note":"ünnep"},"name":"Dóra","scores":[1,2.5,-3]}],"count":2}
 
 ## find_with_hint / projection
 in:  {"collection":"users","query":{"age":30},"hint":"users_age","projection":{"name":1,"_id":0}}
@@ -60,7 +60,7 @@ out: {"documents":[{"name":"Álmos"}],"count":1}
 
 ## find_with_hint / filter alias
 in:  {"collection":"users","filter":{"age":25},"hint":"users_age"}
-err: IndexError Cannot use index 'users_age' for this query
+out: {"documents":[{"_id":2,"address":{"zip":"7621"},"age":25,"bio":"Adatbázis szakértő","city":"Pécs","email":"bea@example.com","emb":[0.3,0.2,0.1],"name":"Bea","nick":"B","tags":[]}],"count":1}
 
 ## find_with_hint / no match
 in:  {"collection":"users","query":{"age":{"$gt":100}},"hint":"users_age"}
@@ -72,7 +72,7 @@ err: IndexError Index 'users_nope' not found (hint)
 
 ## find_with_hint / empty collection
 in:  {"collection":"empty","query":{},"hint":"empty_id"}
-err: IndexError Cannot use index 'empty_id' for this query
+out: {"documents":[],"count":0}
 
 ## find_with_hint / missing collection
 in:  {"collection":"nope","query":{},"hint":"users_age"}

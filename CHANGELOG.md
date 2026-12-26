@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — `find_with_hint` answers when the filter cannot use the hinted index (#325; ironbase-core 0.3.538, mcp-server 1.0.719)
+
+- A hint the filter cannot use (an empty filter, a filter on another field, `$ne`) failed with
+  `Cannot use index '…' for this query`. As in MongoDB, the query now returns its documents: it runs
+  unhinted, with sort, skip, limit and projection. A full scan of the hinted index would drop the
+  documents the index has no key for (missing or null field), so the unhinted plan is used.
+- The `_id` index can be hinted (it is not among the planner's indexes, so it planned nothing).
+- An index that does not exist is still an error, also for an empty collection
+  (`Index '…' not found (hint)`).
+- MCP `find_with_hint` accepts `filter` as an alias of `query`, as `find` does.
+- Python, C#, MCP and Rhai share the core path.
+
 ### Fixed — `distinct` takes the elements of an array (#322; ironbase-core 0.3.537, mcp-server 1.0.718)
 
 - As in MongoDB, `distinct` on a field holding an array returns the array's elements, one level deep (a nested

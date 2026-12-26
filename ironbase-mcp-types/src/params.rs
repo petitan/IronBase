@@ -412,7 +412,8 @@ pub struct ExplainParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FindWithHintParams {
     pub collection: String,
-    #[serde(default = "empty_object")]
+    /// Accepts both "query" and "filter" for API consistency
+    #[serde(default = "empty_object", alias = "filter")]
     pub query: Value,
     pub hint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
