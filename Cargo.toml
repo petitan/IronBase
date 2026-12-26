@@ -47,7 +47,7 @@ rhai = { version = "1.19", features = ["sync"] }
 lru = "0.12"
 rayon = "1.10"
 log = "0.4"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 async-trait = "0.1"
 url = "2"
 

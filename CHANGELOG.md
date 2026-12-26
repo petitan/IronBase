@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — TUI: MCP client on `rmcp`, protocol 2026-07-28 (R3)
+
+- `tuti-tui` talks to the server through the official Rust SDK's client (`rmcp` 3.17): MCP
+  **2026-07-28** without a handshake (`server/discover`, then per-request metadata), over Streamable
+  HTTP or the stdio of the server process it starts. It needs a server of this release.
+- Kept: the API key in `Authorization: Bearer`; no redirects; loopback servers bypass the proxy;
+  `--insecure`; a dropped call sends `notifications/cancelled`; a stdio server gets 60 s to exit
+  after its stdin closes before it is killed (rmcp's own child-process handling would signal it
+  after 3 s).
+- The server-info ping is the round trip of a `server/discover` (2026-07-28 has no `ping`).
+- Removed: the hand-written JSON-RPC client (`mcp/transport.rs`, `mcp/protocol.rs`) and the
+  re-initialization after `-32002` (requests are stateless). The test server (`testing::FakeServer`)
+  is an rmcp server, in memory or over Streamable HTTP.
+- TLS of the HTTP client: reqwest 0.13 with rustls on **aws-lc-rs** (post-quantum key exchange) and
+  the operating system's certificate store (before: reqwest 0.12, `ring`, bundled Mozilla roots).
+  The release build of the TUI and the bridge now compiles aws-lc (cmake; NASM on Windows). The
+  server's TLS (#303) is unchanged.
+
 ### Changed — MCP server: HTTP on `rmcp` Streamable HTTP; clients must send the Streamable HTTP headers (R2; ironbase-core 0.3.540, mcp-server 1.0.721)
 
 - **Breaking for HTTP clients:** `/mcp` is the MCP Streamable HTTP transport of `rmcp`. A POST must

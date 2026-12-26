@@ -46,6 +46,8 @@ toml = "0.8"
 
 # Async HTTP & MCP client
 reqwest = { workspace = true }
+# MCP client (official Rust SDK): protocol, stdio child process, Streamable HTTP
+rmcp = { version = "3.17", default-features = false, features = ["client", "transport-async-rw", "transport-streamable-http-client-reqwest"] }
 tokio = { workspace = true }
 futures-util = "0.3"
 async-trait = { workspace = true }
@@ -57,3 +59,9 @@ arboard = "3.4"
 unicode-width = "0.2"
 # Grapheme clusters: cut text where the terminal (ratatui) draws a cell
 unicode-segmentation = "1"
+
+[dev-dependencies]
+# The in-memory test server (`testing::FakeServer`) is an MCP server
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-async-rw", "transport-streamable-http-server"] }
+# Serves the test server over HTTP (`testing::serve_http`)
+axum = "0.7"

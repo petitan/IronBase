@@ -4672,7 +4672,7 @@ mod tests {
         let largest = docs.iter().map(|d| d.to_string().len()).max().unwrap();
         let server = FakeServer::new(vec![("docs", docs)]);
         *server.max_find_bytes.lock().unwrap() = Some(largest * 3);
-        let db = crate::db::DbWrapper::with_transport(server.clone());
+        let db = crate::db::DbWrapper::in_process(&server).await;
         let keys: Vec<Value> = [7, 6, 5, 4, 3, 2, 1, 0]
             .iter()
             .map(|id| serde_json::json!({"_id": id}))
@@ -4712,7 +4712,7 @@ mod tests {
     #[tokio::test]
     async fn test_sorted_export_skips_a_document_deleted_after_its_key() {
         let server = FakeServer::new(vec![("docs", numbered_docs(5))]);
-        let db = crate::db::DbWrapper::with_transport(server.clone());
+        let db = crate::db::DbWrapper::in_process(&server).await;
         // The fetch by `_id` sees the collection without `_id` 2
         server.with_docs_mut("docs", |docs| docs.retain(|d| d["_id"] != 2));
         let keys: Vec<Value> = [4, 2, 0]
