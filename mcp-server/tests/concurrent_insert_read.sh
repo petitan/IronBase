@@ -19,6 +19,8 @@ echo ""
 echo "Initializing MCP session..."
 init_result=$(curl -s -X POST "$MCP_URL" \
     -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "MCP-Protocol-Version: 2025-06-18" \
     -d '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"concurrent-test","version":"1.0"}}}')
 
 if echo "$init_result" | grep -q '"error"'; then
@@ -33,6 +35,8 @@ cleanup() {
     echo "=== Cleanup ==="
     curl -s -X POST "$MCP_URL" \
         -H "Content-Type: application/json" \
+        -H "Accept: application/json, text/event-stream" \
+        -H "MCP-Protocol-Version: 2025-06-18" \
         -d "{\"jsonrpc\":\"2.0\",\"id\":999,\"method\":\"tools/call\",\"params\":{\"name\":\"collection_drop\",\"arguments\":{\"name\":\"$COLLECTION\"}}}" > /dev/null 2>&1 || true
     echo "Collection dropped"
 }
@@ -45,6 +49,8 @@ inserter() {
     for i in $(seq 1 $INSERT_COUNT); do
         result=$(curl -s -X POST "$MCP_URL" \
             -H "Content-Type: application/json" \
+            -H "Accept: application/json, text/event-stream" \
+            -H "MCP-Protocol-Version: 2025-06-18" \
             -d "{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"tools/call\",\"params\":{\"name\":\"insert_one\",\"arguments\":{\"collection\":\"$COLLECTION\",\"document\":{\"seq\":$i,\"timestamp\":$(date +%s%N),\"data\":\"test_record_$i\"}}}}" 2>&1)
         if echo "$result" | grep -q '"result"'; then
             ((success++)) || true
@@ -63,6 +69,8 @@ reader() {
     for i in $(seq 1 $READ_COUNT); do
         result=$(curl -s -X POST "$MCP_URL" \
             -H "Content-Type: application/json" \
+            -H "Accept: application/json, text/event-stream" \
+            -H "MCP-Protocol-Version: 2025-06-18" \
             -d "{\"jsonrpc\":\"2.0\",\"id\":$((1000+i)),\"method\":\"tools/call\",\"params\":{\"name\":\"find\",\"arguments\":{\"collection\":\"$COLLECTION\",\"query\":{}}}}" 2>&1)
         if echo "$result" | grep -q '"result"'; then
             ((success++)) || true
@@ -120,6 +128,8 @@ echo "=== Final verification ==="
 # Final count
 final_result=$(curl -s -X POST "$MCP_URL" \
     -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "MCP-Protocol-Version: 2025-06-18" \
     -d "{\"jsonrpc\":\"2.0\",\"id\":9999,\"method\":\"tools/call\",\"params\":{\"name\":\"find\",\"arguments\":{\"collection\":\"$COLLECTION\",\"query\":{}}}}")
 
 # JSON response has escaped quotes: \"seq\" not "seq"

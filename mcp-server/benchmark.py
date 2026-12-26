@@ -37,7 +37,7 @@ def mcp_call(payload: dict) -> dict:
     response = session.post(
         f"{HOST}/mcp",
         json=payload,
-        headers={"Content-Type": "application/json"}
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"}
     )
     return response.json()
 

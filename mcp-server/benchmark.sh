@@ -15,6 +15,8 @@ echo ""
 # Initialize session
 curl -sk -X POST "$HOST/mcp" \
   -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-06-18" \
   -d '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"benchmark","version":"1.0"}}}' > /dev/null 2>&1
 
 benchmark() {
@@ -28,6 +30,8 @@ benchmark() {
     for i in $(seq 1 $ITERATIONS); do
         curl -sk -X POST "$HOST/mcp" \
           -H "Content-Type: application/json" \
+          -H "Accept: application/json, text/event-stream" \
+          -H "MCP-Protocol-Version: 2025-06-18" \
           -d "$payload" > /dev/null 2>&1
     done
     end=$(date +%s%N)
@@ -87,6 +91,8 @@ benchmark "delete_one" \
 # Cleanup
 curl -sk -X POST "$HOST/mcp" \
   -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-06-18" \
   -d '{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"drop_collection","arguments":{"collection":"_benchmark_test"}}}' > /dev/null 2>&1
 
 echo ""
