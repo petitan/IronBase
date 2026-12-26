@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — MCP server: stdio on the official Rust SDK (`rmcp` 3.17), protocol 2026-07-28 (R1; ironbase-core 0.3.539, mcp-server 1.0.720)
+
+- The stdio transport runs on `rmcp`, which owns the protocol: JSON-RPC framing, the lifecycle,
+  version negotiation and cancellation. The server speaks the newest revision, **2026-07-28**:
+  - no `initialize` handshake; `server/discover`; per-request `_meta`;
+  - `resultType` on every result.
+- Older clients keep working: `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` are
+  negotiated through `initialize`. Before, only `2025-06-18` was answered, whatever the client asked.
+- Tool names, arguments and result texts are unchanged:
+  - a tool result is the pretty-printed JSON;
+  - a tool error is a result with `isError` and the `[Error <code>] …` text.
+- New in stdio:
+  - a `notifications/cancelled` stops a running tool (the cooperative cancel flag);
+  - requests run concurrently, and answers are matched by id (JSON-RPC);
+  - the `initialize` answer carries the server instructions, as in HTTP mode.
+- A message that is not a typed MCP request (for example, `params` that is not an object) gets an
+  id-less `Invalid request` (-32600). The session continues.
+- Removed: the hand-written stdio JSON-RPC loop (`main.rs`) and its duplicate `HandlerContext`
+  (`transport/handler.rs`), replaced by one handler, `mcp_server::IronBaseMcp`. The HTTP transport
+  follows in the next step (R2).
+
 ### Fixed — `find_with_hint` answers when the filter cannot use the hinted index (#325; ironbase-core 0.3.538, mcp-server 1.0.719)
 
 - A hint the filter cannot use (an empty filter, a filter on another field, `$ne`) failed with

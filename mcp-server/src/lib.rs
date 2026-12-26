@@ -14,6 +14,7 @@ pub mod execution;
 pub mod http_server;
 pub mod jobs;
 pub mod listener;
+pub mod mcp_server;
 pub mod memory_lock;
 pub mod monitoring;
 pub mod prompts;
@@ -54,8 +55,8 @@ pub use scripting::{
 };
 pub use tools::{dispatch_tool, get_tools_list, get_tools_list_filtered};
 pub use transport::{
-    error_codes, handler::HandlerContext, Capabilities, InitializeResult, JsonRpcError, McpRequest,
-    McpResponse, PromptsGetParams, ResourcesReadParams, ToolsCallParams,
+    error_codes, Capabilities, InitializeResult, JsonRpcError, McpRequest, McpResponse,
+    PromptsGetParams, ResourcesReadParams, ToolsCallParams,
 };
 
 /// Library version

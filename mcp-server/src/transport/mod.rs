@@ -2,7 +2,6 @@
 //!
 //! Provides common types and traits for different transport mechanisms (stdio, HTTP).
 
-pub mod handler;
 #[cfg(test)]
 pub(crate) mod pbt;
 
