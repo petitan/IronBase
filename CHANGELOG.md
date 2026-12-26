@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — `ironbase-bridge` on `rmcp`: MCP server on stdio, MCP client over Streamable HTTP (R4)
+
+- The bridge is an MCP proxy built from the official Rust SDK: towards the local client (Claude
+  Desktop, VS Code, …) an MCP server on stdio that negotiates any version from `2024-11-05` to
+  `2026-07-28`; towards the IronBase server an MCP client over Streamable HTTP, protocol
+  `2026-07-28`. It needs a server of this release.
+- The client sees the server's name, version, capabilities and instructions. If the server cannot
+  be reached at startup, the bridge still answers `initialize`, and connects at the first request
+  (each request gets an error until then). After a transport failure it connects again.
+- Kept: `--api-key` (`Authorization: Bearer`), the admin key only in `admin_*` tool calls (an
+  explicit `admin_key` argument wins), `--insecure`, `--timeout-secs`, `--health-retries`,
+  SIGINT/SIGTERM shutdown (also with a request in flight), no redirects (new: a 3xx is not
+  followed). A `notifications/cancelled` from the client cancels the call on the server.
+- Removed: the hand-written JSON-RPC forwarding, JSON-RPC batches (not part of MCP since
+  2025-06-18) and the 10 MB answer limit of the old forwarding.
+
 ### Changed — TUI: MCP client on `rmcp`, protocol 2026-07-28 (R3)
 
 - `tuti-tui` talks to the server through the official Rust SDK's client (`rmcp` 3.17): MCP
