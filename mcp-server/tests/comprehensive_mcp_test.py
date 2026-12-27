@@ -65,6 +65,9 @@ class MCPClient:
         self.base_url = f"{protocol}://{host}:{port}/mcp"
         self.request_id = 0
         self.session = requests.Session()
+        # MCP Streamable HTTP
+        self.session.headers.update({"Accept": "application/json, text/event-stream",
+                                     "MCP-Protocol-Version": "2025-06-18"})
         self.initialized = False
 
     def _call(self, method: str, params: Optional[Dict] = None) -> Tuple[Any, float]:

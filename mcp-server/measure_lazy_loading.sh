@@ -65,6 +65,8 @@ echo "=== Phase 3: Trigger flush (V1 → V2 conversion) ==="
 # Call compact to trigger flush
 curl -sk -X POST https://127.0.0.1:8080/mcp \
   -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-06-18" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"compact","arguments":{}}}' \
   | jq -r '.result.content[0].text' 2>/dev/null || echo "(compact called)"
 
@@ -98,6 +100,8 @@ echo ""
 echo "=== Phase 7: Verify search still works ==="
 SEARCH_RESULT=$(curl -sk -X POST https://127.0.0.1:8080/mcp \
   -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-06-18" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fulltext_search","arguments":{"collection":"emails","field":"body","query":"hello","limit":3}}}' \
   | jq -r '.result.content[0].text' 2>/dev/null)
 echo "Search test result: $(echo "$SEARCH_RESULT" | head -c 200)..."

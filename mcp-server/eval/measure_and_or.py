@@ -2,7 +2,7 @@ import json, urllib.request, math
 
 def post(p):
     req = urllib.request.Request('http://localhost:8080/mcp', data=json.dumps(p).encode(),
-                                 headers={'Content-Type': 'application/json'})
+                                 headers={'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-06-18'})
     return json.loads(urllib.request.urlopen(req, timeout=120).read().decode())
 
 post({'jsonrpc': '2.0', 'id': 0, 'method': 'initialize',

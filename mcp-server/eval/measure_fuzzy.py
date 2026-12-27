@@ -5,7 +5,7 @@ def post(p, tries=3):
     for _ in range(tries):
         try:
             req = urllib.request.Request('http://localhost:8080/mcp', data=json.dumps(p).encode(),
-                                         headers={'Content-Type': 'application/json'})
+                                         headers={'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-06-18'})
             return json.loads(urllib.request.urlopen(req, timeout=300).read().decode())
         except Exception as e:
             last = e; time.sleep(1.0)

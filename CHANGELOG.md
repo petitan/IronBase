@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — `ironbase-bridge` on `rmcp`: MCP server on stdio, MCP client over Streamable HTTP (R4)
+
+- The bridge is an MCP proxy built from the official Rust SDK: towards the local client (Claude
+  Desktop, VS Code, …) an MCP server on stdio that negotiates any version from `2024-11-05` to
+  `2026-07-28`; towards the IronBase server an MCP client over Streamable HTTP, protocol
+  `2026-07-28`. It needs a server of this release.
+- The client sees the server's name, version, capabilities and instructions. If the server cannot
+  be reached at startup, the bridge still answers `initialize`, and connects at the first request
+  (each request gets an error until then). After a transport failure it connects again.
+- Kept: `--api-key` (`Authorization: Bearer`), the admin key only in `admin_*` tool calls (an
+  explicit `admin_key` argument wins), `--insecure`, `--timeout-secs`, `--health-retries`,
+  SIGINT/SIGTERM shutdown (also with a request in flight), no redirects (new: a 3xx is not
+  followed). A `notifications/cancelled` from the client cancels the call on the server.
+- Removed: the hand-written JSON-RPC forwarding, JSON-RPC batches (not part of MCP since
+  2025-06-18) and the 10 MB answer limit of the old forwarding.
+
+### Changed — TUI: MCP client on `rmcp`, protocol 2026-07-28 (R3)
+
+- `tuti-tui` talks to the server through the official Rust SDK's client (`rmcp` 3.17): MCP
+  **2026-07-28** without a handshake (`server/discover`, then per-request metadata), over Streamable
+  HTTP or the stdio of the server process it starts. It needs a server of this release.
+- Kept: the API key in `Authorization: Bearer`; no redirects; loopback servers bypass the proxy;
+  `--insecure`; a dropped call sends `notifications/cancelled`; a stdio server gets 60 s to exit
+  after its stdin closes before it is killed (rmcp's own child-process handling would signal it
+  after 3 s).
+- The server-info ping is the round trip of a `server/discover` (2026-07-28 has no `ping`).
+- Removed: the hand-written JSON-RPC client (`mcp/transport.rs`, `mcp/protocol.rs`) and the
+  re-initialization after `-32002` (requests are stateless). The test server (`testing::FakeServer`)
+  is an rmcp server, in memory or over Streamable HTTP.
+- TLS of the HTTP client: reqwest 0.13 with rustls on **aws-lc-rs** (post-quantum key exchange) and
+  the operating system's certificate store (before: reqwest 0.12, `ring`, bundled Mozilla roots).
+  The release build of the TUI and the bridge now compiles aws-lc (cmake; NASM on Windows). The
+  server's TLS (#303) is unchanged.
+
+### Changed — MCP server: HTTP on `rmcp` Streamable HTTP; clients must send the Streamable HTTP headers (R2; ironbase-core 0.3.540, mcp-server 1.0.721)
+
+- **Breaking for HTTP clients:** `/mcp` is the MCP Streamable HTTP transport of `rmcp`. A POST must
+  send `Accept: application/json, text/event-stream` (else 406) and, after the handshake, the
+  `MCP-Protocol-Version` header; 2026-07-28 requests also send `Mcp-Method` (and `Mcp-Name` for
+  tool calls). The TUI and `ironbase-bridge` are updated in the next steps (R3, R4) and released
+  together with the server.
+- Same handler as stdio (`mcp_server::IronBaseMcp`), with the service backend: the API key
+  (`Authorization: Bearer`, else the tool's `api_key` argument), the localhost-only tools, the ACL,
+  the resource authorization (-32001) and the tool time limit (-32008) work as before; the
+  `admin_*` tools are listed only for localhost callers.
+- Every request is stateless (no `Mcp-Session-Id`): one JSON answer per POST. Protocols
+  `2024-11-05` to `2026-07-28`. A client that goes away cancels its running tool.
+- The `Host` header is not validated, as before (rmcp's DNS-rebinding check is off); the listeners
+  and the ACL decide who may connect.
+- Removed: the hand-written HTTP JSON-RPC dispatch (`http_server/handler.rs`, `client.rs`,
+  `response.rs`, `state.rs`), the per-client `initialize` tracking, the request tracker
+  (`cancellation.rs`), the JSON-RPC types (`transport/`) and the unused `tower 0.4` and
+  `tower-http` dependencies. `tests/e2e_smoke.sh` sends the new headers.
+
 ### Changed — MCP server: stdio on the official Rust SDK (`rmcp` 3.17), protocol 2026-07-28 (R1; ironbase-core 0.3.539, mcp-server 1.0.720)
 
 - The stdio transport runs on `rmcp`, which owns the protocol: JSON-RPC framing, the lifecycle,
@@ -25,8 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A message that is not a typed MCP request (for example, `params` that is not an object) gets an
   id-less `Invalid request` (-32600). The session continues.
 - Removed: the hand-written stdio JSON-RPC loop (`main.rs`) and its duplicate `HandlerContext`
-  (`transport/handler.rs`), replaced by one handler, `mcp_server::IronBaseMcp`. The HTTP transport
-  follows in the next step (R2).
+  (`transport/handler.rs`), replaced by one handler, `mcp_server::IronBaseMcp`.
 
 ### Fixed — `find_with_hint` answers when the filter cannot use the hinted index (#325; ironbase-core 0.3.538, mcp-server 1.0.719)
 

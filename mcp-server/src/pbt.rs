@@ -1,8 +1,6 @@
-//! P8 (property-based testing plan): random JSON-RPC requests for the
-//! MCP handlers (the rmcp `IronBaseMcp` and the HTTP handler), and the
-//! answer every request must get.
+//! P8 (property-based testing plan): random JSON-RPC requests for the MCP
+//! server (`mcp_server::IronBaseMcp` over stdio and over HTTP).
 
-use super::{McpRequest, McpResponse};
 use serde_json::json;
 
 /// Cases per property: `PROPTEST_CASES` when set, else 1500
@@ -99,9 +97,27 @@ impl Gen {
     }
 }
 
+/// A JSON-RPC request (a notification without an id)
+pub(crate) struct RandomRequest {
+    pub(crate) id: Option<serde_json::Value>,
+    pub(crate) method: String,
+    pub(crate) params: serde_json::Value,
+}
+
+impl RandomRequest {
+    /// The JSON-RPC message
+    pub(crate) fn message(&self) -> serde_json::Value {
+        let mut message = json!({"jsonrpc": "2.0", "method": self.method, "params": self.params});
+        if let Some(id) = &self.id {
+            message["id"] = id.clone();
+        }
+        message
+    }
+}
+
 /// A random request: id absent, null, number, string or another value;
 /// a real method or not; tool calls to real tools with random arguments
-pub(crate) fn random_request(gen: &mut Gen, tools: &[String]) -> McpRequest {
+pub(crate) fn random_request(gen: &mut Gen, tools: &[String]) -> RandomRequest {
     let id = match gen.below(6) {
         0 => None,
         1 => Some(serde_json::Value::Null),
@@ -132,43 +148,5 @@ pub(crate) fn random_request(gen: &mut Gen, tools: &[String]) -> McpRequest {
     } else {
         gen.json(3)
     };
-    McpRequest {
-        jsonrpc: Some("2.0".to_string()),
-        id,
-        method,
-        params,
-    }
-}
-
-/// `handle` does not panic on `request`; a request with an id gets one
-/// response carrying that id, with either a result or an error; a
-/// notification gets none
-pub(crate) fn assert_answers(
-    case: usize,
-    request: &McpRequest,
-    handle: impl FnOnce(&McpRequest) -> Option<McpResponse>,
-) {
-    let shown = format!(
-        "case {case}: {} {:?} {}",
-        request.method, request.id, request.params
-    );
-    let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(request)))
-        .unwrap_or_else(|_| panic!("panicked on {shown}"));
-    match (&request.id, response) {
-        (None, None) => {}
-        (None, Some(r)) => panic!("answered a notification: {shown} -> {r:?}"),
-        (Some(_), None) => panic!("no answer: {shown}"),
-        (Some(id), Some(r)) => {
-            let got = match &r {
-                McpResponse::Success { id, .. } | McpResponse::Error { id, .. } => id,
-            };
-            assert_eq!(got, id, "{shown}");
-            let text = serde_json::to_value(&r).unwrap();
-            assert_eq!(text["jsonrpc"], "2.0", "{shown}");
-            assert!(
-                text.get("result").is_some() != text.get("error").is_some(),
-                "{shown}: {text}"
-            );
-        }
-    }
+    RandomRequest { id, method, params }
 }

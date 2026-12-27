@@ -674,7 +674,8 @@ cd mcp-server && cargo build --release
 
 ```
 mcp-server/src/
-├── http_server/  # mod.rs, handler.rs, response.rs, state.rs, config.rs
+├── mcp_server.rs # rmcp ServerHandler (stdio + Streamable HTTP), IronBaseMcp
+├── http_server/  # mod.rs (mcp_router, listeners, TLS), config.rs, instructions.rs
 ├── jobs/         # manager.rs, types.rs
 └── tools/        # auto_embed.rs, hybrid.rs (retrieve_and_fuse), rag.rs
 # chunkolás: ironbase-core/src/chunking/ (`rag` feature), fusion: ironbase-core/src/search/hybrid/

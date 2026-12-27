@@ -7440,10 +7440,12 @@ async fn test_server_info_shows_the_ping_and_the_prompts() {
         json!({"prompts": [{"name": "acl-guide", "description": "ACL rules", "arguments": []}]}),
     );
     let mut app = app_with_server(&server).await;
+    let discovered = server.calls_to("server/discover").len();
 
     shift(&mut app, 'I').await;
 
-    assert_eq!(server.calls_to("ping").len(), 1);
+    // The round trip of a `server/discover` (2026-07-28 has no `ping`)
+    assert_eq!(server.calls_to("server/discover").len(), discovered + 1);
     let screen = render_to_string(&app, 140, 60);
     assert!(
         line_with(&screen, &format!("{}:", t().label_ping())).contains(" ms"),
@@ -7455,7 +7457,7 @@ async fn test_server_info_shows_the_ping_and_the_prompts() {
     );
 
     // A failed ping is shown in its row; the rest of the modal stays
-    server.fail("ping", "no answer");
+    server.fail("server/discover", "no answer");
     press(&mut app, KeyCode::Char('r')).await;
     let screen = render_to_string(&app, 140, 60);
     assert!(

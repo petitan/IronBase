@@ -83,7 +83,7 @@ test_mcp_request() {
     local curl_opts="-s"
     [ "$insecure" = "true" ] && curl_opts="$curl_opts -k"
 
-    local headers="-H 'Content-Type: application/json'"
+    local headers="-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2025-06-18'"
     [ -n "$api_key" ] && headers="$headers -H 'Authorization: Bearer $api_key'"
 
     local data="{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":{}}"
@@ -184,6 +184,8 @@ fi
 # Test tools/call without API key (should fail)
 RESULT=$(curl -s http://127.0.0.1:18082/mcp \
     -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "MCP-Protocol-Version: 2025-06-18" \
     -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"collection_list","arguments":{}}}')
 if echo "$RESULT" | grep -q '"error"'; then
     log_pass "tools/call without API key rejected"
@@ -203,6 +205,8 @@ if wait_for_server "http://127.0.0.1:18082" "false"; then
     # Create API key
     CREATE_RESULT=$(curl -s http://127.0.0.1:18082/mcp \
         -H "Content-Type: application/json" \
+        -H "Accept: application/json, text/event-stream" \
+        -H "MCP-Protocol-Version: 2025-06-18" \
         -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"admin_api_key_create\",\"arguments\":{\"admin_key\":\"admin123\",\"name\":\"test-key\"}}}")
 
     if echo "$CREATE_RESULT" | grep -q 'sk-'; then
@@ -314,6 +318,8 @@ EOF
         # Test tools/call without key (should fail)
         RESULT=$(curl -sk https://127.0.0.1:18084/mcp \
             -H "Content-Type: application/json" \
+            -H "Accept: application/json, text/event-stream" \
+            -H "MCP-Protocol-Version: 2025-06-18" \
             -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"collection_list","arguments":{}}}')
         if echo "$RESULT" | grep -q '"error"'; then
             log_pass "HTTPS tools/call without API key rejected"
@@ -324,6 +330,8 @@ EOF
         # Create and test with key
         CREATE_RESULT=$(curl -sk https://127.0.0.1:18084/mcp \
             -H "Content-Type: application/json" \
+            -H "Accept: application/json, text/event-stream" \
+            -H "MCP-Protocol-Version: 2025-06-18" \
             -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"admin_api_key_create\",\"arguments\":{\"admin_key\":\"admin123\",\"name\":\"test-https-key\"}}}")
 
         if echo "$CREATE_RESULT" | grep -q 'sk-'; then

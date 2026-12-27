@@ -650,9 +650,12 @@ The binary is `tuti-tui` (the release archives are named `ironbase-tui-<os>`). H
 # Start server with admin key
 IRONBASE_ADMIN_KEY="your-admin-key" mcp-ironbase-server
 
-# Create API key (via MCP tool call)
+# Create API key (via MCP tool call; MCP Streamable HTTP needs the Accept and
+# MCP-Protocol-Version headers)
 curl -X POST http://localhost:8080/mcp \
   -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-06-18" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
     "name":"admin_apikey_create",
     "arguments":{"admin_key":"your-admin-key","name":"production"}
@@ -663,10 +666,17 @@ curl -X POST http://localhost:8080/mcp \
 curl -X POST http://localhost:8080/mcp \
   -H "Authorization: Bearer sk-abc123..." \
   -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-06-18" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
     "name":"collection_list","arguments":{}
   }}'
 ```
+
+The server speaks MCP over Streamable HTTP on `/mcp` (the official Rust SDK, `rmcp`): protocol
+versions `2024-11-05` to `2026-07-28`, every request stateless (no `Mcp-Session-Id`), one JSON answer
+per POST. A 2026-07-28 client sends `Mcp-Method` (and `Mcp-Name` for a tool call) and its version,
+capabilities and client info in each request's `_meta`, without `initialize`.
 
 **Management tools:** `admin_apikey_create`, `admin_apikey_list`, `admin_apikey_revoke`, `admin_apikey_delete`
 

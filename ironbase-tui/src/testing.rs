@@ -5,7 +5,6 @@
 use crate::app::App;
 use crate::config::Config;
 use crate::db::DbWrapper;
-use crate::mcp::{JsonRpcRequest, JsonRpcResponse, McpResult, Transport};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ironbase_mcp_types::params::{
     AutoEmbedStatusParams, CollectionCreateParams, CollectionDropParams, CollectionRenameParams,
@@ -602,7 +601,7 @@ impl FakeServer {
             return scripted.clone();
         }
         match method {
-            "ping" => Ok(serde_json::json!({})),
+            "server/discover" => Ok(serde_json::json!({})),
             "tools/list" => Ok(serde_json::json!({"tools": []})),
             "prompts/list" => Ok(serde_json::json!({"prompts": []})),
             "resources/list" => Ok(serde_json::json!({"resources": []})),
@@ -611,47 +610,122 @@ impl FakeServer {
     }
 }
 
-#[async_trait::async_trait]
-impl Transport for FakeServer {
-    async fn send(&self, request: &JsonRpcRequest) -> McpResult<JsonRpcResponse> {
-        let params = request.params.clone().unwrap_or_default();
-        if request.method != "tools/call" {
-            let (result, error) = match self.method(&request.method, &params) {
-                Ok(value) => (Some(value), None),
-                Err(message) => (
-                    None,
-                    Some(crate::mcp::JsonRpcError {
-                        code: -32602,
-                        message,
-                        data: None,
-                    }),
-                ),
-            };
-            return Ok(JsonRpcResponse {
-                jsonrpc: "2.0".to_string(),
-                id: Some(request.id),
-                result,
-                error,
-            });
-        }
-        let name = params["name"].as_str().unwrap_or_default();
-        let (text, is_error) = match self.call(name, &params["arguments"]) {
-            Ok(value) => (value.to_string(), false),
-            Err(message) => (message, true),
-        };
-        Ok(JsonRpcResponse {
-            jsonrpc: "2.0".to_string(),
-            id: Some(request.id),
-            result: Some(serde_json::json!({
-                "content": [{"type": "text", "text": text}],
-                "isError": is_error
-            })),
-            error: None,
-        })
+/// The fake as an MCP server: the client talks to it through the SDK, as
+/// to the real server (an in-memory pipe instead of stdio or HTTP)
+#[derive(Clone)]
+pub(crate) struct FakeHandler(pub(crate) Arc<FakeServer>);
+
+impl FakeHandler {
+    /// A method's answer as the SDK type; its error as a JSON-RPC error
+    fn answer<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<T, rmcp::ErrorData> {
+        let value = self
+            .0
+            .method(method, &params)
+            .map_err(|message| rmcp::ErrorData::invalid_params(message, None))?;
+        serde_json::from_value(value)
+            .map_err(|e| rmcp::ErrorData::internal_error(format!("{method}: {e}"), None))
+    }
+}
+
+/// A request's parameters as JSON (what the call log records)
+fn params_json(params: impl serde::Serialize) -> Value {
+    let mut value = serde_json::to_value(params).unwrap_or_default();
+    if let Some(map) = value.as_object_mut() {
+        map.remove("_meta");
+    }
+    value
+}
+
+impl rmcp::ServerHandler for FakeHandler {
+    async fn discover(
+        &self,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::DiscoverResult, rmcp::ErrorData> {
+        self.0
+            .method("server/discover", &json!({}))
+            .map_err(|message| rmcp::ErrorData::invalid_params(message, None))?;
+        Ok(rmcp::model::DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            self.get_info(),
+        ))
     }
 
-    async fn close(&self) -> McpResult<()> {
-        Ok(())
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        rmcp::model::ServerConfig::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .enable_resources()
+                .build(),
+        )
+        .with_server_info(rmcp::model::Implementation::new("fake", "0.0.0"))
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        self.answer("tools/list", json!({}))
+    }
+
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let arguments = request.arguments.map(Value::Object).unwrap_or(json!({}));
+        let result = match self.0.call(&request.name, &arguments) {
+            Ok(value) => {
+                rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+                    value.to_string(),
+                )])
+            }
+            Err(message) => {
+                rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(message)])
+            }
+        };
+        Ok(result.into())
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListPromptsResult, rmcp::ErrorData> {
+        self.answer("prompts/list", json!({}))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: rmcp::model::GetPromptRequestParams,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::GetPromptResponse, rmcp::ErrorData> {
+        let result: rmcp::model::GetPromptResult =
+            self.answer("prompts/get", params_json(request))?;
+        Ok(result.into())
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        self.answer("resources/list", json!({}))
+    }
+
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        let result: rmcp::model::ReadResourceResult =
+            self.answer("resources/read", params_json(request))?;
+        Ok(result.into())
     }
 }
 
@@ -820,7 +894,7 @@ pub(crate) fn numbered_docs(count: i64) -> Vec<Value> {
 /// An `App` connected to `server`, collections and first page loaded
 pub(crate) async fn app_with_server(server: &Arc<FakeServer>) -> App {
     let mut app = App::new(Config::default());
-    app.db = Some(DbWrapper::with_transport(server.clone()));
+    app.db = Some(DbWrapper::in_process(server).await);
     app.refresh_collections_async().await.unwrap();
     app
 }
@@ -880,80 +954,36 @@ pub(crate) struct HttpFront {
 }
 
 pub(crate) async fn serve_http(server: Arc<FakeServer>) -> HttpFront {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use rmcp::transport::streamable_http_server::{
+        session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let auth: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    // The server's own transport: stateless, JSON answers, as `mcp-server`
+    let mcp = StreamableHttpService::new(
+        move || Ok(FakeHandler(server.clone())),
+        Arc::new(LocalSessionManager::default()),
+        StreamableHttpServerConfig::default()
+            .with_legacy_session_mode(false)
+            .with_json_response(true),
+    );
     let seen = auth.clone();
+    let app = axum::Router::new()
+        .route_service("/mcp", mcp)
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let header = request
+                    .headers()
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from);
+                seen.lock().unwrap().push(header);
+                next.run(request)
+            },
+        ));
     tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            let (server, seen) = (server.clone(), seen.clone());
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 4096];
-                let header_end = loop {
-                    let n = socket.read(&mut chunk).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    buf.extend_from_slice(&chunk[..n]);
-                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        break i + 4;
-                    }
-                };
-                let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-                let header = |name: &str| {
-                    head.lines().find_map(|line| {
-                        let (key, value) = line.split_once(':')?;
-                        key.eq_ignore_ascii_case(name)
-                            .then(|| value.trim().to_string())
-                    })
-                };
-                let length: usize = header("content-length")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0);
-                while buf.len() < header_end + length {
-                    let n = socket.read(&mut chunk).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    buf.extend_from_slice(&chunk[..n]);
-                }
-                seen.lock().unwrap().push(header("authorization"));
-                let request: Value =
-                    serde_json::from_slice(&buf[header_end..header_end + length]).unwrap();
-                let body = match (&request["id"], request["method"].as_str()) {
-                    (Value::Null, _) => String::new(),
-                    (id, Some("tools/call")) => {
-                        let params = &request["params"];
-                        let name = params["name"].as_str().unwrap_or_default();
-                        let (text, is_error) = match server.call(name, &params["arguments"]) {
-                            Ok(value) => (value.to_string(), false),
-                            Err(message) => (message, true),
-                        };
-                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {
-                            "content": [{"type": "text", "text": text}],
-                            "isError": is_error
-                        }})
-                        .to_string()
-                    }
-                    (id, _) => {
-                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string()
-                    }
-                };
-                let status = if body.is_empty() {
-                    "202 Accepted"
-                } else {
-                    "200 OK"
-                };
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = socket.write_all(response.as_bytes()).await;
-                let _ = socket.shutdown().await;
-            });
-        }
+        let _ = axum::serve(listener, app).await;
     });
     HttpFront { url, auth }
 }

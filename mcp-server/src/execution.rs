@@ -45,7 +45,7 @@ thread_local! {
 pub struct ExecutionContext {
     /// Deadline (timeout) for the request
     pub deadline: Option<Instant>,
-    /// Cancellation flag from RequestTracker
+    /// Cancellation flag of the request (the MCP cancellation token)
     pub cancel_flag: Option<Arc<AtomicBool>>,
 }
 

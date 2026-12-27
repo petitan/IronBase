@@ -2,28 +2,19 @@
 //!
 //! Provides HTTP server functionality that can be started with custom shutdown signals.
 
-mod client;
 mod config;
-mod handler;
 mod instructions;
 mod logging;
-mod response;
 mod size;
-mod state;
 mod tls;
 
-pub(crate) use client::{client_identity, is_client_initialized, mark_client_initialized};
 pub use config::{load_config, Config, EmbeddingTomlConfig};
-pub(crate) use handler::handle_request;
 pub(crate) use instructions::get_server_instructions;
 pub(crate) use logging::SyncFileWriter;
-pub(crate) use response::{create_error_response, create_success_response};
 pub(crate) use size::format_size;
-pub(crate) use state::HttpAppState;
 pub(crate) use tls::load_rustls_config;
 
 use crate::acl::AclManager;
-use crate::transport::McpRequest;
 use crate::{shutdown, ApiKeyCache, IronBaseAdapter, VERSION};
 use std::sync::Arc;
 
@@ -47,17 +38,52 @@ pub async fn run_http_server_for_service(
     run_http_server_internal(Some(shutdown_rx), Some(ready_tx)).await;
 }
 
+/// The HTTP routes: MCP over Streamable HTTP at `/mcp`, and `/health`.
+///
+/// rmcp owns the protocol. Every request is stateless (2026-07-28 has no
+/// sessions; older versions are served the same way): one JSON answer per
+/// POST, and a client that goes away cancels its tool. The caller (address
+/// and API key) comes from each HTTP request, so the router must be served
+/// with `ConnectInfo<SocketAddr>`. The `Host` header is not validated, as
+/// before: the listeners and the ACL decide who may connect.
+pub(crate) fn mcp_router(
+    service: Arc<crate::IronBaseService>,
+    tool_timeout: std::time::Duration,
+    max_body_size: usize,
+) -> axum::Router {
+    use axum::{extract::DefaultBodyLimit, http::StatusCode, routing::get, Json};
+    use rmcp::transport::streamable_http_server::{
+        session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+    };
+
+    async fn health_check() -> (StatusCode, Json<crate::monitoring::HealthCheck>) {
+        (StatusCode::OK, Json(crate::monitoring::health_check()))
+    }
+
+    let mcp_service = StreamableHttpService::new(
+        move || {
+            Ok(crate::mcp_server::IronBaseMcp::http(
+                service.clone(),
+                tool_timeout,
+            ))
+        },
+        Arc::new(LocalSessionManager::default()),
+        StreamableHttpServerConfig::default()
+            .with_legacy_session_mode(false)
+            .with_json_response(true)
+            .disable_allowed_hosts()
+            .with_max_request_body_bytes(max_body_size),
+    );
+    axum::Router::new()
+        .route_service("/mcp", mcp_service)
+        .route("/health", get(health_check))
+        .layer(DefaultBodyLimit::max(max_body_size))
+}
+
 async fn run_http_server_internal(
     #[allow(unused_variables)] external_shutdown: Option<std::sync::mpsc::Receiver<()>>,
     #[allow(unused_variables)] ready_signal: Option<std::sync::mpsc::SyncSender<()>>,
 ) {
-    use axum::{
-        extract::{DefaultBodyLimit, State},
-        http::StatusCode,
-        response::{IntoResponse, Response},
-        routing::{get, post},
-        Json, Router,
-    };
     use tokio::net::TcpListener;
     use tracing::{info, warn};
     use tracing_subscriber::layer::SubscriberExt;
@@ -414,310 +440,9 @@ async fn run_http_server_internal(
         &config.auto_compact,
     );
 
-    let app_state = Arc::new(HttpAppState {
-        service,
-        initialized_clients: std::sync::Mutex::new(std::collections::HashSet::new()),
-        tool_timeout: std::time::Duration::from_secs(config.tool_timeout_secs),
-        request_tracker: Arc::new(crate::cancellation::RequestTracker::new()),
-    });
+    let tool_timeout = std::time::Duration::from_secs(config.tool_timeout_secs);
 
-    // Sanitize request body for logging - mask API keys to prevent leakage
-    fn sanitize_body_for_log(body: &str) -> String {
-        let mut result = body.to_string();
-
-        // Mask api_key values: "api_key":"value" or "api_key": "value"
-        for key_pattern in &["\"api_key\":", "\"token\":", "\"authorization\":"] {
-            if let Some(start) = result.to_lowercase().find(key_pattern) {
-                // Find the value start (after the colon and optional whitespace/quote)
-                let after_key = start + key_pattern.len();
-                if let Some(rest) = result.get(after_key..) {
-                    // Skip whitespace
-                    let trimmed = rest.trim_start();
-                    let skip_ws = rest.len() - trimmed.len();
-
-                    if trimmed.starts_with('"') {
-                        // Find closing quote
-                        let value_start = after_key + skip_ws + 1; // after opening quote
-                        if let Some(end_quote) = result[value_start..].find('"') {
-                            let value_end = value_start + end_quote;
-                            let value_len = value_end - value_start;
-                            if value_len > 4 {
-                                // Keep first 4 chars, mask rest
-                                let masked =
-                                    format!("{}****", &result[value_start..value_start + 4]);
-                                result = format!(
-                                    "{}\"{}\"{}",
-                                    &result[..value_start - 1],
-                                    masked,
-                                    &result[value_end + 1..]
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        result
-    }
-
-    // HTTP request handler
-    async fn http_handle_mcp_request(
-        State(state): State<Arc<HttpAppState>>,
-        axum::extract::ConnectInfo(remote_addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
-        headers: axum::http::HeaderMap,
-        body: axum::body::Bytes,
-    ) -> Response {
-        // Generate unique request ID for tracing (first 8 chars of UUID)
-        let trace_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
-        let request_start = std::time::Instant::now();
-
-        // RAW request logging with trace ID (sanitized to prevent API key leakage)
-        let body_str = String::from_utf8_lossy(&body);
-        let sanitized_body = sanitize_body_for_log(&body_str);
-        tracing::debug!(trace_id = %trace_id, remote = %remote_addr, ">>> MCP REQUEST: {}", sanitized_body);
-
-        // Parse JSON
-        let request: McpRequest = match serde_json::from_slice(&body) {
-            Ok(req) => req,
-            Err(e) => {
-                let elapsed = request_start.elapsed();
-                // Log detailed error internally, but return generic message to client
-                tracing::error!(trace_id = %trace_id, elapsed_ms = elapsed.as_millis(), "<<< MCP PARSE ERROR: {}", e);
-                return (StatusCode::BAD_REQUEST, "Invalid JSON request").into_response();
-            }
-        };
-
-        // Extract API key from Authorization header or JSON params
-        let api_key = extract_api_key(&headers, &request.params);
-        // In-flight requests are tracked per client (`tracked_request_id`)
-        let client = client::client_identity(api_key.as_deref(), Some(remote_addr));
-        let tracked = |id: &str| client::tracked_request_id(&client, id);
-
-        // Handle notifications/cancelled immediately (before spawn_blocking)
-        // This ensures cancellation is processed without waiting for tool execution
-        if request.method == "notifications/cancelled" && request.is_notification() {
-            let request_id = client::cancelled_request_id(&request.params);
-            let reason = request.params.get("reason").and_then(|v| v.as_str());
-
-            if let Some(id) = request_id {
-                state.request_tracker.cancel(&tracked(&id), reason);
-            }
-            // Notifications don't get responses
-            return StatusCode::NO_CONTENT.into_response();
-        }
-
-        // Extract JSON-RPC request ID for cancellation tracking
-        let json_rpc_id = request
-            .id
-            .as_ref()
-            .map(|v| match v {
-                serde_json::Value::String(s) => s.clone(),
-                serde_json::Value::Number(n) => n.to_string(),
-                _ => trace_id.clone(),
-            })
-            .unwrap_or_else(|| trace_id.clone());
-
-        // Extract tool name for per-tool timeout (only for tools/call)
-        let tool_name = if request.method == "tools/call" {
-            request
-                .params
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or("unknown")
-        } else {
-            &request.method
-        };
-
-        // Calculate effective timeout: min(global, per-tool default)
-        // Index creation operations return None (no timeout) to allow long-running builds
-        let global_timeout_ms = state.tool_timeout.as_millis() as u64;
-        let effective_timeout =
-            crate::timeout::effective_timeout_option(global_timeout_ms, tool_name);
-
-        // Register request for cancellation support
-        let cancel_flag = state.request_tracker.start(&tracked(&json_rpc_id));
-
-        // Clone state for spawn_blocking closure
-        let state_clone = state.clone();
-        let request_id = request.id.clone();
-        let request_method = request.method.clone();
-        let tool_name_owned = tool_name.to_string();
-        let trace_id_clone = trace_id.clone();
-        let cancel_flag_clone = cancel_flag.clone();
-        let json_rpc_id_for_cleanup = tracked(&json_rpc_id);
-        let request_tracker_clone = state.request_tracker.clone();
-
-        // Log incoming request with method and tool name
-        let timeout_str = match effective_timeout {
-            Some(t) => format!("{}s", t.as_secs()),
-            None => "unlimited".to_string(),
-        };
-        tracing::info!(trace_id = %trace_id, method = %request_method, tool = %tool_name, timeout = %timeout_str, remote = %remote_addr, "Request started");
-
-        // Run potentially blocking operations in spawn_blocking
-        // Index creation operations run without timeout (effective_timeout = None)
-        let deadline = effective_timeout.map(|t| std::time::Instant::now() + t);
-        let effective_timeout_for_handler =
-            effective_timeout.unwrap_or(std::time::Duration::from_secs(86400)); // Default 24h for no-timeout tools
-        let mut handle = tokio::task::spawn_blocking(move || {
-            // Set thread-local execution context for cooperative cancellation
-            // For index operations, deadline is None - only client cancellation can stop them
-            let ctx =
-                crate::execution::ExecutionContext::new(deadline, Some(cancel_flag_clone.clone()));
-            let _exec_guard = crate::execution::set_execution_context(ctx);
-
-            handle_request(
-                &request,
-                &state_clone.service,
-                &state_clone.initialized_clients,
-                api_key.as_deref(),
-                Some(remote_addr),
-                effective_timeout_for_handler,
-                Some(cancel_flag_clone),
-            )
-        });
-
-        // For index operations (no timeout), wait indefinitely for completion
-        // For other operations, use select! to enforce the timeout
-        let result = if let Some(timeout_duration) = effective_timeout {
-            tokio::select! {
-                join_result = &mut handle => Ok(join_result),
-                _ = tokio::time::sleep(timeout_duration) => {
-                    // Timeout - signal cancellation and abort
-                    cancel_flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                    handle.abort();
-                    // Wait for task to fully stop to ensure resource cleanup
-                    let _ = handle.await;
-                    Err(())
-                }
-            }
-        } else {
-            // No timeout - wait indefinitely (index creation)
-            // Client can still cancel via notifications/cancelled
-            Ok(handle.await)
-        };
-
-        // Cleanup: unregister request from tracker
-        request_tracker_clone.finish(&json_rpc_id_for_cleanup);
-
-        let elapsed = request_start.elapsed();
-
-        match result {
-            Ok(Ok(Some(response))) => {
-                // Success - normal response
-                tracing::info!(
-                    trace_id = %trace_id_clone,
-                    method = %request_method,
-                    tool = %tool_name_owned,
-                    elapsed_ms = elapsed.as_millis(),
-                    status = "success",
-                    "Request completed"
-                );
-                if let Ok(json) = serde_json::to_string(&response) {
-                    tracing::debug!(trace_id = %trace_id_clone, "<<< MCP RESPONSE: {}", json);
-                }
-                (StatusCode::OK, Json(response)).into_response()
-            }
-            Ok(Ok(None)) => {
-                // Notification - no response body per JSON-RPC spec
-                tracing::info!(
-                    trace_id = %trace_id_clone,
-                    method = %request_method,
-                    tool = %tool_name_owned,
-                    elapsed_ms = elapsed.as_millis(),
-                    status = "notification",
-                    "Request completed (no response)"
-                );
-                StatusCode::NO_CONTENT.into_response()
-            }
-            Ok(Err(join_error)) => {
-                // spawn_blocking task panicked - log details internally, return generic to client
-                tracing::error!(
-                    trace_id = %trace_id_clone,
-                    method = %request_method,
-                    tool = %tool_name_owned,
-                    elapsed_ms = elapsed.as_millis(),
-                    status = "panic",
-                    "<<< MCP ERROR: task panicked: {}", join_error
-                );
-                // Generic error message to prevent information leakage
-                let error_response =
-                    create_error_response(-32603, "Internal server error", request_id);
-                (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response)).into_response()
-            }
-            Err(_) => {
-                // Timeout - operation took too long
-                let timeout_secs = elapsed.as_secs();
-                let error_msg = format!(
-                    "Operation timed out after {} seconds. Tool: '{}'. \
-                    Solutions: 1) Add 'limit' to your query, 2) Use an indexed field in your filter, \
-                    3) Increase tool_timeout_secs in config.toml (or use faster tool).",
-                    timeout_secs, tool_name_owned
-                );
-                tracing::error!(
-                    trace_id = %trace_id_clone,
-                    method = %request_method,
-                    tool = %tool_name_owned,
-                    elapsed_ms = elapsed.as_millis(),
-                    status = "timeout",
-                    "<<< MCP TIMEOUT: {}", error_msg
-                );
-                // Use proper MCP Timeout error code (-32008)
-                let error_response = create_error_response(-32008, &error_msg, request_id);
-                (StatusCode::GATEWAY_TIMEOUT, Json(error_response)).into_response()
-            }
-        }
-    }
-
-    /// Extract API key from Authorization header or JSON params
-    /// SECURITY FIX #13: Case-insensitive header lookup with fallback
-    fn extract_api_key(
-        headers: &axum::http::HeaderMap,
-        params: &serde_json::Value,
-    ) -> Option<String> {
-        // Try Authorization: Bearer header first (case-insensitive)
-        // HTTP headers are case-insensitive per RFC 7230, hyper normalizes to lowercase
-        // But we check both the standard constant and lowercase string for robustness
-        let auth_header = headers
-            .get(axum::http::header::AUTHORIZATION)
-            .or_else(|| headers.get("authorization"));
-
-        if let Some(auth_header) = auth_header {
-            if let Ok(auth_str) = auth_header.to_str() {
-                // Case-insensitive "Bearer " prefix check
-                let auth_lower = auth_str.to_lowercase();
-                if auth_lower.starts_with("bearer ") {
-                    return Some(auth_str[7..].to_string());
-                }
-            }
-        }
-
-        // Fallback: check params.api_key
-        if let Some(key) = params.get("api_key").and_then(|v| v.as_str()) {
-            return Some(key.to_string());
-        }
-
-        // For tools/call, also check params.arguments.api_key
-        if let Some(args) = params.get("arguments") {
-            if let Some(key) = args.get("api_key").and_then(|v| v.as_str()) {
-                return Some(key.to_string());
-            }
-        }
-
-        None
-    }
-
-    async fn health_check() -> impl IntoResponse {
-        let health = crate::monitoring::health_check();
-        (StatusCode::OK, Json(health))
-    }
-
-    let app = Router::new()
-        .route("/mcp", post(http_handle_mcp_request))
-        .route("/health", get(health_check))
-        .layer(DefaultBodyLimit::max(max_body_size))
-        .with_state(app_state);
+    let app = mcp_router(service, tool_timeout, max_body_size);
 
     // Create shutdown future based on source
     #[cfg(windows)]

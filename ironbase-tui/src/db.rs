@@ -84,11 +84,11 @@ impl DbWrapper {
         Ok(Self { client })
     }
 
-    /// Wrapper over a ready transport (tests: no connection needed)
+    /// Wrapper connected to the in-memory test server
     #[cfg(test)]
-    pub(crate) fn with_transport(transport: std::sync::Arc<dyn crate::mcp::Transport>) -> Self {
+    pub(crate) async fn in_process(server: &std::sync::Arc<crate::testing::FakeServer>) -> Self {
         Self {
-            client: McpClient::with_transport(transport),
+            client: McpClient::in_process(crate::testing::FakeHandler(server.clone())).await,
         }
     }
 
