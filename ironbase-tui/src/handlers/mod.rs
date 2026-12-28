@@ -6,24 +6,32 @@
 
 mod acl;
 mod actions;
+mod admin;
 mod api_key;
+mod bulk;
 mod confirm;
+mod connect;
 mod database;
+mod distinct;
 mod error;
 mod export;
 mod filter;
 mod fulltext;
+mod fuzzy;
 mod global;
 mod help;
 mod index;
 mod insert;
 mod listener;
+mod mcp;
 mod new_collection;
 mod query;
 mod rag;
+mod schema;
 mod script;
 mod search;
 mod server_info;
+mod transaction;
 mod update;
 mod vector;
 
@@ -32,27 +40,37 @@ mod tests;
 
 use crate::app::{App, Modal, OpenModal};
 use crate::widgets::{Input, InputOutcome};
+pub(crate) use acl::do_acl_cleanup as acl_cleanup;
 use acl::handle_acl_key_async;
 use actions::handle_actions_key_async;
+use admin::handle_admin_collections_key_async;
 use api_key::handle_api_key_key_async;
+use bulk::handle_bulk_key_async;
 use confirm::handle_confirm_key_async;
+use connect::handle_connect_key_async;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use database::handle_database_key_async;
+use distinct::handle_distinct_key_async;
 use error::handle_error_modal_key;
 use export::handle_export_key_async;
 use filter::handle_filter_key_async;
 use fulltext::handle_fulltext_key_async;
+use fuzzy::handle_fuzzy_key_async;
 use global::handle_global_key_async;
 use help::handle_help_key;
 use index::handle_index_key_async;
 use insert::handle_insert_key_async;
 use listener::handle_listener_key_async;
+use mcp::handle_mcp_browser_key_async;
+pub(crate) use mcp::open_mcp_browser;
 use new_collection::handle_new_collection_key_async;
 use query::handle_query_key_async;
 use rag::handle_rag_key_async;
+use schema::handle_schema_key_async;
 use script::handle_script_key_async;
 use search::handle_search_key_async;
-use server_info::handle_server_info_key;
+use server_info::handle_server_info_key_async;
+use transaction::handle_transaction_key_async;
 use update::handle_update_key;
 use vector::handle_vector_key_async;
 
@@ -109,6 +127,9 @@ pub fn handle_paste(app: &mut App, text: &str) {
         Some(Modal::Fulltext) => app
             .fulltext_state_mut()
             .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
+        Some(Modal::Fuzzy) => app
+            .fuzzy_state_mut()
+            .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
         Some(Modal::Acl) => app.acl_state_mut().map_or(InputOutcome::Ignored, |state| {
             state.handle_principal_input(input)
         }),
@@ -123,12 +144,31 @@ pub fn handle_paste(app: &mut App, text: &str) {
         Some(Modal::Rag) => app.rag_state_mut().map_or(InputOutcome::Ignored, |state| {
             state.handle_text_input(input)
         }),
+        Some(Modal::Connect) => app
+            .connect_state_mut()
+            .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
+        Some(Modal::Schema) => app
+            .schema_state_mut()
+            .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
+        Some(Modal::Distinct) => app
+            .distinct_state_mut()
+            .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
+        Some(Modal::Bulk) => app
+            .bulk_state_mut()
+            .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
+        Some(Modal::AdminCollections) => app
+            .admin_collections_state_mut()
+            .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
+        Some(Modal::McpBrowser) => app
+            .mcp_browser_state_mut()
+            .map_or(InputOutcome::Ignored, |state| state.handle_input(input)),
         Some(
             Modal::Actions
             | Modal::Help
             | Modal::Confirm
             | Modal::ErrorDetail
             | Modal::ServerInfo
+            | Modal::Transaction
             | Modal::Update,
         )
         | None => InputOutcome::Ignored,
@@ -152,15 +192,25 @@ pub(crate) async fn handle_modal_key_async(app: &mut App, key: KeyCode, modifier
         Some(Modal::Filter) => handle_filter_key_async(app, key, modifiers).await,
         Some(Modal::NewCollection) => handle_new_collection_key_async(app, key, modifiers).await,
         Some(Modal::Script) => handle_script_key_async(app, key, modifiers).await,
-        Some(Modal::ServerInfo) => handle_server_info_key(app, key),
+        Some(Modal::ServerInfo) => handle_server_info_key_async(app, key).await,
         Some(Modal::Update) => handle_update_key(app, key),
         Some(Modal::Database) => handle_database_key_async(app, key, modifiers).await,
         Some(Modal::ApiKey) => handle_api_key_key_async(app, key, modifiers).await,
         Some(Modal::Fulltext) => handle_fulltext_key_async(app, key, modifiers).await,
+        Some(Modal::Fuzzy) => handle_fuzzy_key_async(app, key, modifiers).await,
         Some(Modal::Acl) => handle_acl_key_async(app, key, modifiers).await,
         Some(Modal::Listener) => handle_listener_key_async(app, key, modifiers).await,
         Some(Modal::VectorSearch) => handle_vector_key_async(app, key, modifiers).await,
         Some(Modal::Rag) => handle_rag_key_async(app, key, modifiers).await,
+        Some(Modal::Connect) => handle_connect_key_async(app, key, modifiers).await,
+        Some(Modal::Schema) => handle_schema_key_async(app, key, modifiers).await,
+        Some(Modal::Distinct) => handle_distinct_key_async(app, key, modifiers).await,
+        Some(Modal::Bulk) => handle_bulk_key_async(app, key, modifiers).await,
+        Some(Modal::Transaction) => handle_transaction_key_async(app, key).await,
+        Some(Modal::AdminCollections) => {
+            handle_admin_collections_key_async(app, key, modifiers).await
+        }
+        Some(Modal::McpBrowser) => handle_mcp_browser_key_async(app, key, modifiers).await,
         None => {}
     }
 }

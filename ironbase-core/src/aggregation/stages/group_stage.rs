@@ -580,7 +580,9 @@ impl GroupStage {
             .iter()
             // Case-insensitive indexes hold lowercased keys: grouping by them
             // would merge and rewrite values (audit 2026-10-06 #37).
-            .find(|info| !info.is_compound && !info.case_insensitive && info.prefix_field == field)?;
+            .find(|info| {
+                !info.is_compound && !info.case_insensitive && info.prefix_field == field
+            })?;
 
         // Get the B+ tree index
         let btree = indexes.get_btree_index(&matching_index.index_name)?;
@@ -674,7 +676,9 @@ impl GroupStage {
             .iter()
             // Case-insensitive indexes hold lowercased keys: grouping by them
             // would merge and rewrite values (audit 2026-10-06 #37).
-            .find(|info| !info.is_compound && !info.case_insensitive && info.prefix_field == field)?;
+            .find(|info| {
+                !info.is_compound && !info.case_insensitive && info.prefix_field == field
+            })?;
 
         // Get the B+ tree index
         let btree = indexes.get_btree_index(&matching_index.index_name)?;

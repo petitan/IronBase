@@ -2,6 +2,7 @@
 
 use super::database::handle_database_open;
 use super::fulltext::handle_fulltext_open;
+use super::fuzzy::handle_fuzzy_open;
 use super::rag::handle_rag_open;
 use super::server_info::handle_server_info_open;
 use super::update::handle_update_open;
@@ -32,9 +33,7 @@ pub(crate) async fn handle_global_key_async(app: &mut App, key: KeyCode, modifie
 /// Do an action of the main screen or the actions menu
 pub(crate) async fn run_action(app: &mut App, action: Action) {
     match action {
-        Action::Quit => {
-            app.should_quit = true;
-        }
+        Action::Quit => app.request_quit(),
 
         // Pane navigation
         Action::NextPane => app.next_pane(),
@@ -166,7 +165,7 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
             open_state!(app, ApiKey).is_localhost = app.connection_type.is_localhost();
             // Load API keys if admin key is available and can_admin
             if open_state!(app, ApiKey).can_admin() {
-                if let Some(ref admin_key) = open_state!(app, ApiKey).admin_key.clone() {
+                if let Some(ref admin_key) = open_state!(app, ApiKey).usable_admin_key() {
                     if let Some(ref db) = app.db {
                         open_state!(app, ApiKey).loading = true;
                         match super::api_key::load_api_keys(db, admin_key).await {
@@ -252,6 +251,11 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
 
         // The actions menu's own actions
         Action::NewCollection => app.open_new_collection(),
+        Action::RenameCollection => app.open_rename_collection(),
+        Action::Schema => app.open_schema_async().await,
+        Action::Distinct => app.open_distinct(),
+        Action::FuzzySearch => handle_fuzzy_open(app).await,
+        Action::BulkWrite => app.open_bulk(),
         Action::Indexes => {
             app.open_index_modal();
             app.load_indexes_async().await;
@@ -263,6 +267,14 @@ pub(crate) async fn run_action(app: &mut App, action: Action) {
             app.open_script_modal();
             app.load_scripts_async().await;
         }
+        // Another database or server ends the transaction's session: it
+        // is committed or rolled back first
+        Action::OpenDatabase if app.refused_during_transaction() => {}
+        Action::Connect if app.refused_during_transaction() => {}
         Action::OpenDatabase => handle_database_open(app),
+        Action::Connect => app.open_connect(None),
+        Action::Transaction => app.open_transaction_async().await,
+        Action::AdminCollections => super::admin::open_admin_collections(app).await,
+        Action::McpBrowser => super::mcp::open_mcp_browser(app).await,
     }
 }

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed — Tuti TUI: the ACL, listener, script and RAG screens follow the server's model (tuti-tui 0.3.515, mcp-server 1.0.703 — version only, for the release tag)
+### Fixed — Tuti TUI: the ACL, listener, script and RAG screens follow the server's model (tuti-tui 0.3.541, mcp-server 1.0.722)
 
 - **Script dependencies were deleted on save.** The editor did not load a script's `dependencies` and saved it
   without them, and `script_save` stores a missing list as empty. A script is now loaded with its dependencies,
@@ -28,9 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - the editor offers the `anyone` principal (no value field), which it could not edit before;
   - a rule without permissions is a deny rule (`none`; the first match wins), which the editor refused;
   - the permission boxes follow the server's hierarchy (admin ticks write and read, read off clears the
-    others), so the saved rule is the rule shown;
-  - `c` removes the ACLs of collections that no longer exist (`acl_cleanup`), after a confirmation; when the
-    server deletes fewer than it found, the TUI says so as an error.
+    others), so the saved rule is the rule shown.
 - **Server: `acl_cleanup` deleted prefix wildcards.** It skipped only `*`, so a stored `team.*` rule, which the
   ACL matcher applies to every `team.` collection, counted as an orphan and was deleted. Every pattern with `*`
   is now kept.
@@ -40,20 +38,549 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     to every chunk;
   - the collection form sets the extra searched fields (`text_fields`) and the fields put in front of each
     chunk's embedding text (`context_fields`), and offers the server's embedding providers (each once), not a
-    fixed pair; an untouched form sends a provider the server offers (its default), not `ollama`;
-  - the search takes a metadata filter (a JSON object).
+    fixed pair; an untouched form sends a provider the server offers (its default), not `ollama`.
 - Tests:
   - A script's dependencies are loaded, shown and saved; the stored script runs through `script_run`, an
     edited one through `script_exec`; a rollback reloads the rolled-back script.
   - A TLS listener is sent with its certificate, key and description, and refused without a certificate; an
     edited disabled listener keeps every field and stays disabled.
-  - The ACL editor saves an `anyone` deny rule and implied permissions; `c` calls `acl_cleanup` after the
-    confirmation; `anyone` rules round-trip exactly.
+  - The ACL editor saves an `anyone` deny rule and implied permissions; `anyone` rules round-trip exactly.
   - The RAG import sends `doc_id`, `if_exists` and `metadata`; the collection form sends `text_fields`,
-    `context_fields` and a provider of the server's; the search sends the filter and refuses one that is not an
-    object.
+    `context_fields` and a provider of the server's.
   - The new texts differ between the languages.
   - Server: `acl_cleanup` keeps a `team.*` rule (the wire golden fails without the fix).
+### Changed — `ironbase-bridge` on `rmcp`: MCP server on stdio, MCP client over Streamable HTTP (R4)
+
+- The bridge is an MCP proxy built from the official Rust SDK: towards the local client (Claude
+  Desktop, VS Code, …) an MCP server on stdio that negotiates any version from `2024-11-05` to
+  `2026-07-28`; towards the IronBase server an MCP client over Streamable HTTP, protocol
+  `2026-07-28`. It needs a server of this release.
+- The client sees the server's name, version, capabilities and instructions. If the server cannot
+  be reached at startup, the bridge still answers `initialize`, and connects at the first request
+  (each request gets an error until then). After a transport failure it connects again.
+- Kept: `--api-key` (`Authorization: Bearer`), the admin key only in `admin_*` tool calls (an
+  explicit `admin_key` argument wins), `--insecure`, `--timeout-secs`, `--health-retries`,
+  SIGINT/SIGTERM shutdown (also with a request in flight), no redirects (new: a 3xx is not
+  followed). A `notifications/cancelled` from the client cancels the call on the server.
+- Removed: the hand-written JSON-RPC forwarding, JSON-RPC batches (not part of MCP since
+  2025-06-18) and the 10 MB answer limit of the old forwarding.
+
+### Changed — TUI: MCP client on `rmcp`, protocol 2026-07-28 (R3)
+
+- `tuti-tui` talks to the server through the official Rust SDK's client (`rmcp` 3.17): MCP
+  **2026-07-28** without a handshake (`server/discover`, then per-request metadata), over Streamable
+  HTTP or the stdio of the server process it starts. It needs a server of this release.
+- Kept: the API key in `Authorization: Bearer`; no redirects; loopback servers bypass the proxy;
+  `--insecure`; a dropped call sends `notifications/cancelled`; a stdio server gets 60 s to exit
+  after its stdin closes before it is killed (rmcp's own child-process handling would signal it
+  after 3 s).
+- The server-info ping is the round trip of a `server/discover` (2026-07-28 has no `ping`).
+- Removed: the hand-written JSON-RPC client (`mcp/transport.rs`, `mcp/protocol.rs`) and the
+  re-initialization after `-32002` (requests are stateless). The test server (`testing::FakeServer`)
+  is an rmcp server, in memory or over Streamable HTTP.
+- TLS of the HTTP client: reqwest 0.13 with rustls on **aws-lc-rs** (post-quantum key exchange) and
+  the operating system's certificate store (before: reqwest 0.12, `ring`, bundled Mozilla roots).
+  The release build of the TUI and the bridge now compiles aws-lc (cmake; NASM on Windows). The
+  server's TLS (#303) is unchanged.
+
+### Changed — MCP server: HTTP on `rmcp` Streamable HTTP; clients must send the Streamable HTTP headers (R2; ironbase-core 0.3.540, mcp-server 1.0.721)
+
+- **Breaking for HTTP clients:** `/mcp` is the MCP Streamable HTTP transport of `rmcp`. A POST must
+  send `Accept: application/json, text/event-stream` (else 406) and, after the handshake, the
+  `MCP-Protocol-Version` header; 2026-07-28 requests also send `Mcp-Method` (and `Mcp-Name` for
+  tool calls). The TUI and `ironbase-bridge` are updated in the next steps (R3, R4) and released
+  together with the server.
+- Same handler as stdio (`mcp_server::IronBaseMcp`), with the service backend: the API key
+  (`Authorization: Bearer`, else the tool's `api_key` argument), the localhost-only tools, the ACL,
+  the resource authorization (-32001) and the tool time limit (-32008) work as before; the
+  `admin_*` tools are listed only for localhost callers.
+- Every request is stateless (no `Mcp-Session-Id`): one JSON answer per POST. Protocols
+  `2024-11-05` to `2026-07-28`. A client that goes away cancels its running tool.
+- The `Host` header is not validated, as before (rmcp's DNS-rebinding check is off); the listeners
+  and the ACL decide who may connect.
+- Removed: the hand-written HTTP JSON-RPC dispatch (`http_server/handler.rs`, `client.rs`,
+  `response.rs`, `state.rs`), the per-client `initialize` tracking, the request tracker
+  (`cancellation.rs`), the JSON-RPC types (`transport/`) and the unused `tower 0.4` and
+  `tower-http` dependencies. `tests/e2e_smoke.sh` sends the new headers.
+
+### Changed — MCP server: stdio on the official Rust SDK (`rmcp` 3.17), protocol 2026-07-28 (R1; ironbase-core 0.3.539, mcp-server 1.0.720)
+
+- The stdio transport runs on `rmcp`, which owns the protocol: JSON-RPC framing, the lifecycle,
+  version negotiation and cancellation. The server speaks the newest revision, **2026-07-28**:
+  - no `initialize` handshake; `server/discover`; per-request `_meta`;
+  - `resultType` on every result.
+- Older clients keep working: `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` are
+  negotiated through `initialize`. Before, only `2025-06-18` was answered, whatever the client asked.
+- Tool names, arguments and result texts are unchanged:
+  - a tool result is the pretty-printed JSON;
+  - a tool error is a result with `isError` and the `[Error <code>] …` text.
+- New in stdio:
+  - a `notifications/cancelled` stops a running tool (the cooperative cancel flag);
+  - requests run concurrently, and answers are matched by id (JSON-RPC);
+  - the `initialize` answer carries the server instructions, as in HTTP mode.
+- A message that is not a typed MCP request (for example, `params` that is not an object) gets an
+  id-less `Invalid request` (-32600). The session continues.
+- Removed: the hand-written stdio JSON-RPC loop (`main.rs`) and its duplicate `HandlerContext`
+  (`transport/handler.rs`), replaced by one handler, `mcp_server::IronBaseMcp`.
+
+### Fixed — `find_with_hint` answers when the filter cannot use the hinted index (#325; ironbase-core 0.3.538, mcp-server 1.0.719)
+
+- A hint the filter cannot use (an empty filter, a filter on another field, `$ne`) failed with
+  `Cannot use index '…' for this query`. As in MongoDB, the query now returns its documents: it runs
+  unhinted, with sort, skip, limit and projection. A full scan of the hinted index would drop the
+  documents the index has no key for (missing or null field), so the unhinted plan is used.
+- The `_id` index can be hinted (it is not among the planner's indexes, so it planned nothing).
+- An index that does not exist is still an error, also for an empty collection
+  (`Index '…' not found (hint)`).
+- MCP `find_with_hint` accepts `filter` as an alias of `query`, as `find` does.
+- Python, C#, MCP and Rhai share the core path.
+
+### Fixed — `distinct` takes the elements of an array (#322; ironbase-core 0.3.537, mcp-server 1.0.718)
+
+- As in MongoDB, `distinct` on a field holding an array returns the array's elements, one level deep (a nested
+  array is one value; an empty array gives no value), on a top-level and a dotted path alike. It returned
+  the whole arrays: `{"tags": ["rust","db"]}` gave `["rust","db"]` as one value.
+- The `_id` query path goes through the same collection, so it also drops duplicate values now.
+- Every entry point (Rust, Python, C#, MCP `distinct`, Rhai) shares the one core path. The wire-format
+  golden case `distinct / array elements` now records `["rust","db","go"]`.
+- The indexed path is unchanged: it still runs only when the index holds every document once under a
+  scalar key, so an array field is scanned (an indexed array `distinct` is a possible later optimization).
+
+### Changed — Tuti TUI: documentation (phase 8)
+
+- The READMEs' key reference (`ironbase-tui/README.md`, `ironbase-tui/docs/README_HU.md`) is generated from the
+  key map and the language layer, like the in-app help; a test fails when it drifts
+  (`UPDATE_README=1 cargo test -p tuti-tui readme` rewrites it). Below it, each window's own keys.
+- The Hungarian README follows the English one again (it missed the windows, the CLI options, the
+  configuration and the logging details); the CLI block is the program's `--help` output; both say that
+  every text is translated (the old note said the windows were not yet).
+- `ironbase-tui/PLAN_ACL_UPDATE.md` removed: every item of it is implemented (ACL and listener windows,
+  connection type in the header, API keys over a local connection only).
+- Release notes (`release.yml`): the TUI usage no longer shows the nonexistent `--db` option (the database is
+  the positional argument) and uses `--url`; the build comment no longer says the TUI has its own version
+  (it takes the workspace's).
+- `CLAUDE.md`: TUI section (build, tests, the rules of the typed calls, texts, key map, windows, tests).
+
+### Added — Tuti TUI: MCP resources, prompts and ping (tuti-tui 0.3.536)
+
+- `a` then `p` (or `m` in the server info) opens the MCP browser: the server's resources and prompts in two tabs
+  (`Tab`). `Enter` reads a resource (`resources/read`) or gets a prompt (`prompts/get`); a prompt that takes
+  arguments asks for them first, one input each, and refuses to send while a required one is empty (an empty
+  optional one is left out). The text scrolls (`j`/`k`, PgUp/PgDn, `g`/`G`) and `y` copies it.
+- The server info shows the `ping` round trip and the prompts as typed results.
+- The client sends these methods through one typed path: the result is parsed strictly (a wrong shape is an
+  error naming the method, not an empty list), and a server that restarted is initialized again once, as for a
+  tool call (not for `ping`, which needs no handshake).
+
+### Changed — MCP server: resources and prompts listed again (mcp-server 1.0.717)
+
+- `resources/list` and `prompts/list` answered with empty lists since January 2026 ("temporarily disabled", with
+  no reason recorded), while `resources/read` and `prompts/get` worked. Both list again: the 18 prompts, and the
+  database statistics plus, for each visible, non-system collection (sorted by name), its overview, schema and
+  indexes. Over HTTP, `resources/list` needs the same rights as `collection_list` (API key, ACL), since it names
+  the collections. The results have shared types (`ironbase_mcp_types::protocol`), pinned by the wire-format
+  golden test.
+
+### Fixed — MCP server: `discover-schema` prompt's `sample_size` (mcp-server 1.0.717)
+
+- MCP sends prompt arguments as strings, but `sample_size` was read only as a number, so `"5"` fell back to 10. A
+  numeric string is accepted now; a number still is.
+
+### Added — Tuti TUI: collection administration and ACL cleanup (tuti-tui 0.3.535)
+
+- `a` then `a` opens the collection administration modal (`admin_collection_*`): every collection, the hidden ones
+  too, with its flags as words. `n` creates a system collection, `s` / `p` / `h` switch the selected collection's
+  system / protected / hidden flag (only that flag is sent), `D` drops it even if protected, after its name is
+  typed. Each change reloads the list and the main collection list. The admin key goes only to a local server; the
+  modal says what is missing otherwise.
+- `c` in the ACL modal removes the rules of collections that no longer exist (`acl_cleanup`), after a confirm
+  that starts on Cancel, and lists the collections whose rules it removed.
+- The admin key is read from the environment in one place (`state::admin::admin_key_from_env`), also for the API
+  key modal.
+
+### Added — MCP server: collection flags (mcp-server 1.0.716)
+
+- `admin_collection_list` also returns each collection's flags (`flags`: name → `is_system`, `protected`,
+  `hidden`); the other fields are unchanged. The four `admin_collection_*` responses have shared types
+  (`ironbase_mcp_types`), with a wire-format golden test written before the change.
+
+### Fixed — MCP server: `acl_cleanup` and hidden collections (mcp-server 1.0.716)
+
+- `acl_cleanup` took a hidden collection for a dropped one and deleted its ACL rules, so the default rules applied
+  to it from then on. It now checks every collection, the hidden ones too.
+
+### Added — Tuti TUI: script tags, statistics and any version (tuti-tui 0.3.534)
+
+- Saving a script whose only change is its tags sends `script_tags_remove` / `script_tags_add` instead of
+  `script_save`: the version stays (the server's tag tools do not archive one). A save with nothing changed sends
+  nothing; a change to the code, description or name saves a new version as before. A failed tag save keeps the
+  change unsaved, so the next save sends it again, and reloads the list with the server's tags.
+- `s` in the script list loads the selected script's run statistics (`script_stats`: runs, the last run's outcome,
+  average and total time), shown while that script is selected.
+- The history takes a typed version number and opens that version read-only with `Enter` (`script_version_get`),
+  also one older than the 20 the history lists. The history shows the current version above the list.
+
+### Fixed — Tuti TUI: script history
+
+- The history marked its newest entry as the current version, but `script_history` lists only the archived ones
+  (the current version is never among them).
+
+### Added — Tuti TUI: auto-embedding options and status (tuti-tui 0.3.533)
+
+- The RAG modal's Models tab opens an auto-embedding form on `e` instead of enabling at once with fixed
+  `content` → `embedding` fields. The form sets the source and target field, the expected dimension (0: the
+  provider's), keeping existing vectors (`skip_if_exists`) and chunking (`auto` / `markdown` / `text`, chunk size,
+  overlap). It starts from the collection's configuration, otherwise from the server's defaults. The selected
+  provider embeds, and its model is shown but never sent: the server's `model` parameter only labels the
+  vectors (#334). A refused enable keeps the form with the server's reason.
+- The auto-embedding status shows the stored vectors' model, dimension, chunking and skip flag, the shadow field
+  of a running re-embed (`reembed_field`) and the server's `reconfiguration_reason`.
+- The RAG import's chunking modes and the form share one list (`CHUNK_MODES`).
+
+### Added — Tuti TUI: search filter, context block, diagnostics, whole document (tuti-tui 0.3.532)
+
+- The RAG search tab (`Shift+E`) sends a metadata filter (`filter`, JSON; `Tab` reaches it after the limit), asks
+  for the citation-marked context block (`Ctrl+B`, `format: context_block`) and for the diagnostics (`Ctrl+G`,
+  `debug: true`). It shows the context block, the diagnostics and the server's degraded-search notice; a body of
+  the other format is an error, as before.
+- `Ctrl+D` loads every chunk of the selected document in document order (`rag_chunks_load`, adjacent chunks
+  merged) with the collection's text field from its RAG configuration (`content` without one), shown in place
+  of the results until `Esc`.
+- The search tab's help names `Tab` as moving between the fields (it never switched the tab there).
+
+### Added — Tuti TUI: fuzzy search window (tuti-tui 0.3.531)
+
+- Fuzzy (similarity) search from the actions menu (`a` then `z`) on the collection's fuzzy indexes
+  (`fuzzy_search`): `Tab` switches the field, `Ctrl+G` the algorithm, `Ctrl+N` focuses the threshold, `Ctrl+T`
+  asks for the matched value highlighted. Unset algorithm and threshold are left out of the call, so the
+  index's own apply (shown as the placeholder); a threshold outside 0–1 is refused before the call. A hit
+  shows its score, the matched value and a preview of the document.
+
+### Added — Tuti TUI: fulltext and fuzzy index creation, HNSW parameters (tuti-tui 0.3.530)
+
+- The index management create form (`a` then `x`, `n`) makes fulltext and fuzzy indexes too, not only B+ tree
+  ones: `Ctrl+T` switches the kind. Fulltext: language (`none`, the server's default, `hungarian`, `english`,
+  `german`), minimum word length, accent folding. Fuzzy: algorithm (`jaro_winkler`, `levenshtein`,
+  `damerau_levenshtein`) and threshold; a threshold outside 0–1 is refused before the call. The form starts from
+  the server's defaults.
+- The vector index create form (`Shift+V`, create tab) sends `max_vectors` and the HNSW parameters (`m`,
+  `ef_construction`, `ef_search`), starting at the server's defaults; `ironbase-mcp-types` names these defaults
+  (`DEFAULT_HNSW_M`, `DEFAULT_HNSW_EF_CONSTRUCTION`, `DEFAULT_HNSW_EF_SEARCH`; the wire format is unchanged).
+
+### Fixed — Tuti TUI: the vector index form's fields were unreachable (tuti-tui 0.3.530)
+
+- In the vector modal's create tab only the field name could be edited: `Tab`, the key the help named for the next
+  field, was taken by the modal's tab switch before the form saw it, so the dimension (0, which the form refuses)
+  and the metric could not be reached and no vector index could be created from the keyboard. The form's fields
+  are now reached with `↑`/`↓` (`Tab` keeps switching the tab, as on the other two tabs), and the help says so.
+- The dimension's label said "0 = auto", but the server requires a dimension and the form refused 0; the label no
+  longer says it.
+
+### Added — Tuti TUI: fulltext search options and query analysis (tuti-tui 0.3.529)
+
+- The fulltext search window (`Shift+F`) sends the server's search options: `Ctrl+F` searches every indexed field
+  of the collection at once (`fields`), `Ctrl+O` switches between any word (OR, the server's default) and every word
+  (`mode: and`), `Ctrl+G` sets the AND search's scope (within the document, the default, or within one chunk:
+  `match_scope: chunk`; it has no effect in OR mode and is not sent with it), `Ctrl+T` asks for highlighted snippets
+  (`highlight`) and shows the first one, its matched terms marked, in place of the document preview, and `Ctrl+N`
+  moves to a minimum score field (`min_score`; a value that is not a finite number is refused before the search).
+  The status line shows the scope the search ran with and, for a document-scope AND, how many documents qualified.
+- `Ctrl+R` shows how the selected field's index tokenizes the query (`fulltext_analyze` with the collection and
+  field, so the index's language, accent folding and minimum word length apply): the final tokens, each word with
+  its stem and why it was dropped, and the stop words removed. The next search shows hits again.
+
+### Fixed — transactions: an ended transaction id no longer holds the write lock; counts change at the commit (ironbase-core 0.3.528, mcp-server 1.0.715)
+
+- A transactional write (`insert_one_tx`, `update_one_tx`, `delete_one_tx`; MCP `transaction_insert_one`,
+  `transaction_update_one`, `transaction_delete_one`) with the id of an ended (committed, rolled back) or never
+  begun transaction took the database's single write lock before it found that the transaction does not exist, and
+  kept it: no commit or rollback ever came for that id, so every later write — transactions and auto-commits, of
+  every client — timed out after 5 s, until a rollback named the dead id. Root cause: `acquire_write_lock_with_timeout`
+  granted the lock to any id (marking the transaction was skipped when it was missing). Now only an active
+  transaction takes the lock: an unknown id fails at once ("Transaction N not found"), and a transaction that ends
+  while its write waits for the lock releases it.
+- The MCP server's in-memory document counts (`db_stats`, `collection_list`) changed at each transactional insert
+  and delete, before the commit, and a rollback did not undo them (the count stayed wrong until a restart). The
+  changes are now kept per transaction and applied at a successful commit; a rollback or a failed commit drops them.
+- Every MCP tool now has a `Tool` marker with a typed response: `transaction_begin` and `transaction_status` (with
+  `NoParams`), and the responses of the seven `transaction_*` tools (`TransactionBeginResponse`,
+  `TransactionEndResponse`, `TransactionInsertOneResponse`, `TransactionUpdateOneResponse`, `DeleteResponse`,
+  `TransactionStatusResponse`); the server builds its answers from them, the wire format is unchanged (new golden
+  cases recorded before the change).
+
+### Added — Tuti TUI: transactions (tuti-tui 0.3.528)
+
+- Actions menu `a`, then `t`: the transaction modal. `b` begins a transaction (`transaction_begin`); while it is
+  open, inserting, editing and deleting a document in the browser go into it (`transaction_insert_one`,
+  `transaction_update_one`, `transaction_delete_one`), and the header shows `[TX #id: writes]`. The modal lists the
+  writes (latest first) and the server's write lock (`transaction_status`: free, held by this transaction, or by
+  another client's, whose writes then wait). `c` commits (the browser then reloads), `a` rolls back — asked first
+  when there are writes to lose (Cancel by default); `r` refreshes. A failed commit or rollback still ends the
+  transaction (the server drops it either way).
+- While a transaction is open, a bulk write (no transactional variant: it would wait for the transaction's own
+  write lock), opening another database and connecting elsewhere are refused with a message. Quitting with
+  uncommitted writes asks first; the exit rolls an open transaction back, so its write lock does not outlive the
+  session.
+- The actions menu is as tall as its entries (it had 55% of the screen and cut the last entries on a 24-row
+  terminal).
+
+### Added — Tuti TUI: maintenance in the server info (tuti-tui 0.3.527, mcp-server 1.0.714)
+
+- The server info modal (`Shift+I`) has a Maintenance section: the storage wastage of `db_stats` (file size,
+  estimated live data, bloat ratio, dead writes) and three keys. `p` runs `db_checkpoint` and shows what it flushed
+  (indexes, WAL size, operations, time). `c` asks first (Cancel by default; the dialog says that the compaction
+  rewrites the file and rebuilds every vector index, which can take long) and then starts `db_compact`; the job's
+  state (`embed_job_status`) is shown under the keys. `r` reloads the modal and asks for the job again; a job the
+  server no longer lists is reported as finished. Both tools are loopback-only on the server, so over a remote
+  connection the TUI says so without a call. Outcomes and errors stay in the modal.
+- `db_checkpoint` and `db_compact` have typed responses (`DbCheckpointResponse`, `DbCompactResponse`) and `Tool`
+  markers in `ironbase-mcp-types`; the server builds its answers from them, the wire format is unchanged. New golden
+  cases: a checkpoint after writes and with nothing pending, a compaction without a job manager and one started as
+  a job.
+
+### Added — Tuti TUI: bulk write with preview (tuti-tui 0.3.526)
+
+- Actions menu `a`, then `w`: bulk write on the selected collection — `update_many`, `delete_many`, `insert_many`,
+  or an upsert (`update_one` with `upsert`, since `update_many` has none). `Ctrl+G` switches the operation (each
+  keeps its own text), `Ctrl+O` the field, `Ctrl+U` the upsert. The filter starts as the browser's active filter;
+  an empty filter is every document.
+- `Ctrl+S` (or Enter in the filter) first checks the fields (filter and update: JSON objects; insert: a non-empty
+  array of objects) and counts the documents the write changes (`count`; insert: the documents given). Nothing to
+  update or delete is said in the modal without a dialog. Otherwise a confirm dialog names the collection, the
+  number and the operation (an upsert with no match says a document will be inserted; a delete says it cannot be
+  undone); it starts on Cancel. The outcome (matched/modified, deleted, inserted, the upserted `_id`, a stale
+  vector after a failed re-embed) is shown in the modal and the status bar, and the browser reloads. A successful
+  insert empties the editor, so a second `Ctrl+S` does not insert the same documents again.
+
+### Added — Tuti TUI: projection, sort, index hint and total in the query builder (tuti-tui 0.3.525, mcp-server 1.0.713)
+
+- The query builder's `find` mode has three option fields under the editor: projection and sort (JSON objects) and
+  an index hint (an index name, as the index list shows it). `Ctrl+O` walks query → projection → sort → hint; in
+  the option fields Tab / Shift+Tab move and Enter runs the query (in the editor Tab still indents). An empty field
+  is not sent; a field that is not a JSON object is an error in the modal and nothing is sent. The aggregate mode
+  has no options.
+- Without a hint the query runs with `find` and `include_total`, so the results header shows every match
+  (`1000/5432`) — before, it showed the page size as the total. With a hint it runs with `find_with_hint`, which
+  has no total (the page limit is shown when it is reached).
+- `find_with_hint` has a typed response (`FindResponse`, the same as `find`, never with `total`); the server
+  builds its answer from it, the wire format is unchanged. New golden cases: a single and a compound index hint,
+  sort/skip/limit, projection, no match, an unknown index, an empty and a missing collection, the missing `hint`
+  parameter. A hint whose field the filter does not use is an error (MongoDB scans the whole index), and `filter`
+  is not an alias of `query` there: unchanged, see petitan/IronBase#325.
+
+### Added — Tuti TUI: distinct values of a field (tuti-tui 0.3.524, mcp-server 1.0.712)
+
+- Actions menu `a`, then `u`: the distinct values of a field (`distinct`) in the selected collection, under the
+  browser's active filter (shown in the modal). Enter runs it; a dotted field name works too. Up to 1000 values are
+  shown, and `+` marks a field that has more (one more value is asked for). Editing the field drops the previous
+  values; an empty field is not sent; a server error replaces the previous values.
+- `distinct` has a typed response (`DistinctResponse` in `ironbase-mcp-types`); the server builds its answer from
+  it, the wire format is unchanged. New golden cases pin its values for an indexed field, a nested field, mixed
+  numbers, `null` (a missing field gives no value), the `query` filter and its `filter` alias, `limit` (and `0`),
+  an unknown field, an empty and a missing collection, and the missing `field` parameter. On an array field it
+  returns the whole arrays, where MongoDB returns their elements: unchanged here, see petitan/IronBase#322.
+- Fixed (engine): `count_documents` counted documents that `find` did not match when one field had bounds of
+  different types, e.g. `{"f": {"$gt": "", "$gte": 0}}` (no value is both a string and a number, so nothing
+  matches). The planner kept only the tighter of `$gt`/`$gte` (or `$lt`/`$lte`) and dropped the other bound's type,
+  and the count fast path does not post-filter. Such a field now takes the scan path. Found by
+  `pbt_query_differential` on CI.
+- Fixed: the `distinct` tool schema (`tools/list`) now declares `limit`, which the server already accepted. The TUI
+  sends a field name as typed (spaces around it are part of the name); only an all-space name is refused.
+
+### Added — Tuti TUI: aggregation pipelines in the query builder (tuti-tui 0.3.523, mcp-server 1.0.711)
+
+- In the query builder (actions menu `a`, then `r`), Ctrl+G switches between a `find` filter and an aggregation
+  pipeline. Ctrl+S runs the pipeline with `aggregate` and lists its results; Ctrl+T offers pipeline templates
+  (`$match` + `$group`, group and count, `$sort` + `$limit`, `$project`). Each mode keeps its own text. In pipeline
+  mode Enter is a newline (a pipeline is not a filter) and explain is off. A text that is not JSON or not an array is
+  not sent; a server refusal (an unknown stage) stays in the modal.
+- Fixed: a failed rerun (find or pipeline) and an applied template no longer leave the previous run's results
+  under the new text.
+- `aggregate` has a typed response (`AggregateResponse` in `ironbase-mcp-types`); the server builds its answer from
+  it, the wire format is unchanged. New golden cases pin `$match`/`$project`/`$sort`, `$group` with a missing field
+  (`_id: null`), `$sort` + `$limit`, an empty collection, and the errors: an unknown stage, a pipeline that is not an
+  array, a missing collection, and an empty pipeline (an `AggregationError`, where MongoDB returns every document;
+  unchanged here).
+
+### Fixed — `mcp-server/config.example.toml` described an old server (documentation and test only)
+
+The example config was left over from the old "MCP DOCJL" server. The current server ignores all of these keys:
+- `require_auth` under `[database]`
+- `[[api_keys]]`, with `mcp_docjl_*` commands
+- `[api_keys.rate_limit]`
+
+A copy of the example therefore ran without authentication, while appearing to require it.
+
+- The example now follows `TomlConfig` (`src/http_server/config.rs`), with comments: `[server]`, `[database]`, `[security]`, `[tls]`, `[logging]`, `[compaction]`, `[embedding]`.
+  - Optional settings are shown commented out, with their defaults.
+  - API keys are created with the `admin_apikey_create` tool (`docs/ACL.md`), not in the config.
+- The Windows installer's default config (`wix/config.default.toml`) had the same problem: `require_auth` and `[logging] level`. It now uses `[security] require_api_key` and a commented-out `[logging] core_level`. Its behavior is unchanged.
+- New test `config_example_matches_schema` (and the same check for the Windows default): parses the file into `TomlConfig` and fails on any key the server would ignore, using the `serde_ignored` dev-dependency. It checks the commented-out settings too, by uncommenting them first.
+- The server itself still accepts unknown keys. Rejecting them (`deny_unknown_fields`) would stop existing configs from loading: those copied from the old example, and installed Windows defaults.
+
+### Added — Tuti TUI: schema editor (tuti-tui 0.3.522, mcp-server 1.0.710)
+
+- Actions menu `a`, then `m`: the selected collection's JSON Schema in a multi-line editor (`schema_get`), saved
+  with Ctrl+S (`schema_set`). An empty text or `null` removes the schema. Invalid JSON is not sent; a server
+  refusal (a schema that is not an object, an unknown type) stays in the editor; unsaved changes need a second Esc.
+- A save first reads the schema again: when another client changed it since it was loaded, the first Ctrl+S warns and
+  the second overwrites (as in the document editor). A collection dropped meanwhile fails there, so the save does not
+  re-create it (`schema_set` itself still creates a missing collection, see petitan/IronBase#320).
+- `schema_set` has a typed response (`SchemaSetResponse` in `ironbase-mcp-types`); the server builds its answer
+  from it, the wire format is unchanged. New golden cases pin its errors, the omitted `schema` (removes it), and
+  that a `schema_set` on a collection that does not exist creates it (unchanged behaviour).
+
+### Added — Tuti TUI: rename a collection (tuti-tui 0.3.521, mcp-server 1.0.709)
+
+- Actions menu `a`, then `n`: renames the selected collection with `collection_rename` (the dialog starts with the
+  current name). The renamed collection stays selected with its filter and sort, even when it moves in the sorted
+  list. The same name, an existing name, or a server refusal (e.g. a protected collection) is shown in the dialog
+  and changes nothing.
+- `collection_rename` has a typed response (`CollectionRenameResponse` in `ironbase-mcp-types`); the server builds
+  its answer from it, the wire format is unchanged (new golden cases, including the existing-target error).
+- **Bug (MCP server, access control):** `collection_rename` moves the collection's `_system.acl` entry and
+  `collection_drop` deletes it, but neither reloaded the live ACL rules: until a restart the renamed collection fell
+  back to the default rules (callers its own rules excluded could read it), and a re-created collection with the
+  dropped one's name kept the old rules. Both now reload the rules after a successful call, like `acl_set`.
+- **Bug (MCP server):** when moving the ACL entries or the RAG configuration to the new name failed after the
+  rename, `collection_rename` still answered with a clean success (`0` migrated). Now it answers with an error that
+  says the rename itself is done and which move failed; a system collection that does not exist yet still counts as
+  nothing to move.
+- An error answer to the rename is checked against the collection list: when the server did rename (a lost answer,
+  or a failed ACL/RAG move), the dialog closes on the renamed collection and the error is shown, instead of leaving
+  the old name, which a retry could no longer rename.
+
+### Added — Tuti TUI: connection screen; URL, API key and TLS check changeable in the app (tuti-tui 0.3.520, mcp-server 1.0.708 — version only, for the release tag)
+
+- A failed HTTP connection at startup left an empty screen with an unaccented one-line error in the status bar;
+  the URL or the key could only be corrected by quitting and restarting. Now the connection screen opens with the
+  error and the current settings (the API key masked); Enter connects with the corrected values, Esc continues
+  without a connection.
+- The same screen opens from the actions menu (`a`, then `k`): server URL, API key, TLS certificate check. A failed
+  attempt keeps the old connection; a successful one closes the old one cleanly (a stdio server is stopped, not
+  killed), reloads the collections, and the permission checks follow the new host (local / internal / external).
+- The settings apply to this session only: the config file is not written with them (the key never reaches it).
+  A key typed there is masked in the log from the first request.
+- A new server is accepted only once a tool call (the collection list) works: the server checks the API key per
+  tool call, not at `initialize`, so a wrong key used to look like a successful connection. The old connection is
+  closed in the background (a slow stdio server does not freeze the screen).
+- The connection screen shows the session's key, without falling back to `IRONBASE_API_KEY` (the command line
+  already reads it): a key cleared there no longer comes back on the next opening.
+- **Bug:** over HTTP, the database path the server reported was saved on exit as `last_db_path`, and a later stdio
+  start opened it as a local file. Now only a local (stdio) database path is remembered.
+- The startup and stdio messages ("Nem sikerult betolteni", "MCP szerver inditasi hiba", the stdio path hint)
+  now come from the language layer, with accents, in both languages.
+
+### Fixed — Tuti TUI: a database switch over HTTP asks first; `--server` is honored in the switch (tuti-tui 0.3.519, mcp-server 1.0.707 — version only, for the release tag)
+
+- **Bug:** over HTTP, Enter in the database modal called `db_open` at once, which switches the database the
+  server serves to every connected client, not only to this TUI. Now a confirm dialog names the server host and
+  the path and says the switch applies to every client; it defaults to Cancel, and Cancel returns to the
+  database modal with the path kept. A failed `db_open` shows its error in the database modal again.
+- **Bug:** after a database switch (HTTP or stdio) whose collection list failed to load, the previous
+  database's collections and index names stayed on screen as the new database's. Now the switch clears them
+  first; a failed load leaves the list empty, with the error in the status bar.
+- **Bug:** in stdio mode the database switch restarted the server from the config's `mcp_server_path`, ignoring
+  `--server` (the first start used it). Now `--server` is applied to the effective config (not saved), so every
+  start of the session uses the same server binary.
+
+### Fixed — Tuti TUI: the admin key goes to local servers only; CLI conventions (tuti-tui 0.3.518, mcp-server 1.0.706 — version only, for the release tag)
+
+- **Bug (security):** whether a connection was local was decided by substrings of the whole URL, so
+  `http://localhost.example.com`, a URL with `127.0.0.1` in its query or path, or any host containing `10.`
+  counted as local (or internal). Now only the URL's host decides: `localhost` or a loopback address is local,
+  a private address (IPv4 private ranges, IPv6 unique local) internal, anything else (and an unparsable or
+  non-HTTP URL) external.
+- **Bug (security):** the API key modal's `n`/`r`/`d` checked only that `IRONBASE_ADMIN_KEY` was set, not
+  that the connection was local, so a create, revoke or delete sent the admin key to a remote server (the
+  list was already local-only). Now the admin key is sent only over a local connection.
+- **Bug (security):** the HTTP transport followed redirects, and a 307/308 resends the request body (which can
+  carry the admin key) to wherever it points; and a request to a local server went through the system proxy
+  (`HTTP_PROXY` and friends), off the machine. Now a 3xx answer is an error, and a loopback server is reached
+  without a proxy (remote servers still use it).
+- **Bug:** the config was saved by truncating the file and writing it in place (a failed write, such as a full
+  disk, left it empty or partial), and from the snapshot loaded at start (a value another session or the user
+  wrote meanwhile was overwritten). Now the content goes to a temp file renamed over the target, and the exit
+  save reads the file again and applies only what this session changed in the TUI; a file that no longer
+  parses is not overwritten. The owner-only mode (0600) applies on Unix.
+- **Bug (security):** a created API key was also written to `new_key.txt` in the config directory, where it
+  outlived the session. Now it is only shown once in the modal (`c` copies it). A `new_key.txt` left by an
+  earlier version is not touched; delete it by hand.
+- **CLI:** `--config <PATH>` (config file to read and write), `--no-save` (write nothing on exit),
+  `--theme <NAME>` and `--lang <hu|en>` (this run only: the file keeps its own value; a theme switched in
+  the TUI is still saved), `--insecure=false` (turns off the config's `mcp_insecure` for this run; a bare
+  `--insecure` is on as before). Precedence everywhere: flag > environment variable > config file > default
+  (`MCP_INSECURE=0` used to lose to `mcp_insecure = true` in the file). The help names the binary `tuti-tui`
+  (it said `ironbase-tui`) and lists the exit status: 0 normal exit, 1 error, 2 usage error or no terminal.
+
+### Fixed — Tuti TUI: a sorted export reads the order from keys, so deep pages stay under the server's limit (tuti-tui 0.3.517, mcp-server 1.0.705 — version only, for the release tag)
+
+- **Bug:** a sorted export paged whole documents by `skip`. The server's sort keeps skip + limit documents in
+  a top-k heap and fails once that heap passes its byte limit (`Response size limit exceeded: the sort holds
+  skip + limit documents`), so the export of a large sorted collection stopped partway; every page also read
+  the whole result again.
+- **Fix:** the order comes from pages of keys only: the same `find` with the sort (and `_id` breaking ties),
+  projected to `_id` and the sort fields. The server applies the projection before its heap, so the heap holds
+  keys, not documents (for large documents, such as RAG chunks with vectors, a fraction of the size). Each key
+  page's documents come by `_id` (`$in`, with the view's filter applied again), written in the key order; a
+  document deleted or changed out of the view between the two is left out. The export without a sort still
+  reads `_id` ranges.
+- **Fix:** a page over the server's response byte limit (`Response size limit exceeded`, e.g. 1000 documents
+  with large vectors) stopped every export, sorted or not. Now the page is asked again at half the size, and
+  the smaller size stays for the rest of the export; the fetch by `_id` halves its batch the same way.
+- **Still open:** the key pages are still `skip` pages, so a very deep sort still reaches the limit and the
+  reads still grow with depth. A range on the last key cannot follow the server's order (a filter reaches into
+  arrays, the sort does not); the exact fix is a server-side cursor: petitan/IronBase#312.
+- **Test double:** the fake server sorted booleans as equal; it now orders them as the engine does (`false`
+  first). The sorted export test passed only by chance before; it now checks the whole order.
+- Tests (each fails without its change, checked):
+  - A sorted export of 1200 documents writes them in the sort order, whole; the key pages carry the projection
+    and the sort, the fetches by `_id` 1000 and 200 ids.
+  - A document deleted after its key was read is left out, the rest keep their order.
+
+### Added — Tuti TUI: the filter suggests the fields the collection's schema declares (tuti-tui 0.3.516, mcp-server 1.0.704)
+
+- **Fields from `schema_get`.** The filter builder suggested only the fields of the first 100 documents, so a
+  field the collection's JSON Schema (`schema_set`) declares but no sampled document has yet could not be
+  picked. It now also reads the schema: the keys of `properties`, dotted into nested objects
+  (`address.city`); array `items` and `allOf` / `anyOf` / `oneOf` branches add their fields at the same path,
+  as a filter reaches into array elements with dot notation. `$ref` is not followed, and nesting deeper than
+  32 levels is not read. The two sources are merged and sorted.
+- **A failed source is shown.** If the schema or the sample cannot be read (e.g. no permission for
+  `schema_get`), the filter shows the error and still suggests the other source's fields.
+- **Typed response:** `schema_get` answers with the shared `SchemaGetResponse` (`ironbase-mcp-types`). The wire
+  format is unchanged: the response golden file now pins `schema_get` (no schema, nested schema, unknown
+  collection, after removal) and `schema_set`, recorded before the change and unchanged after it.
+- Tests (each fails without its change, checked):
+  - The filter suggests a declared field that no document has, next to the documents' fields, and asks for
+    the current collection's schema.
+  - A schema that cannot be read shows the error and keeps the sampled fields.
+  - Units: nested objects, array items and `anyOf` / `allOf` branches; a schema without `properties`;
+    nesting beyond the limit stops there.
+
+### Fixed — Tuti TUI: sorted document pages break ties by `_id`, and the page count is right or unknown (tuti-tui 0.3.515, mcp-server 1.0.703 — version only, for the release tag)
+
+- **Sorted paging.** The list read sorted pages with skip/limit on the chosen sort alone. Documents with equal
+  sort values have no fixed order between requests, so a page could repeat a document of the page before and
+  miss another. Every page request now adds `_id: 1` as the last sort key (`sort_with_id_tiebreak`, which the
+  export already used inline). A sort that names `_id` keeps its direction.
+- **Totals.** A filtered list read the page with `find` and the number of matches with a separate `count`; an
+  unfiltered one took the collection's count from a separate `collection_list`. A write between the two made the
+  page count disagree with the page. Both now come from one `find` with `include_total: true` (the reload,
+  with or without a filter, and applying the filter), and a response without `total` is an error, not 0. The
+  server still reads the page and the total separately inside that one request, and the count does not observe
+  cancellation: petitan/IronBase#309.
+- **Unknown, not stale.** While another collection or filter loads, the old count still stood in the title
+  ("oldal: 1/2" for a collection of five). After a load that failed it showed "oldal: 1/0". The title now
+  shows "oldal: 1/?" unless the count was read for the current collection and filter, and an empty list that
+  is loading says "Betöltés..." instead of "Nincs dokumentum".
+- Tests (each fails without its change, checked):
+  - A sorted reload sends `{"even": 1, "_id": 1}`.
+  - A filtered reload with more matches than a page makes one `find` with `include_total`, no `count`, and
+    takes its total; an unfiltered reload does the same.
+  - The title shows `1/?` while the next collection loads and `1/1` (its own count) after; `1/?` after a
+    failed load.
+  - An empty list that is reloading shows the loading message.
 
 ### Fixed — auto-embed: dotted source and target fields are paths on every write (#296) (mcp-server 1.0.702, ironbase 0.3.514)
 

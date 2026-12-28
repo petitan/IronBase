@@ -6,9 +6,9 @@ use ironbase_core::aggregation::{AggregationLimitContext, AggregationLimits};
 use ironbase_core::ExecutionContext;
 use ironbase_core::{storage::StorageEngine, DatabaseCore};
 use ironbase_mcp_types::responses::{
-    BTreeIndexStats, DatabaseStats, DbStatsCollection, DbStatsDatabase, DbStatsSummary,
-    DbStatsVectorIndex, FulltextHighlight, FulltextIndexInfo, FuzzyIndexInfo, HnswParams,
-    VectorIndexInfo, VectorMetric,
+    BTreeIndexStats, DatabaseStats, DbCheckpointResponse, DbStatsCollection, DbStatsDatabase,
+    DbStatsSummary, DbStatsVectorIndex, FulltextHighlight, FulltextIndexInfo, FuzzyIndexInfo,
+    HnswParams, VectorIndexInfo, VectorMetric,
 };
 use parking_lot::RwLock;
 use serde_json::Value;
@@ -25,13 +25,41 @@ use std::sync::Arc;
 /// which previously held the database lock for 89+ seconds on large datasets.
 struct CollectionStats {
     counts: RwLock<HashMap<String, u64>>,
+    /// Count changes of the open transactions (transaction id → collection →
+    /// delta): they reach `counts` at commit, a rollback drops them
+    staged: RwLock<HashMap<u64, HashMap<String, i64>>>,
 }
 
 impl CollectionStats {
     fn new() -> Self {
         Self {
             counts: RwLock::new(HashMap::new()),
+            staged: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// A count change made in transaction `tx_id`, applied at its commit
+    fn stage(&self, tx_id: u64, collection: &str, delta: i64) {
+        *self
+            .staged
+            .write()
+            .entry(tx_id)
+            .or_default()
+            .entry(collection.to_string())
+            .or_default() += delta;
+    }
+
+    /// Transaction `tx_id` committed: its count changes apply
+    fn apply_staged(&self, tx_id: u64) {
+        let staged = self.staged.write().remove(&tx_id);
+        for (collection, delta) in staged.into_iter().flatten() {
+            self.increment(&collection, delta);
+        }
+    }
+
+    /// Transaction `tx_id` ended without its writes: its count changes go
+    fn discard_staged(&self, tx_id: u64) {
+        self.staged.write().remove(&tx_id);
     }
 
     /// Get document count for a collection (returns 0 if not found)
@@ -74,9 +102,11 @@ impl CollectionStats {
         self.counts.write().remove(collection);
     }
 
-    /// Clear all counts (used when switching databases)
+    /// Clear all counts (used when switching databases), and the open
+    /// transactions' changes with them
     fn clear(&self) {
         self.counts.write().clear();
+        self.staged.write().clear();
     }
 }
 
@@ -771,7 +801,8 @@ impl IronBaseAdapter {
                         Err(e) => {
                             tracing::warn!(
                                 "Failed to list B-tree indexes for collection '{}': {}",
-                                name, e
+                                name,
+                                e
                             );
                             None
                         }
@@ -786,14 +817,16 @@ impl IronBaseAdapter {
                         Err(e) => {
                             tracing::warn!(
                                 "Failed to list vector indexes for collection '{}': {}",
-                                name, e
+                                name,
+                                e
                             );
                             None
                         }
                     })
                     .unwrap_or_default();
 
-                let vector_count: usize = vector_index_list.iter().map(|idx| idx.vector_count).sum();
+                let vector_count: usize =
+                    vector_index_list.iter().map(|idx| idx.vector_count).sum();
 
                 let vector_indexes: Vec<DbStatsVectorIndex> = vector_index_list
                     .iter()
@@ -978,7 +1011,7 @@ impl IronBaseAdapter {
     ///
     /// This is the MongoDB-style checkpoint that persists indexes to disk.
     /// Returns checkpoint statistics including indexes flushed and WAL size.
-    pub fn checkpoint(&self) -> Result<Value> {
+    pub fn checkpoint(&self) -> Result<DbCheckpointResponse> {
         let start = std::time::Instant::now();
 
         // TWO-PHASE CHECKPOINT:
@@ -1005,16 +1038,16 @@ impl IronBaseAdapter {
 
         let duration_ms = start.elapsed().as_millis() as u64;
 
-        Ok(serde_json::json!({
-            "success": true,
-            "indexes_flushed": indexes_flushed,
-            "wal_size_before": format_bytes(result.wal_size_before),
-            "wal_size_after": format_bytes(result.wal_size_after),
-            "wal_size_before_bytes": result.wal_size_before,
-            "wal_size_after_bytes": result.wal_size_after,
-            "wal_ops_cleared": result.wal_ops_cleared,
-            "duration_ms": duration_ms,
-        }))
+        Ok(DbCheckpointResponse {
+            success: true,
+            indexes_flushed,
+            wal_size_before: format_bytes(result.wal_size_before),
+            wal_size_after: format_bytes(result.wal_size_after),
+            wal_size_before_bytes: result.wal_size_before,
+            wal_size_after_bytes: result.wal_size_after,
+            wal_ops_cleared: result.wal_ops_cleared,
+            duration_ms,
+        })
     }
 
     /// The periodic checkpoint (`DatabaseCore::periodic_checkpoint`) of the
@@ -1876,6 +1909,20 @@ impl IronBaseAdapter {
         db.list_all_collections()
     }
 
+    /// Every collection (the hidden ones too) with its flags
+    pub fn list_all_collections_with_flags(
+        &self,
+    ) -> Vec<(String, ironbase_core::storage::CollectionFlags)> {
+        let db = self.db.read();
+        db.list_all_collections()
+            .into_iter()
+            .map(|name| {
+                let flags = db.get_collection_flags(&name).unwrap_or_default();
+                (name, flags)
+            })
+            .collect()
+    }
+
     /// Create a system collection with is_system, protected, hidden flags
     pub fn create_system_collection(&self, name: &str) -> Result<()> {
         let db = self.db.read();
@@ -1936,7 +1983,14 @@ impl IronBaseAdapter {
     /// BUG #1 fix: Use write lock for transaction commit (was read lock - race condition)
     pub fn commit_transaction(&self, tx_id: u64) -> Result<()> {
         let db = self.db.write();
-        db.commit_transaction(tx_id)?;
+        let committed = db.commit_transaction(tx_id);
+        // The transaction ended either way (the engine drops it before
+        // writing): its counts apply only if the writes are stored
+        match committed {
+            Ok(()) => self.collection_stats.apply_staged(tx_id),
+            Err(_) => self.collection_stats.discard_staged(tx_id),
+        }
+        committed?;
         Ok(())
     }
 
@@ -1944,7 +1998,9 @@ impl IronBaseAdapter {
     /// BUG #1 fix: Use write lock for transaction rollback (was read lock - race condition)
     pub fn rollback_transaction(&self, tx_id: u64) -> Result<()> {
         let db = self.db.write();
-        db.rollback_transaction(tx_id)?;
+        let rolled_back = db.rollback_transaction(tx_id);
+        self.collection_stats.discard_staged(tx_id);
+        rolled_back?;
         Ok(())
     }
 
@@ -1953,8 +2009,8 @@ impl IronBaseAdapter {
         let db = self.db.read();
         let fields = Self::value_to_hashmap(document);
         let id = db.insert_one_tx(collection, fields, tx_id)?;
-        // Update in-memory count
-        self.collection_stats.increment(collection, 1);
+        // The count changes at commit (a rollback drops the insert)
+        self.collection_stats.stage(tx_id, collection, 1);
         Ok(Self::doc_id_to_string(&id))
     }
 
@@ -1980,9 +2036,10 @@ impl IronBaseAdapter {
     pub fn delete_one_tx(&self, collection: &str, filter: Value, tx_id: u64) -> Result<u64> {
         let db = self.db.read();
         let count = db.delete_one_tx(collection, &filter, tx_id)?;
-        // Update in-memory count
+        // The count changes at commit (a rollback drops the delete)
         if count > 0 {
-            self.collection_stats.increment(collection, -(count as i64));
+            self.collection_stats
+                .stage(tx_id, collection, -(count as i64));
         }
         Ok(count)
     }

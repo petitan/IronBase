@@ -2,23 +2,31 @@
 
 pub mod acl;
 pub mod actions;
+pub mod admin;
 pub mod api_key;
+pub mod bulk;
 pub mod confirm;
+pub mod connect;
 pub mod database;
+pub mod distinct;
 pub mod error;
 pub mod export;
 pub mod filter;
 pub mod fulltext;
+pub mod fuzzy;
 pub mod help;
 pub mod index;
 pub mod insert;
 pub mod listener;
+pub mod mcp;
 pub mod new_collection;
 pub mod query;
 pub mod rag;
+pub mod schema;
 pub mod script;
 pub mod search;
 pub mod server_info;
+pub mod transaction;
 pub mod update;
 pub mod vector;
 

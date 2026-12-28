@@ -1,11 +1,200 @@
 //! RAG & Embedding state
 
 use crate::widgets::{push_digits, Input, InputOutcome, TextArea, TextInput};
+use ironbase_mcp_types::defaults::{
+    DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE, DEFAULT_EMBEDDING_FIELD, DEFAULT_TEXT_FIELD,
+};
+use ironbase_mcp_types::params::{AutoEmbedEnableParams, ChunkingParams, SearchParams};
 use ironbase_mcp_types::responses::{
     AutoEmbedStatusResponse, EmbedCacheStatsResponse, EmbedTextResponse, JobInfo, ModelInfo,
-    RagCollectionStatsResponse, RagDocumentImportResponse, SearchBody, SearchDocument,
-    SearchResponse,
+    RagChunksLoadResponse, RagCollectionStatsResponse, RagDocumentImportResponse, SearchBody,
+    SearchDiagnostics, SearchDocument, SearchResponse,
 };
+
+/// The `search` formats: the documents with their passages, or one
+/// citation-marked text block
+pub const SEARCH_FORMAT_STRUCTURED: &str = "structured";
+pub const SEARCH_FORMAT_CONTEXT_BLOCK: &str = "context_block";
+
+/// The chunking modes of `auto_embed_enable` and `rag_document_import`
+pub const CHUNK_MODES: [&str; 3] = ["auto", "markdown", "text"];
+
+/// The fields of the auto-embedding form, in focus order
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoEmbedField {
+    Source,
+    Target,
+    Dimension,
+    SkipIfExists,
+    Chunking,
+    ChunkSize,
+    Overlap,
+}
+
+impl AutoEmbedField {
+    const ORDER: [Self; 7] = [
+        Self::Source,
+        Self::Target,
+        Self::Dimension,
+        Self::SkipIfExists,
+        Self::Chunking,
+        Self::ChunkSize,
+        Self::Overlap,
+    ];
+
+    fn index(self) -> usize {
+        Self::ORDER.iter().position(|f| *f == self).unwrap_or(0)
+    }
+}
+
+/// The `auto_embed_enable` form (Models tab, `e`): the selected provider
+/// embeds `source` into `target`. The model is the provider's: the server
+/// stores its name with the configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoEmbedForm {
+    pub source: TextInput,
+    pub target: TextInput,
+    /// Expected vector dimension; 0: the provider's
+    pub dimension: usize,
+    pub skip_if_exists: bool,
+    /// Index into [`CHUNK_MODES`]; `None`: the source is embedded as one text
+    pub chunking: Option<usize>,
+    pub chunk_size: usize,
+    pub overlap: usize,
+    pub field: AutoEmbedField,
+}
+
+impl AutoEmbedForm {
+    /// Start from the collection's configuration, else the server's defaults
+    pub fn new(status: Option<&AutoEmbedStatusResponse>) -> Self {
+        let config = match status {
+            Some(AutoEmbedStatusResponse::Configured { config, .. }) => Some(config.as_ref()),
+            _ => None,
+        };
+        let chunking = config.and_then(|c| c.chunking.as_ref());
+        Self {
+            source: TextInput::new(config.map_or(DEFAULT_TEXT_FIELD, |c| c.source_field.as_str())),
+            target: TextInput::new(
+                config.map_or(DEFAULT_EMBEDDING_FIELD, |c| c.target_field.as_str()),
+            ),
+            dimension: 0,
+            skip_if_exists: config.is_some_and(|c| c.skip_if_exists),
+            chunking: chunking.map(|c| CHUNK_MODES.iter().position(|m| *m == c.mode).unwrap_or(0)),
+            chunk_size: chunking.map_or(DEFAULT_CHUNK_SIZE, |c| c.chunk_size),
+            overlap: chunking.map_or(DEFAULT_CHUNK_OVERLAP, |c| c.overlap),
+            field: AutoEmbedField::Source,
+        }
+    }
+
+    pub fn next_field(&mut self) {
+        let order = AutoEmbedField::ORDER;
+        self.field = order[(self.field.index() + 1) % order.len()];
+    }
+
+    pub fn prev_field(&mut self) {
+        let order = AutoEmbedField::ORDER;
+        self.field = order[(self.field.index() + order.len() - 1) % order.len()];
+    }
+
+    /// Space: the skip flag, or the chunking mode (none → each mode → none)
+    pub fn toggle(&mut self) {
+        match self.field {
+            AutoEmbedField::SkipIfExists => self.skip_if_exists = !self.skip_if_exists,
+            AutoEmbedField::Chunking => {
+                self.chunking = match self.chunking {
+                    None => Some(0),
+                    Some(i) if i + 1 < CHUNK_MODES.len() => Some(i + 1),
+                    Some(_) => None,
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The focused number field
+    pub fn number_mut(&mut self) -> Option<&mut usize> {
+        match self.field {
+            AutoEmbedField::Dimension => Some(&mut self.dimension),
+            AutoEmbedField::ChunkSize => Some(&mut self.chunk_size),
+            AutoEmbedField::Overlap => Some(&mut self.overlap),
+            _ => None,
+        }
+    }
+
+    /// The focused text field
+    pub fn input_mut(&mut self) -> Option<&mut TextInput> {
+        match self.field {
+            AutoEmbedField::Source => Some(&mut self.source),
+            AutoEmbedField::Target => Some(&mut self.target),
+            _ => None,
+        }
+    }
+
+    /// Edit the focused field: a text field takes the input, a number field
+    /// the digits of a paste (its keys: the handler)
+    pub fn apply(&mut self, input: Input) -> InputOutcome {
+        if let Some(field) = self.input_mut() {
+            return field.apply(input);
+        }
+        match (self.number_mut(), input) {
+            (Some(number), Input::Paste(text)) => {
+                *number = push_digits(*number, text);
+                InputOutcome::Changed
+            }
+            _ => InputOutcome::Ignored,
+        }
+    }
+
+    /// The `auto_embed_enable` arguments for `provider` (the server checks
+    /// the fields, the dimension and the chunking)
+    pub fn params(&self, collection: &str, provider: Option<String>) -> AutoEmbedEnableParams {
+        AutoEmbedEnableParams {
+            collection: collection.to_string(),
+            source_field: self.source.value().trim().to_string(),
+            target_field: self.target.value().trim().to_string(),
+            provider,
+            model: None,
+            dimension: (self.dimension > 0).then_some(self.dimension),
+            skip_if_exists: self.skip_if_exists,
+            chunking: self.chunking.map(|mode| ChunkingParams {
+                mode: CHUNK_MODES[mode].to_string(),
+                chunk_size: self.chunk_size,
+                overlap: self.overlap,
+            }),
+        }
+    }
+}
+
+/// Every chunk of one search document (`rag_chunks_load`, pure load: in
+/// document order, adjacent chunks merged)
+#[derive(Debug, Clone, PartialEq)]
+pub struct RagChunksView {
+    pub doc_id: String,
+    /// The collection's text field: the chunks' body
+    pub text_field: String,
+    pub response: RagChunksLoadResponse,
+    /// First line shown
+    pub scroll: u16,
+}
+
+impl RagChunksView {
+    /// The body texts of the chunks, in order
+    pub fn texts(&self) -> Vec<&str> {
+        self.response
+            .results
+            .iter()
+            .filter_map(|chunk| chunk.get(&self.text_field).and_then(|v| v.as_str()))
+            .collect()
+    }
+
+    pub fn scroll_up(&mut self, lines: u16) {
+        self.scroll = self.scroll.saturating_sub(lines);
+    }
+
+    pub fn scroll_down(&mut self, lines: u16) {
+        self.scroll = self.scroll.saturating_add(lines);
+    }
+}
 
 /// Active tab in RAG modal
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,9 +252,22 @@ pub struct RagState {
     pub selected_result: usize,
     /// Focus: 0=query, 1=limit, 2=filter
     pub search_focus: usize,
-    /// Metadata filter of the search, a JSON object (`{"year": 2026}`);
-    /// empty = none
+    /// Structured metadata filter (JSON; empty: none)
     pub search_filter: TextInput,
+    /// Ask for one citation-marked text block (`format: context_block`)
+    pub search_context_block: bool,
+    /// Ask for the diagnostics block (`debug: true`)
+    pub search_debug: bool,
+    /// Documents the last search returned (in a context block: rendered)
+    pub search_count: usize,
+    /// The last `context_block` search's text
+    pub search_context: Option<String>,
+    /// The last search's diagnostics (`debug: true`)
+    pub search_diagnostics: Option<SearchDiagnostics>,
+    /// Why the last search ran degraded (BM25 only)
+    pub search_degraded: Option<String>,
+    /// Every chunk of the selected document, shown in place of the results
+    pub chunks: Option<RagChunksView>,
 
     // === Import tab ===
     pub import_content: TextArea,
@@ -113,6 +315,8 @@ pub struct RagState {
     pub embed_test_result: Option<EmbedTextResponse>,
     /// Sub-mode: 0=main view, 1=test input
     pub models_mode: usize,
+    /// The auto-embedding form, while open
+    pub auto_embed_form: Option<AutoEmbedForm>,
 
     // === Jobs tab ===
     /// The server's jobs, newest first
@@ -173,6 +377,10 @@ impl RagState {
     pub fn handle_text_input(&mut self, input: Input) -> InputOutcome {
         let outcome = if self.active_tab == RagTab::Import && self.import_form_field == 0 {
             self.import_content.apply(input)
+        } else if let (RagTab::Models, Some(form)) =
+            (self.active_tab, self.auto_embed_form.as_mut())
+        {
+            form.apply(input)
         } else if let (RagTab::Import, 2 | 3, Input::Paste(text)) =
             (self.active_tab, self.import_form_field, input)
         {
@@ -327,12 +535,64 @@ impl RagState {
             .map(|m| m.provider.clone())
     }
 
-    /// Take a `search` response: its documents and what the server left out
-    pub fn set_search_response(&mut self, response: SearchResponse) -> Result<(), String> {
-        let SearchBody::Documents(documents) = response.body else {
-            return Err(crate::i18n::t().unexpected_search_response().to_string());
+    /// Query → limit → filter → query
+    pub fn next_search_focus(&mut self) {
+        self.search_focus = (self.search_focus + 1) % 3;
+    }
+
+    pub fn toggle_context_block(&mut self) {
+        self.search_context_block = !self.search_context_block;
+    }
+
+    pub fn toggle_debug(&mut self) {
+        self.search_debug = !self.search_debug;
+    }
+
+    /// The `search` arguments; `Err` with an invalid filter
+    pub fn search_params(&self) -> Result<SearchParams, String> {
+        Ok(SearchParams {
+            collection: self.collection.clone(),
+            query: self.search_query.value().to_string(),
+            filter: super::parse_optional_filter(self.search_filter.value())?,
+            limit: self.search_limit,
+            format: if self.search_context_block {
+                SEARCH_FORMAT_CONTEXT_BLOCK
+            } else {
+                SEARCH_FORMAT_STRUCTURED
+            }
+            .to_string(),
+            debug: self.search_debug,
+        })
+    }
+
+    /// The selected document's `doc_id`, the key `rag_chunks_load` takes
+    /// (`None`: no document selected, or its `doc_id` is not a string)
+    pub fn selected_doc_id(&self) -> Option<String> {
+        self.search_results
+            .get(self.selected_result)
+            .and_then(|doc| doc.doc_id.as_str())
+            .map(String::from)
+    }
+
+    /// Take a `search` response: its documents (or, asked for, its context
+    /// block), what the server left out, its diagnostics; a body of the
+    /// other format is an error
+    pub fn set_search_response(
+        &mut self,
+        response: SearchResponse,
+        context_block: bool,
+    ) -> Result<(), String> {
+        let (documents, context) = match (response.body, context_block) {
+            (SearchBody::Documents(documents), false) => (documents, None),
+            (SearchBody::Context(context), true) => (Vec::new(), Some(context)),
+            _ => return Err(crate::i18n::t().unexpected_search_response().to_string()),
         };
         self.search_results = documents;
+        self.search_context = context;
+        self.search_count = response.count;
+        self.search_diagnostics = response.diagnostics;
+        self.search_degraded = response.degraded;
+        self.chunks = None;
         self.search_trimmed = response.trimmed;
         self.search_dropped_due_to_budget = response.dropped_due_to_budget.unwrap_or(0);
         self.search_dropped_empty = response.dropped_empty_documents.unwrap_or(0);
@@ -344,6 +604,11 @@ impl RagState {
     /// search: they do not belong to the query shown)
     pub fn clear_search_response(&mut self) {
         self.search_results.clear();
+        self.search_context = None;
+        self.search_count = 0;
+        self.search_diagnostics = None;
+        self.search_degraded = None;
+        self.chunks = None;
         self.search_trimmed = false;
         self.search_dropped_due_to_budget = 0;
         self.search_dropped_empty = 0;
@@ -360,7 +625,7 @@ impl RagState {
     /// The result count with what the server left out (in the UI language)
     pub fn search_summary(&self) -> String {
         crate::i18n::t().search_summary(
-            self.search_results.len(),
+            self.search_count,
             self.search_dropped_due_to_budget,
             self.search_dropped_empty,
             self.search_trimmed,
@@ -397,19 +662,12 @@ impl RagState {
         Ok((doc_id, metadata))
     }
 
-    /// The search's metadata filter, or the message for one that is not a
-    /// JSON object
-    pub fn search_filter_value(&self) -> Result<Option<serde_json::Value>, String> {
-        json_object(self.search_filter.value())
-    }
-
     pub fn toggle_import_mode(&mut self) {
-        self.import_mode = match self.import_mode.as_str() {
-            "auto" => "markdown".to_string(),
-            "markdown" => "text".to_string(),
-            "text" => "auto".to_string(),
-            _ => "auto".to_string(),
-        };
+        let next = CHUNK_MODES
+            .iter()
+            .position(|m| *m == self.import_mode)
+            .map_or(0, |i| (i + 1) % CHUNK_MODES.len());
+        self.import_mode = CHUNK_MODES[next].to_string();
     }
 
     // === Collections tab ===
@@ -509,5 +767,17 @@ mod tests {
         assert_eq!(state.create_provider, "vllm");
         state.toggle_create_provider();
         assert_eq!(state.create_provider, "ollama");
+    }
+
+    /// The import mode goes round the chunking modes
+    #[test]
+    fn test_import_mode_cycles_the_chunking_modes() {
+        let mut state = RagState::new("kb".into());
+        let mut seen = vec![state.import_mode.clone()];
+        for _ in 0..3 {
+            state.toggle_import_mode();
+            seen.push(state.import_mode.clone());
+        }
+        assert_eq!(seen, ["auto", "markdown", "text", "auto"]);
     }
 }

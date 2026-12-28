@@ -1,11 +1,11 @@
 //! Wire-format safety net for MCP tool responses.
 //!
-//! Read-side group (`collection_list`, `find`, `count`, `index_list`,
+//! Read-side group (`collection_list`, `find`, `find_with_hint`, `count`, `aggregate`, `distinct`, `index_list`,
 //! `index_stats`, `explain`, `db_stats`) against a seeded temporary database, then
 //! the write/admin group (`insert_one`, `insert_many`, `update_one`,
 //! `update_many`, `delete_one`, `delete_many`, `collection_create`,
 //! `collection_drop`, `index_create` with every `type`, `index_drop`,
-//! `index_stats_refresh`) against a second one, in call order (each case sees the
+//! `index_stats_refresh`, `schema_get`, `schema_set`, `collection_rename`) against a second one, in call order (each case sees the
 //! previous cases' writes). Every call runs through the real `dispatch_tool`; the
 //! exact serialized JSON of each response (or the exact error) is
 //! compared with `tests/golden/response_wire.txt`. Any change in what the server
@@ -19,7 +19,7 @@
 //!   the `storage_wastage` file and live sizes (byte counts of the file on disk)
 //!   and `server.version` (the crate version, bumped on every
 //!   release)
-//! - the key order inside `find` documents (the engine stores document fields in
+//! - the key order inside `find` documents and `aggregate` results (the engine stores document fields in
 //!   hash-map order, different in every process): keys sorted, recursively
 //! - the order of `collection_list.collections` and `db_stats.collections` (the
 //!   server lists collections in hash-map order): sorted by name
@@ -79,13 +79,25 @@
 //! before 0.3.472; those cases were recorded with sorted keys, which the typed
 //! response's fixed order replaced.)
 //!
+//! The collection admin group (`admin_collection_*`, on a tenth database)
+//! sorts `admin_collection_list.collections` by name (hash-map order; its
+//! `flags` map is ordered by name already). It also pins `acl_cleanup` beside
+//! a hidden collection, whose rules are no orphans.
+//!
+//! The MCP protocol group (`resources/list`, `resources/read`, `prompts/list`,
+//! `prompts/get`, on an eleventh database) records the methods that are not
+//! tool calls, by calling the server's builders directly. The statistics
+//! resource's text (sizes and timings) is replaced by a placeholder. Another
+//! test parses these results with the shared protocol types.
+//!
 //! Regenerate (only for an intended wire-format change):
 //! `UPDATE_GOLDEN=1 cargo test --test response_wire_golden`
 
 use mcp_ironbase::embedding::{CacheConfig, EmbeddingResult};
 use mcp_ironbase::{
-    dispatch_tool, EmbeddingError, EmbeddingManager, EmbeddingProvider, IronBaseAdapter,
-    JobManager, JobType, ServerInfo,
+    dispatch_tool, get_prompt_content, get_prompts_list, get_resources_list, read_resource,
+    EmbeddingError, EmbeddingManager, EmbeddingProvider, IronBaseAdapter, JobManager, JobType,
+    ServerInfo,
 };
 use serde_json::{json, Value};
 use std::fmt::Write;
@@ -189,8 +201,14 @@ fn sort_by_name(list: &mut Value) {
 /// Replace exactly the nondeterministic values listed in the module docs
 fn normalize(tool: &str, args: &Value, out: &mut Value) {
     match tool {
-        "collection_list" => sort_by_name(&mut out["collections"]),
-        "find" => sort_keys(&mut out["documents"]),
+        "collection_list" | "admin_collection_list" => sort_by_name(&mut out["collections"]),
+        "find" | "find_with_hint" => sort_keys(&mut out["documents"]),
+        "aggregate" => sort_keys(&mut out["results"]),
+        "db_checkpoint" => {
+            if out.get("duration_ms").is_some() {
+                out["duration_ms"] = Value::from(0);
+            }
+        }
         "index_list" | "index_stats" => {
             let index_type = args.get("type").and_then(Value::as_str);
             let list = match (tool, index_type) {
@@ -398,11 +416,51 @@ fn render() -> String {
         "include_total empty" => {"collection": "empty", "include_total": true},
         "missing collection" => {"collection": "nope"},
     );
+    golden!(out, adapter, "find_with_hint",
+        "index hint" => {"collection": "users", "query": {"age": {"$gte": 25}}, "hint": "users_age"},
+        "compound hint" => {"collection": "users", "query": {"city": "Győr"}, "hint": "users_city_age"},
+        "sort skip limit" => {"collection": "users", "query": {}, "hint": "users_age", "sort": {"age": -1}, "skip": 1, "limit": 2},
+        "projection" => {"collection": "users", "query": {"age": 30}, "hint": "users_age", "projection": {"name": 1, "_id": 0}},
+        "filter alias" => {"collection": "users", "filter": {"age": 25}, "hint": "users_age"},
+        "no match" => {"collection": "users", "query": {"age": {"$gt": 100}}, "hint": "users_age"},
+        "unknown index" => {"collection": "users", "query": {}, "hint": "users_nope"},
+        "empty collection" => {"collection": "empty", "query": {}, "hint": "empty_id"},
+        "missing collection" => {"collection": "nope", "query": {}, "hint": "users_age"},
+        "missing hint param" => {"collection": "users", "query": {}},
+    );
     golden!(out, adapter, "count",
         "all" => {"collection": "users"},
         "filtered" => {"collection": "users", "query": {"city": "Győr"}},
         "empty collection" => {"collection": "empty"},
         "missing collection" => {"collection": "nope"},
+    );
+    golden!(out, adapter, "aggregate",
+        "match project sort" => {"collection": "users", "pipeline": [
+            {"$match": {"city": "Győr"}}, {"$project": {"name": 1, "_id": 0}}, {"$sort": {"name": 1}}]},
+        "group count sorted" => {"collection": "users", "pipeline": [
+            {"$group": {"_id": "$city", "n": {"$sum": 1}}}, {"$sort": {"_id": 1}}]},
+        "sort limit" => {"collection": "users", "pipeline": [
+            {"$sort": {"age": -1}}, {"$limit": 2}, {"$project": {"name": 1}}]},
+        "empty pipeline" => {"collection": "users", "pipeline": []},
+        "empty collection" => {"collection": "empty", "pipeline": [{"$match": {}}]},
+        "unknown stage" => {"collection": "users", "pipeline": [{"$foo": {}}]},
+        "pipeline not an array" => {"collection": "users", "pipeline": {"$match": {}}},
+        "missing collection" => {"collection": "nope", "pipeline": []},
+    );
+    golden!(out, adapter, "distinct",
+        "indexed field" => {"collection": "users", "field": "city"},
+        "array elements" => {"collection": "users", "field": "tags"},
+        "nested field" => {"collection": "users", "field": "address.zip"},
+        "mixed numbers" => {"collection": "users", "field": "age"},
+        "null and missing" => {"collection": "users", "field": "nick"},
+        "filtered" => {"collection": "users", "field": "name", "query": {"city": "Győr"}},
+        "filter alias" => {"collection": "users", "field": "name", "filter": {"age": 25}},
+        "limit" => {"collection": "users", "field": "name", "limit": 2},
+        "limit zero" => {"collection": "users", "field": "name", "limit": 0},
+        "unknown field" => {"collection": "users", "field": "nope"},
+        "empty collection" => {"collection": "empty", "field": "x"},
+        "missing collection" => {"collection": "nope", "field": "x"},
+        "missing field param" => {"collection": "users"},
     );
     golden!(out, adapter, "index_list",
         "all types" => {"collection": "users"},
@@ -458,6 +516,10 @@ fn render() -> String {
     render_rag_group(&mut out);
     render_acl_listener_group(&mut out);
     render_script_admin_group(&mut out);
+    render_maintenance_group(&mut out);
+    render_transaction_group(&mut out);
+    render_admin_collection_group(&mut out);
+    render_mcp_protocol_group(&mut out);
     out
 }
 
@@ -643,6 +705,48 @@ fn render_write_group(out: &mut String) {
         "type ignored" => {"collection": "w", "type": "vector"},
         "collection without documents" => {"collection": "c2_missing"},
         "missing collection param" => {},
+    );
+    case!("schema_get",
+        "no schema" => {"collection": "w"},
+        "unknown collection" => {"collection": "c2_missing"},
+        "missing collection param" => {},
+    );
+    case!("schema_set",
+        "nested schema" => {"collection": "w", "schema": {"type": "object", "properties": {"name": {"type": "string"}, "address": {"type": "object", "properties": {"city": {"type": "string"}}}}}},
+    );
+    case!("schema_get",
+        "nested schema" => {"collection": "w"},
+    );
+    case!("schema_set",
+        "remove" => {"collection": "w", "schema": null},
+    );
+    case!("schema_get",
+        "after remove" => {"collection": "w"},
+    );
+    case!("schema_set",
+        "set again" => {"collection": "w", "schema": {"type": "object"}},
+        "omitted schema removes" => {"collection": "w"},
+    );
+    case!("schema_get",
+        "after the omitted schema" => {"collection": "w"},
+    );
+    case!("schema_set",
+        "unknown collection creates it" => {"collection": "c2_missing", "schema": {"type": "object"}},
+        "not an object" => {"collection": "w", "schema": "x"},
+        "unknown type" => {"collection": "w", "schema": {"type": "nope"}},
+        "missing collection param" => {"schema": null},
+    );
+    case!("schema_get",
+        "after the failed sets" => {"collection": "w"},
+        "collection created by schema_set" => {"collection": "c2_missing"},
+    );
+    case!("collection_rename",
+        "renamed" => {"old_collection": "w", "new_collection": "w_renamed"},
+        "back" => {"old_collection": "w_renamed", "new_collection": "w"},
+        "missing source" => {"old_collection": "nope", "new_collection": "nope2"},
+        "target exists" => {"old_collection": "w", "new_collection": "u"},
+        "empty new name" => {"old_collection": "w", "new_collection": ""},
+        "missing new name" => {"old_collection": "w"},
     );
     out.push_str(&out_local);
     render_auto_embed_group(out);
@@ -1650,6 +1754,185 @@ fn render_script_admin_group(out: &mut String) {
     out.push_str(&tail);
 }
 
+/// The collection admin tools (`admin_collection_list`,
+/// `admin_collection_create_system`, `admin_collection_set_flags`,
+/// `admin_collection_drop_protected`, with the admin key set) and
+/// `acl_cleanup` beside a hidden collection, on a tenth database
+fn render_admin_collection_group(out: &mut String) {
+    let (adapter, _dir) = create_test_adapter();
+    std::env::set_var("IRONBASE_ADMIN_KEY", "golden-admin");
+    macro_rules! case {
+        ($tool:literal, $($label:literal => $json:tt),+ $(,)?) => {
+            $( record(out, &adapter, None, $tool, $label, json!($json)); )+
+        };
+    }
+    dispatch_ok(
+        &adapter,
+        "collection_create",
+        json!({"collection": "users"}),
+    );
+    // Set before `users` is hidden: `acl_set` takes visible collections only
+    dispatch_ok(
+        &adapter,
+        "acl_set",
+        json!({"collection": "users", "rules": [{"principal": "anyone:x", "permissions": "read"}]}),
+    );
+
+    case!("admin_collection_list", "fresh" => {"admin_key": "golden-admin"});
+    case!("admin_collection_create_system",
+        "new" => {"collection": "_system.audit", "admin_key": "golden-admin"},
+        "existing" => {"collection": "_system.audit", "admin_key": "golden-admin"},
+        "wrong admin key" => {"collection": "_system.x", "admin_key": "nope"},
+        "missing collection param" => {"admin_key": "golden-admin"},
+    );
+    case!("admin_collection_set_flags",
+        "one flag" => {"collection": "users", "hidden": true, "admin_key": "golden-admin"},
+        "every flag" => {"collection": "_system.audit", "is_system": false, "protected": false,
+            "hidden": false, "admin_key": "golden-admin"},
+        "no flag" => {"collection": "users", "admin_key": "golden-admin"},
+        "missing collection" => {"collection": "nope", "hidden": true, "admin_key": "golden-admin"},
+    );
+    case!("admin_collection_list", "after flags" => {"admin_key": "golden-admin"});
+    case!("collection_list", "hidden one left out" => {});
+    case!("acl_set",
+        "on a hidden collection" => {"collection": "users",
+            "rules": [{"principal": "anyone:x", "permissions": "write"}]},
+    );
+
+    // A hidden collection exists: its ACL is no orphan
+    case!("acl_cleanup", "beside a hidden collection" => {});
+    case!("acl_get", "of the hidden collection" => {"collection": "users"});
+
+    case!("admin_collection_set_flags",
+        "protect" => {"collection": "users", "protected": true, "admin_key": "golden-admin"},
+    );
+    case!("collection_drop", "protected" => {"collection": "users"});
+    case!("admin_collection_drop_protected",
+        "protected" => {"collection": "users", "admin_key": "golden-admin"},
+        "missing" => {"collection": "users", "admin_key": "golden-admin"},
+    );
+    case!("admin_collection_list", "after drop" => {"admin_key": "golden-admin"});
+}
+
+/// Records one MCP protocol method's result (or error) like a tool case
+fn record_method(
+    out: &mut String,
+    method: &str,
+    label: &str,
+    args: Value,
+    result: Result<Value, String>,
+) {
+    writeln!(out, "## {method} / {label}").unwrap();
+    writeln!(out, "in:  {args}").unwrap();
+    match result {
+        Ok(v) => writeln!(out, "out: {}", serde_json::to_string(&v).unwrap()).unwrap(),
+        Err(e) => writeln!(out, "err: {e}").unwrap(),
+    }
+    out.push('\n');
+}
+
+/// "users" with a document, an index and a schema; "empty" with nothing;
+/// `_system.acl` (an ACL rule, hidden) and `_system.audit` (shown), which
+/// the list leaves out as system collections
+fn render_mcp_protocol_group(out: &mut String) {
+    let (adapter, _dir) = create_test_adapter();
+    std::env::set_var("IRONBASE_ADMIN_KEY", "golden-admin");
+    dispatch_ok(
+        &adapter,
+        "admin_collection_create_system",
+        json!({"collection": "_system.audit", "admin_key": "golden-admin"}),
+    );
+    dispatch_ok(
+        &adapter,
+        "admin_collection_set_flags",
+        json!({"collection": "_system.audit", "hidden": false, "admin_key": "golden-admin"}),
+    );
+    assert!(adapter
+        .list_collections()
+        .contains(&"_system.audit".to_string()));
+    dispatch_ok(
+        &adapter,
+        "insert_one",
+        json!({"collection": "users", "document": {"_id": 1, "name": "Ádám"}}),
+    );
+    dispatch_ok(
+        &adapter,
+        "index_create",
+        json!({"collection": "users", "field": "name"}),
+    );
+    dispatch_ok(
+        &adapter,
+        "schema_set",
+        json!({"collection": "users",
+        "schema": {"type": "object", "required": ["name"]}}),
+    );
+    dispatch_ok(
+        &adapter,
+        "collection_create",
+        json!({"collection": "empty"}),
+    );
+    dispatch_ok(
+        &adapter,
+        "acl_set",
+        json!({"collection": "users",
+        "rules": [{"principal": "anyone:x", "permissions": "read"}]}),
+    );
+
+    record_method(
+        out,
+        "resources/list",
+        "two collections and an ACL",
+        json!({}),
+        Ok(get_resources_list(&adapter)),
+    );
+    for (label, uri) in [
+        ("stats", "ironbase://stats"),
+        ("collection", "ironbase://collections/users"),
+        ("empty collection", "ironbase://collections/empty"),
+        ("schema", "ironbase://schemas/users"),
+        ("no schema", "ironbase://schemas/empty"),
+        ("indexes", "ironbase://indexes/users"),
+        ("missing collection", "ironbase://collections/nope"),
+        ("unknown type", "ironbase://nope/users"),
+        ("other scheme", "http://stats"),
+    ] {
+        let mut result = read_resource(&adapter, uri);
+        if uri == "ironbase://stats" {
+            if let Ok(v) = &mut result {
+                v["contents"][0]["text"] = json!("<stats>");
+            }
+        }
+        record_method(out, "resources/read", label, json!({"uri": uri}), result);
+    }
+
+    record_method(
+        out,
+        "prompts/list",
+        "every prompt",
+        json!({}),
+        Ok(get_prompts_list()),
+    );
+    for (label, name, args) in [
+        (
+            "string argument",
+            "discover-schema",
+            json!({"collection": "users", "sample_size": "3"}),
+        ),
+        ("no argument", "discover-schema", json!({})),
+        ("unknown", "nope", json!({})),
+    ] {
+        let result =
+            get_prompt_content(name, &args).ok_or_else(|| format!("Prompt '{name}' not found"));
+        record_method(
+            out,
+            "prompts/get",
+            label,
+            json!({"name": name, "arguments": args}),
+            result,
+        );
+    }
+}
+
 #[test]
 fn response_wire_format_matches_golden() {
     let actual = render();
@@ -1808,7 +2091,29 @@ fn acl_listener_group_golden_parses_as_the_shared_response_types() {
             _ => return None,
         })
     });
-    assert_eq!(checked, 27);
+    // 27 of this group, 2 of the collection admin group (beside a hidden collection)
+    assert_eq!(checked, 27 + 2);
+}
+
+/// Every recorded response of the collection admin tools parses, strictly,
+/// into the tool's shared response type and serializes back to the same bytes
+#[test]
+fn admin_collection_group_golden_parses_as_the_shared_response_types() {
+    use ironbase_mcp_types::tools::{
+        AdminCollectionCreateSystem, AdminCollectionDropProtected, AdminCollectionList,
+        AdminCollectionSetFlags,
+    };
+
+    let checked = check_golden(|tool, json| {
+        Some(match tool {
+            "admin_collection_list" => same_bytes::<AdminCollectionList>(json),
+            "admin_collection_create_system" => same_bytes::<AdminCollectionCreateSystem>(json),
+            "admin_collection_set_flags" => same_bytes::<AdminCollectionSetFlags>(json),
+            "admin_collection_drop_protected" => same_bytes::<AdminCollectionDropProtected>(json),
+            _ => return None,
+        })
+    });
+    assert_eq!(checked, 9);
 }
 
 /// Every recorded response of the script, API key and `db_open` tool group
@@ -1845,4 +2150,251 @@ fn script_admin_group_golden_parses_as_the_shared_response_types() {
         })
     });
     assert_eq!(checked, 33);
+}
+
+/// `db_checkpoint` and `db_compact` on an eighth database: a checkpoint after
+/// writes and with nothing pending, a compaction without a job manager and
+/// one started as a job (waited for, so it does not outlive the database)
+fn render_maintenance_group(out: &mut String) {
+    let (adapter, _dir) = create_test_adapter();
+    dispatch_ok(
+        &adapter,
+        "insert_many",
+        json!({"collection": "m", "documents": [{"_id": 1, "a": 1}, {"_id": 2, "a": 2}]}),
+    );
+    dispatch_ok(
+        &adapter,
+        "delete_one",
+        json!({"collection": "m", "filter": {"_id": 1}}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "db_checkpoint",
+        "after writes",
+        json!({}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "db_checkpoint",
+        "nothing pending",
+        json!({}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "db_compact",
+        "no job manager",
+        json!({}),
+    );
+
+    let manager = Arc::new(JobManager::new());
+    let jobs = Some(manager.clone());
+    record_full(
+        out,
+        &adapter,
+        None,
+        &None,
+        &jobs,
+        "db_compact",
+        "started",
+        json!({}),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while manager.active_job_count() > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the compaction job did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Transactions: the status with and without one, a committed transaction
+/// with each write, a rolled back one, and the errors of an ended or
+/// malformed id
+fn render_transaction_group(out: &mut String) {
+    let (adapter, _dir) = create_test_adapter();
+    dispatch_ok(
+        &adapter,
+        "insert_many",
+        json!({"collection": "t", "documents": [{"_id": 1, "a": 1}, {"_id": 2, "a": 2}]}),
+    );
+    let tx = |id: &str, rest: Value| {
+        let mut args = json!({"transaction_id": id});
+        args.as_object_mut()
+            .unwrap()
+            .extend(rest.as_object().unwrap().clone());
+        args
+    };
+    record(out, &adapter, None, "transaction_status", "idle", json!({}));
+    let begun = dispatch_ok(&adapter, "transaction_begin", json!({}));
+    let id = begun["transaction_id"].as_str().unwrap().to_string();
+    // Recorded by hand: the cases below need its id
+    writeln!(out, "## transaction_begin / begin\nin:  {{}}").unwrap();
+    writeln!(out, "out: {}\n", serde_json::to_string(&begun).unwrap()).unwrap();
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_status",
+        "begun, no write yet",
+        json!({}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_insert_one",
+        "insert",
+        tx(
+            &id,
+            json!({"collection": "t", "document": {"_id": 3, "a": 3}}),
+        ),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_insert_one",
+        "generated id",
+        tx(&id, json!({"collection": "t", "document": {"a": 4}})),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_update_one",
+        "update",
+        tx(
+            &id,
+            json!({"collection": "t", "filter": {"_id": 1}, "update": {"$set": {"a": 10}}}),
+        ),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_update_one",
+        "no match",
+        tx(
+            &id,
+            json!({"collection": "t", "filter": {"_id": 99}, "update": {"$set": {"a": 0}}}),
+        ),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_delete_one",
+        "delete",
+        tx(&id, json!({"collection": "t", "filter": {"_id": 2}})),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_delete_one",
+        "no match",
+        tx(&id, json!({"collection": "t", "filter": {"_id": 99}})),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_status",
+        "holding the write lock",
+        json!({}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_commit",
+        "commit",
+        json!({"transaction_id": id}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_commit",
+        "already ended",
+        json!({"transaction_id": id}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_rollback",
+        "malformed id",
+        json!({"transaction_id": "x"}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_insert_one",
+        "ended transaction",
+        tx(&id, json!({"collection": "t", "document": {"a": 5}})),
+    );
+
+    let begun = dispatch_ok(&adapter, "transaction_begin", json!({}));
+    let id = begun["transaction_id"].as_str().unwrap().to_string();
+    dispatch_ok(
+        &adapter,
+        "transaction_insert_one",
+        tx(&id, json!({"collection": "t", "document": {"_id": 6}})),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "transaction_rollback",
+        "rollback",
+        json!({"transaction_id": id}),
+    );
+    record(
+        out,
+        &adapter,
+        None,
+        "find",
+        "after commit and rollback",
+        json!({"collection": "t", "sort": {"_id": 1}}),
+    );
+}
+
+/// Parses a recorded result, strictly, into `T` and checks that it
+/// serializes back to the same bytes
+fn same_bytes_as<T: serde::de::DeserializeOwned + serde::Serialize>(
+    json: &str,
+) -> Result<(), String> {
+    let parsed: T = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let back = serde_json::to_string(&parsed).unwrap();
+    assert_eq!(back, json, "does not round-trip");
+    Ok(())
+}
+
+/// Every recorded result of the MCP protocol group parses, strictly, into the
+/// shared protocol type and serializes back to the same bytes
+#[test]
+fn mcp_protocol_group_golden_parses_as_the_shared_protocol_types() {
+    use ironbase_mcp_types::protocol::{
+        PromptsGetResponse, PromptsListResponse, ResourcesListResponse, ResourcesReadResponse,
+    };
+
+    let checked = check_golden(|method, json| {
+        Some(match method {
+            "resources/list" => same_bytes_as::<ResourcesListResponse>(json),
+            "resources/read" => same_bytes_as::<ResourcesReadResponse>(json),
+            "prompts/list" => same_bytes_as::<PromptsListResponse>(json),
+            "prompts/get" => same_bytes_as::<PromptsGetResponse>(json),
+            _ => return None,
+        })
+    });
+    assert_eq!(checked, 10);
 }

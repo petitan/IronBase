@@ -13,7 +13,7 @@ pub fn tools() -> Vec<Value> {
         json!({
             "name": "admin_collection_list",
             "title": "List All Collections (Admin)",
-            "description": "List all collections including system and hidden ones.",
+            "description": "List all collections including system and hidden ones, with each one's flags (is_system, protected, hidden).",
             "inputSchema": schemas::admin_key_only()
         }),
         json!({

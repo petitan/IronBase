@@ -65,6 +65,24 @@ pub struct FindResponse {
     pub total: Option<usize>,
 }
 
+/// `aggregate` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AggregateResponse {
+    /// The pipeline's output documents
+    pub results: Vec<Value>,
+    /// Number of output documents (`results.len()`)
+    pub count: usize,
+}
+
+/// `distinct` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DistinctResponse {
+    /// The field's distinct values, at most `limit` of them
+    pub values: Vec<Value>,
+    /// Number of returned values (`values.len()`)
+    pub count: usize,
+}
+
 /// `count` response
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CountResponse {
@@ -457,7 +475,7 @@ pub struct UpdateManyResponse {
     pub auto_embed_error: Option<String>,
 }
 
-/// `delete_one` / `delete_many` response
+/// `delete_one` / `delete_many` / `transaction_delete_one` response
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeleteResponse {
     /// Number of documents deleted (`delete_one`: 0 or 1)
@@ -477,6 +495,23 @@ pub struct CollectionCreateResponse {
     pub collection: String,
 }
 
+/// `schema_set` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SchemaSetResponse {
+    /// Always `true` (a failure, e.g. a schema that is not an object, is a
+    /// tool error)
+    pub success: bool,
+    /// `true`: a schema was set; `false`: the schema was removed
+    pub schema_set: bool,
+}
+
+/// `schema_get` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SchemaGetResponse {
+    /// The collection's JSON Schema; `null` when it has none
+    pub schema: Option<Value>,
+}
+
 /// `collection_drop` response
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CollectionDropResponse {
@@ -486,6 +521,19 @@ pub struct CollectionDropResponse {
     pub dropped: String,
     /// Whether the collection's ACL entry was deleted with it
     pub acl_deleted: bool,
+}
+
+/// `collection_rename` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CollectionRenameResponse {
+    /// Always `true` (a failure, e.g. an existing target, is a tool error)
+    pub success: bool,
+    pub old_collection: String,
+    pub new_collection: String,
+    /// ACL entries moved to the new name
+    pub acl_entries_migrated: u64,
+    /// RAG configurations moved to the new name
+    pub rag_config_migrated: u64,
 }
 
 // ============================================================================
@@ -2107,6 +2155,65 @@ pub struct ScriptTagsRemoveResponse {
 }
 
 // ============================================================================
+// Collection administration (`admin_collection_*`)
+// ============================================================================
+
+/// A collection's protection and visibility flags
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionFlags {
+    /// A system collection (modifications restricted)
+    pub is_system: bool,
+    /// `collection_drop` refuses it (`admin_collection_drop_protected` drops it)
+    pub protected: bool,
+    /// Left out of `collection_list`
+    pub hidden: bool,
+}
+
+/// `admin_collection_list` response: every collection, the hidden ones too
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminCollectionListResponse {
+    pub collections: Vec<String>,
+    pub count: usize,
+    /// Each collection's flags, by name (absent from a server before 1.0.716)
+    #[serde(default)]
+    pub flags: std::collections::BTreeMap<String, CollectionFlags>,
+}
+
+/// `admin_collection_create_system` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminCollectionCreateSystemResponse {
+    pub success: bool,
+    pub collection: String,
+    /// The new collection's flags (system and protected)
+    pub flags: CollectionFlags,
+}
+
+/// The flags an `admin_collection_set_flags` call set: `None` for one it
+/// left as it was
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestedCollectionFlags {
+    pub is_system: Option<bool>,
+    pub protected: Option<bool>,
+    pub hidden: Option<bool>,
+}
+
+/// `admin_collection_set_flags` response: echoes the request's flags
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminCollectionSetFlagsResponse {
+    pub success: bool,
+    pub collection: String,
+    pub flags: RequestedCollectionFlags,
+}
+
+/// `admin_collection_drop_protected` response
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminCollectionDropResponse {
+    pub success: bool,
+    /// The dropped collection's name
+    pub dropped: String,
+}
+
+// ============================================================================
 // API keys and the database file
 // ============================================================================
 
@@ -2159,6 +2266,32 @@ pub enum ApiKeyChangeResponse {
     },
 }
 
+/// `db_checkpoint` response: indexes, metadata and the WAL flushed now
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DbCheckpointResponse {
+    pub success: bool,
+    /// Number of dirty indexes written
+    pub indexes_flushed: usize,
+    /// `wal_size_before_bytes`, human readable (`"7.45 KB"`)
+    pub wal_size_before: String,
+    /// `wal_size_after_bytes`, human readable
+    pub wal_size_after: String,
+    pub wal_size_before_bytes: u64,
+    pub wal_size_after_bytes: u64,
+    pub wal_ops_cleared: u64,
+    pub duration_ms: u64,
+}
+
+/// `db_compact` response: the compaction runs as a background job (follow it
+/// with `embed_job_status` / `embed_job_list`)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DbCompactResponse {
+    /// `"started"`
+    pub status: String,
+    pub job_id: String,
+    pub message: String,
+}
+
 /// `db_open` response
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DbOpenResponse {
@@ -2166,4 +2299,55 @@ pub struct DbOpenResponse {
     /// The database file now open, as given
     pub path: String,
     pub message: String,
+}
+
+// ============================================================================
+// Transactions
+// ============================================================================
+
+/// `transaction_begin` response. The transaction takes the database's single
+/// write lock at its first write and holds it until its commit or rollback:
+/// every other write waits (and times out after 5 s) meanwhile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransactionBeginResponse {
+    /// The id the transaction's writes, commit and rollback name (an
+    /// integer, as a string)
+    pub transaction_id: String,
+    pub message: String,
+}
+
+/// `transaction_commit` / `transaction_rollback` response. Either call ends
+/// the transaction, also when it fails.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransactionEndResponse {
+    /// Always `true` (a failure is an error)
+    pub success: bool,
+    pub message: String,
+}
+
+/// `transaction_insert_one` response (the document is stored at the commit)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransactionInsertOneResponse {
+    /// `_id` of the document as a string, whatever its type (as `insert_one`)
+    pub inserted_id: String,
+}
+
+/// `transaction_update_one` response (no upsert, no auto-embedding)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransactionUpdateOneResponse {
+    /// Number of documents the filter matched (0 or 1)
+    pub matched_count: u64,
+    /// Number of documents changed
+    pub modified_count: u64,
+}
+
+/// `transaction_status` response: the write lock of the whole database,
+/// whichever client's transaction holds it
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransactionStatusResponse {
+    /// A transaction holds the write lock (a begun transaction holds it only
+    /// from its first write)
+    pub has_active_write_transaction: bool,
+    /// Its id (`null` when none)
+    pub write_lock_holder: Option<String>,
 }

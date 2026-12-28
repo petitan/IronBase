@@ -177,24 +177,66 @@ fn test_hint_invalid_index() {
     assert!(result.unwrap_err().to_string().contains("not found"));
 }
 
+/// #325: as MongoDB, a hint the filter cannot use still answers the query
+/// (it was an "Cannot use index" error): every matching document, also one
+/// without the indexed field, which the index has no key for
 #[test]
 fn test_hint_wrong_field() {
+    use ironbase_core::find_options::FindOptions;
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("test.mlite");
 
     let db = DatabaseCore::open(&db_path).unwrap();
     let collection = db.collection("users").unwrap();
-
-    // Create index on age
+    for doc in [
+        json!({"name": "Alice", "age": 30}),
+        json!({"name": "Bob", "age": 25}),
+        json!({"name": "Alice"}),
+    ] {
+        db.insert_one("users", serde_json::from_value(doc).unwrap())
+            .unwrap();
+    }
     collection
         .create_index("age".to_string(), false, false)
         .unwrap();
 
-    // Try to use age index for name query
-    let result = collection.find_with_hint(&json!({"name": "Alice"}), "users_age");
+    // The age index for a name query: both Alices, also the one without age
+    let alices = collection
+        .find_with_hint(&json!({"name": "Alice"}), "users_age")
+        .unwrap();
+    assert_eq!(alices.len(), 2);
 
-    assert!(result.is_err());
-    assert!(result.unwrap_err().to_string().contains("Cannot use index"));
+    // Empty filter, sorted and limited, through the extended path
+    let options = FindOptions::new()
+        .with_sort(vec![("age".to_string(), -1)])
+        .with_limit(2);
+    let top = collection
+        .find_with_hint_ext(&json!({}), "users_age", options)
+        .unwrap();
+    let ages: Vec<_> = top.iter().map(|d| d.get("age").cloned()).collect();
+    assert_eq!(ages, vec![Some(json!(30)), Some(json!(25))]);
+    assert_eq!(
+        collection
+            .find_with_hint_ext(&json!({}), "users_age", FindOptions::new())
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // The `_id` index answers too (it planned nothing before)
+    assert_eq!(
+        collection
+            .find_with_hint(&json!({"name": "Bob"}), "users_id")
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // An unknown index is still an error
+    let err = collection
+        .find_with_hint_ext(&json!({}), "nonexistent_index", FindOptions::new())
+        .unwrap_err();
+    assert!(err.to_string().contains("not found"), "{err}");
 }
 
 #[test]

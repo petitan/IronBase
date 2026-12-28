@@ -336,6 +336,22 @@ impl IronBaseService {
             // Unknown resource: read_resource rejects it
             _ => return Ok(()),
         };
+        self.authorize_as_tool(ctx, tool, args)
+    }
+
+    /// Authorize `resources/list`: it names every visible collection, so it
+    /// needs the same checks as `collection_list`
+    pub fn authorize_resource_list(&self, ctx: &ServiceContext) -> Result<(), String> {
+        self.authorize_as_tool(ctx, "collection_list", serde_json::json!({}))
+    }
+
+    /// The API-key, localhost and ACL checks of calling `tool` with `args`
+    fn authorize_as_tool(
+        &self,
+        ctx: &ServiceContext,
+        tool: &str,
+        args: Value,
+    ) -> Result<(), String> {
         let request = ToolRequest::new(tool, args);
         self.check_api_key(ctx, tool)?;
         self.check_localhost_requirement(ctx, tool)?;
@@ -581,6 +597,68 @@ mod tests {
         assert_eq!(count("notes"), 0);
     }
 
+    /// `collection_rename` / `collection_drop` move or delete the collection's
+    /// `_system.acl` entry: the live rules follow at once (the renamed
+    /// collection fell back to the default rules until a restart, and a
+    /// re-created one kept the dropped one's rules)
+    #[test]
+    fn test_collection_rename_and_drop_reload_the_acl() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = test_service(dir.path());
+        let ctx = ServiceContext::localhost();
+        let call = |ctx: &ServiceContext, tool: &str, args: serde_json::Value| {
+            service.execute_tool(ctx, &ToolRequest::new(tool, args))
+        };
+        service
+            .adapter()
+            .insert_one("audit_logs", serde_json::json!({"msg": "secret"}))
+            .unwrap();
+        let set = call(
+            &ctx,
+            "acl_set",
+            serde_json::json!({"collection": "audit_logs",
+                "rules": [{"principal": "interface:localhost", "permissions": "admin"}]}),
+        );
+        assert!(set.is_success(), "acl_set failed");
+        let external_find = |collection: &str| {
+            call(
+                &external(),
+                "find",
+                serde_json::json!({"collection": collection, "filter": {}}),
+            )
+        };
+        assert!(matches!(
+            external_find("audit_logs"),
+            ToolResult::AccessDenied(_)
+        ));
+
+        let renamed = call(
+            &ctx,
+            "collection_rename",
+            serde_json::json!({"old_collection": "audit_logs", "new_collection": "audit_new"}),
+        );
+        assert!(renamed.is_success(), "collection_rename failed");
+        assert!(
+            matches!(external_find("audit_new"), ToolResult::AccessDenied(_)),
+            "the renamed collection lost its rules"
+        );
+
+        let dropped = call(
+            &ctx,
+            "collection_drop",
+            serde_json::json!({"collection": "audit_new"}),
+        );
+        assert!(dropped.is_success(), "collection_drop failed");
+        service
+            .adapter()
+            .insert_one("audit_new", serde_json::json!({"msg": "public"}))
+            .unwrap();
+        assert!(
+            external_find("audit_new").is_success(),
+            "a re-created collection kept the dropped one's rules"
+        );
+    }
+
     /// M2: every collection argument is checked, not only the first one.
     #[test]
     fn test_collections_from_args_lists_every_target() {
@@ -689,5 +767,32 @@ mod tests {
             .authorize_resource(&external(), "ironbase://collections/users")
             .unwrap_err();
         assert!(err.contains("API key required"), "{err}");
+    }
+
+    /// `resources/list` names every visible collection: it is authorized like
+    /// `collection_list`, so without the required API key it is denied.
+    #[test]
+    fn test_resource_list_is_authorized_like_collection_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = test_service(dir.path());
+        assert!(open.authorize_resource_list(&external()).is_ok());
+        assert!(open
+            .authorize_resource_list(&ServiceContext::localhost())
+            .is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        let keyed = test_service_with_key(dir.path(), true);
+        let err = keyed.authorize_resource_list(&external()).unwrap_err();
+        assert!(err.contains("API key required"), "{err}");
+        assert!(
+            matches!(
+                keyed.execute_tool(
+                    &external(),
+                    &ToolRequest::new("collection_list", serde_json::json!({}))
+                ),
+                ToolResult::AccessDenied(_)
+            ),
+            "collection_list and resources/list must agree"
+        );
     }
 }

@@ -16,7 +16,8 @@ Compatible with:
 - **Self-Signed Certificates** - `--insecure` flag for dev environments
 - **Graceful Shutdown** - Handles SIGINT/SIGTERM properly
 - **Health Check** - Automatic server availability check with retry
-- **Batch Requests** - Full JSON-RPC 2.0 batch support
+- **MCP on both sides** - the official Rust SDK (`rmcp`): any protocol version the client negotiates (2024-11-05 to 2026-07-28), MCP 2026-07-28 Streamable HTTP to the server (needs a server of the same release)
+- **Cancellation** - a cancelled request is cancelled on the server too
 - **Cross-Platform** - Windows, Linux, macOS
 
 ## Installation

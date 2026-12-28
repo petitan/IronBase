@@ -18,19 +18,16 @@ pub(crate) async fn handle_index_key_async(app: &mut App, key: KeyCode, modifier
             (KeyCode::Tab, _) => {
                 open_state!(app, Index).next_form_field();
             }
-            (KeyCode::Char(' '), _) if open_state!(app, Index).form_field == 1 => {
-                open_state!(app, Index).toggle_compound();
+            (KeyCode::Char('t'), KeyModifiers::CONTROL) => {
+                open_state!(app, Index).next_create_kind();
             }
-            (KeyCode::Char(' '), _) if open_state!(app, Index).form_field == 2 => {
-                open_state!(app, Index).toggle_unique();
+            // Space toggles or cycles the focused option (the field name takes it)
+            (KeyCode::Char(' '), _) if open_state!(app, Index).form_field != 0 => {
+                open_state!(app, Index).toggle_focused();
             }
-            (KeyCode::Char(' '), _) if open_state!(app, Index).form_field == 3 => {
-                open_state!(app, Index).toggle_sparse();
-            }
-            _ if open_state!(app, Index).form_field == 0 => {
+            _ => {
                 open_state!(app, Index).handle_input(Input::Key(key, modifiers));
             }
-            _ => {}
         }
     } else {
         match key {

@@ -64,6 +64,27 @@ pub enum ConfirmAction {
     CancelEmbedJob {
         job_id: String,
     },
+    /// Open (or create) the server's database over HTTP: every connected
+    /// client sees it afterwards
+    SwitchDatabase {
+        path: String,
+        create: bool,
+    },
+    /// Compact the database (server info modal): a background job
+    CompactDatabase,
+    /// A checked bulk write (bulk modal), previewed with `count`
+    BulkWrite {
+        collection: String,
+        write: crate::state::BulkWrite,
+    },
+    /// Roll back the open transaction (transaction modal), dropping its writes
+    RollbackTransaction {
+        transaction_id: String,
+    },
+    /// Quit with an open transaction: the exit rolls it back
+    QuitRollingBack,
+    /// Delete the ACL rules of collections that no longer exist (ACL modal)
+    AclCleanup,
 }
 
 impl Default for ConfirmState {
@@ -166,6 +187,67 @@ impl ConfirmState {
         }
     }
 
+    /// `count`: the documents the write changes (insert: the documents
+    /// given) when the preview ran
+    pub fn bulk_write(collection: String, write: crate::state::BulkWrite, count: u64) -> Self {
+        let confirm_text = match write {
+            crate::state::BulkWrite::DeleteMany { .. } => t().cmd_delete(),
+            _ => t().key_run(),
+        };
+        Self {
+            title: t().confirm_bulk_title().to_string(),
+            message: t().confirm_bulk_write(&collection, &write, count),
+            confirm_text: confirm_text.to_string(),
+            cancel_text: t().key_cancel().to_string(),
+            selected: ConfirmOption::Cancel,
+            on_confirm: ConfirmAction::BulkWrite { collection, write },
+        }
+    }
+
+    pub fn acl_cleanup() -> Self {
+        Self {
+            title: t().confirm_acl_cleanup_title().to_string(),
+            message: t().confirm_acl_cleanup().to_string(),
+            confirm_text: t().cmd_delete().to_string(),
+            cancel_text: t().key_cancel().to_string(),
+            selected: ConfirmOption::Cancel,
+            on_confirm: ConfirmAction::AclCleanup,
+        }
+    }
+
+    pub fn compact_database() -> Self {
+        Self {
+            title: t().confirm_compact_title().to_string(),
+            message: t().confirm_compact().to_string(),
+            confirm_text: t().compact_button().to_string(),
+            cancel_text: t().key_cancel().to_string(),
+            selected: ConfirmOption::Cancel,
+            on_confirm: ConfirmAction::CompactDatabase,
+        }
+    }
+
+    pub fn rollback_transaction(transaction_id: String, writes: usize) -> Self {
+        Self {
+            title: t().confirm_rollback_transaction_title().to_string(),
+            message: t().confirm_rollback_transaction(&transaction_id, writes),
+            confirm_text: t().rollback_transaction_button().to_string(),
+            cancel_text: t().key_cancel().to_string(),
+            selected: ConfirmOption::Cancel,
+            on_confirm: ConfirmAction::RollbackTransaction { transaction_id },
+        }
+    }
+
+    pub fn quit_with_transaction(transaction_id: String, writes: usize) -> Self {
+        Self {
+            title: t().confirm_quit_transaction_title().to_string(),
+            message: t().confirm_quit_transaction(&transaction_id, writes),
+            confirm_text: t().quit_button().to_string(),
+            cancel_text: t().key_cancel().to_string(),
+            selected: ConfirmOption::Cancel,
+            on_confirm: ConfirmAction::QuitRollingBack,
+        }
+    }
+
     pub fn cancel_embed_job(job_id: String) -> Self {
         Self {
             title: t().confirm_cancel_job_title().to_string(),
@@ -174,6 +256,17 @@ impl ConfirmState {
             cancel_text: t().key_cancel().to_string(),
             selected: ConfirmOption::Cancel,
             on_confirm: ConfirmAction::CancelEmbedJob { job_id },
+        }
+    }
+
+    pub fn switch_database(path: String, create: bool, host: &str) -> Self {
+        Self {
+            title: t().confirm_switch_database_title().to_string(),
+            message: t().confirm_switch_database(&path, host),
+            confirm_text: t().switch_button().to_string(),
+            cancel_text: t().key_cancel().to_string(),
+            selected: ConfirmOption::Cancel,
+            on_confirm: ConfirmAction::SwitchDatabase { path, create },
         }
     }
 

@@ -280,8 +280,6 @@ pub enum AclModalMode {
     Edit,
     /// Confirm save
     ConfirmSave,
-    /// Confirm removing the ACLs of collections that no longer exist
-    ConfirmCleanup,
 }
 
 /// ACL modal state
@@ -420,15 +418,6 @@ impl AclState {
 
     pub fn cancel_delete(&mut self) {
         self.mode = AclModalMode::List;
-    }
-
-    /// Ask before `acl_cleanup` (localhost only, as every ACL change)
-    pub fn start_cleanup(&mut self) {
-        if self.is_localhost {
-            self.mode = AclModalMode::ConfirmCleanup;
-            self.error = None;
-            self.success = None;
-        }
     }
 
     /// Start editing ACL for a collection (from context menu)
@@ -716,7 +705,6 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AclState, theme: &Theme) {
         AclModalMode::List => render_list_mode(frame, inner, state, theme),
         AclModalMode::ViewCollection => render_collection_mode(frame, inner, state, theme),
         AclModalMode::ConfirmDelete => render_confirm_delete_mode(frame, inner, state, theme),
-        AclModalMode::ConfirmCleanup => render_confirm_cleanup_mode(frame, inner, theme),
         AclModalMode::Edit => render_edit_mode(frame, inner, state, theme),
         AclModalMode::ConfirmSave => render_confirm_save_mode(frame, inner, state, theme),
     }
@@ -1214,28 +1202,6 @@ fn render_confirm_delete_mode(frame: &mut Frame, area: Rect, state: &AclState, t
         .unwrap_or("?");
 
     let message = Paragraph::new(t().confirm_delete_acl(collection))
-        .style(Style::default().fg(theme.warning))
-        .wrap(ratatui::widgets::Wrap { trim: true });
-    frame.render_widget(message, chunks[0]);
-
-    let buttons = Paragraph::new(Line::from(vec![
-        Span::styled("[y]", Style::default().fg(theme.error)),
-        Span::raw(format!(" {}  ", t().yes())),
-        Span::styled("[n/Esc]", Style::default().fg(theme.accent)),
-        Span::raw(format!(" {}", t().no())),
-    ]));
-    frame.render_widget(buttons, chunks[1]);
-}
-
-fn render_confirm_cleanup_mode(frame: &mut Frame, area: Rect, theme: &Theme) {
-    let chunks = Layout::vertical([
-        Constraint::Length(3), // Message
-        Constraint::Length(2), // Buttons
-        Constraint::Min(1),    // Spacer
-    ])
-    .split(area);
-
-    let message = Paragraph::new(t().confirm_acl_cleanup())
         .style(Style::default().fg(theme.warning))
         .wrap(ratatui::widgets::Wrap { trim: true });
     frame.render_widget(message, chunks[0]);

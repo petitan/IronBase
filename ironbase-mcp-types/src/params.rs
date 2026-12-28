@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 
 use crate::defaults::{
     default_chunk_mode, default_chunk_overlap, default_chunk_size, default_embedding_field,
-    default_vector_limit, DEFAULT_MAX_VECTORS, DEFAULT_RRF_K,
+    default_vector_limit, DEFAULT_HNSW_EF_CONSTRUCTION, DEFAULT_HNSW_EF_SEARCH, DEFAULT_HNSW_M,
+    DEFAULT_MAX_VECTORS, DEFAULT_RRF_K,
 };
 
 /// Default value for query fields: empty object {}
@@ -411,7 +412,8 @@ pub struct ExplainParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FindWithHintParams {
     pub collection: String,
-    #[serde(default = "empty_object")]
+    /// Accepts both "query" and "filter" for API consistency
+    #[serde(default = "empty_object", alias = "filter")]
     pub query: Value,
     pub hint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1025,13 +1027,13 @@ fn default_max_vectors() -> usize {
     DEFAULT_MAX_VECTORS
 }
 fn default_m() -> usize {
-    16
+    DEFAULT_HNSW_M
 }
 fn default_ef_construction() -> usize {
-    200
+    DEFAULT_HNSW_EF_CONSTRUCTION
 }
 fn default_ef_search() -> usize {
-    50
+    DEFAULT_HNSW_EF_SEARCH
 }
 
 /// Parameters for `vector_search` tool

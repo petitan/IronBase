@@ -7,8 +7,6 @@ use crate::i18n::{t, Op};
 use crate::state::open_state;
 use crate::widgets::Input;
 use crossterm::event::{KeyCode, KeyModifiers};
-use ironbase_mcp_types::params::DbOpenParams;
-use ironbase_mcp_types::tools::DbOpen;
 
 /// Open database modal
 pub(crate) fn handle_database_open(app: &mut App) {
@@ -45,47 +43,19 @@ pub(crate) async fn handle_database_key_async(
 
             let create = open_state!(app, Database).mode == DatabaseMode::Create;
 
-            // HTTP mode: use db_open MCP tool
+            // HTTP mode: `db_open` switches the server's database for every
+            // connected client, so it is confirmed first (the confirm opens
+            // over this modal, which comes back for the outcome)
             if open_state!(app, Database).is_http_mode {
-                if let Some(ref db) = app.db {
-                    open_state!(app, Database).loading = true;
-                    open_state!(app, Database).error = None;
-
-                    let args = DbOpenParams {
-                        path: path.clone(),
-                        create,
-                    };
-                    match db.call::<DbOpen>(&args).await {
-                        Ok(_) => {
-                            open_state!(app, Database).loading = false;
-                            let ok = if create {
-                                t().created_ok()
-                            } else {
-                                t().opened_ok()
-                            };
-                            open_state!(app, Database).message = Some(ok.to_string());
-
-                            // Reset UI state and refresh collections
-                            app.reset_for_new_database();
-                            let refreshed = app.refresh_collections_async().await;
-
-                            // Close modal after success
-                            app.close_modal();
-                            // set_status clears a stale error, so the load error must win
-                            match refreshed {
-                                Ok(()) if create => app.set_status(t().database_created(&path)),
-                                Ok(()) => app.set_status(t().database_opened(&path)),
-                                Err(e) => app.set_error(t().failed(Op::LoadCollections, &e)),
-                            }
-                        }
-                        Err(e) => {
-                            open_state!(app, Database).loading = false;
-                            open_state!(app, Database).error = Some(format!("{}", e));
-                        }
-                    }
-                } else {
+                if app.db.is_none() {
                     open_state!(app, Database).error = Some(t().no_connection().to_string());
+                    return;
                 }
+                open_state!(app, Database).error = None;
+                let host = crate::logging::url_host(&app.config.mcp_url);
+                app.open_confirm(crate::modals::confirm::ConfirmState::switch_database(
+                    path, create, &host,
+                ));
                 return;
             }
 

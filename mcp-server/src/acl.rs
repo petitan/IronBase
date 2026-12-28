@@ -782,8 +782,11 @@ pub fn tool_policy(tool_name: &str) -> ToolPolicy {
         // ---- Structure admin (gated by ACL on the `collection` argument) ----
         // index_create/index_drop are generic across all subtypes (btree, fulltext,
         // fuzzy, vector) — Admin covers index creation and removal of every type.
-        "collection_create" | "collection_drop" | "collection_rename" | "index_create"
-        | "index_drop" | "schema_set" => ToolPolicy::new(Admin),
+        "collection_create" | "index_create" | "index_drop" | "schema_set" => {
+            ToolPolicy::new(Admin)
+        }
+        // These also move / delete the collection's `_system.acl` entry
+        "collection_drop" | "collection_rename" => ToolPolicy::new(Admin).mutates_acl(),
 
         // ---- Database admin ----
         // db_open was already loopback-only. db_stats/db_compact/db_checkpoint were
@@ -1219,8 +1222,15 @@ mod tests {
 
     #[test]
     fn test_tool_policy_mutates_acl_axis() {
-        // Exactly the ACL-write tools mutate _system.acl → drive the live reload.
-        for t in ["acl_set", "acl_delete", "acl_cleanup"] {
+        // The tools that write _system.acl drive the live reload: the ACL tools,
+        // and the collection drop / rename that delete / move its entry.
+        for t in [
+            "acl_set",
+            "acl_delete",
+            "acl_cleanup",
+            "collection_drop",
+            "collection_rename",
+        ] {
             assert!(tool_policy(t).mutates_acl, "{t} must mark mutates_acl");
         }
         // Read-only ACL tools and everything else do not.

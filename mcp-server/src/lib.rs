@@ -5,7 +5,6 @@
 pub mod acl;
 pub mod adapter;
 pub mod api_keys;
-pub mod cancellation;
 pub mod compaction;
 pub mod embedding;
 pub mod engine;
@@ -14,8 +13,11 @@ pub mod execution;
 pub mod http_server;
 pub mod jobs;
 pub mod listener;
+pub mod mcp_server;
 pub mod memory_lock;
 pub mod monitoring;
+#[cfg(test)]
+mod pbt;
 pub mod prompts;
 pub mod resources;
 pub mod scripting;
@@ -23,7 +25,6 @@ pub mod service;
 pub mod shutdown;
 pub mod timeout;
 pub mod tools;
-pub mod transport;
 
 // Re-export main types
 pub use acl::{AclConfig, AclManager, CallerContext, InterfaceType, RequiredPermission};
@@ -53,10 +54,6 @@ pub use scripting::{
     ScriptLimits, ScriptManager, ScriptOptions, ScriptResult,
 };
 pub use tools::{dispatch_tool, get_tools_list, get_tools_list_filtered};
-pub use transport::{
-    error_codes, handler::HandlerContext, Capabilities, InitializeResult, JsonRpcError, McpRequest,
-    McpResponse, PromptsGetParams, ResourcesReadParams, ToolsCallParams,
-};
 
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

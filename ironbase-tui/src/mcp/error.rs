@@ -32,10 +32,6 @@ pub enum McpError {
     /// Invalid response format
     #[error("Invalid response: {0}")]
     InvalidResponse(String),
-
-    /// Server not initialized
-    #[error("Server not initialized")]
-    NotInitialized,
 }
 
 impl McpError {

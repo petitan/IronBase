@@ -43,7 +43,7 @@ jobs:
           fi
           echo "Setting MCP server version to $VERSION"
           sed -i "s/^version = \".*\"/version = \"$VERSION\"/" mcp-server/Cargo.toml
-          # TUI has its own independent version - do NOT override
+          # The TUI and the other crates keep the workspace version (Cargo.toml)
           cat mcp-server/Cargo.toml | head -5
 
       - name: Build MCP Server (Windows)
@@ -140,7 +140,7 @@ jobs:
           fi
           echo "Setting MCP server version to $VERSION"
           sed -i "s/^version = \".*\"/version = \"$VERSION\"/" mcp-server/Cargo.toml
-          # TUI has its own independent version - do NOT override
+          # The TUI and the other crates keep the workspace version (Cargo.toml)
           cat mcp-server/Cargo.toml | head -5
 
       - name: Build MCP Server (Linux)
@@ -206,7 +206,7 @@ jobs:
           fi
           echo "Setting MCP server version to $VERSION"
           sed -i '' "s/^version = \".*\"/version = \"$VERSION\"/" mcp-server/Cargo.toml
-          # TUI has its own independent version - do NOT override
+          # The TUI and the other crates keep the workspace version (Cargo.toml)
           cat mcp-server/Cargo.toml | head -5
 
       - name: Build MCP Server (macOS)
@@ -446,11 +446,12 @@ jobs:
             ### TUI Usage
 
             ```bash
-            # Connect to HTTP mode MCP server
-            ironbase-tui --http http://localhost:8080
+            # The downloaded file is ironbase-tui-linux / -macos / -windows.exe
+            # Connect to an MCP server over HTTP (default: http://127.0.0.1:8080)
+            ironbase-tui --url http://localhost:8080
 
-            # Connect via stdio (spawns MCP server)
-            ironbase-tui --server ./mcp-ironbase-server --db mydata.mlite
+            # Local database through an MCP server process the TUI starts (stdio)
+            ironbase-tui --server ./mcp-ironbase-server mydata.mlite
             ```
 
             ### Manual Installation

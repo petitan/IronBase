@@ -13,6 +13,8 @@ pub mod logging;
 pub mod mcp;
 pub mod modals;
 pub mod panes;
+#[cfg(test)]
+mod readme_keys;
 pub mod runtime;
 pub mod state;
 #[cfg(test)]

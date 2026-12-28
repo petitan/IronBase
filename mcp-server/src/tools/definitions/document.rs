@@ -174,6 +174,11 @@ pub fn tools() -> Vec<Value> {
                     "query": {
                         "type": "object",
                         "description": "Optional filter to limit which documents are considered"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Maximum number of distinct values to return (default: all)"
                     }
                 },
                 "required": ["collection", "field"]

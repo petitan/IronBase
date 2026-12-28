@@ -1168,6 +1168,26 @@ impl QueryPlanner {
                             continue;
                         }
 
+                        // Mixed-type bounds (e.g. {$gte: 5, $lte: "z"} or
+                        // {$gt: "", $gte: 0}) can never hold together: operators
+                        // compare cross-type as no-match. One range over them is
+                        // wrong either way: [Int, String] spans other types, and
+                        // keeping only the tighter of $gt/$gte (or $lt/$lte) drops
+                        // the other bound's type, so the no-post-filter count fast
+                        // path over-counts. Every bound, not only start vs end,
+                        // must share one type bucket; otherwise the field takes
+                        // the scan path (the merge path's resolve_range_conditions
+                        // has the analogous start/end guard).
+                        let mut buckets = ["$gt", "$gte", "$lt", "$lte"]
+                            .iter()
+                            .filter_map(|op| cond_map.get(*op))
+                            .map(|v| Self::index_key_type_bucket(&IndexKey::from(v)));
+                        if let Some(first) = buckets.next() {
+                            if buckets.any(|bucket| bucket != first) {
+                                continue;
+                            }
+                        }
+
                         // Resolve lower bound: if both $gt and $gte exist,
                         // pick the tighter (higher value) bound.
                         // $gt: 10 + $gte: 5 → use $gt: 10 (exclusive, tighter)
@@ -1213,18 +1233,6 @@ impl QueryPlanner {
                             (None, Some(lte_val)) => (Some(IndexKey::from(lte_val)), true),
                             (None, None) => (None, true),
                         };
-
-                        // Mixed-type bounds (e.g. {$gte: 5, $lte: "z"}) can never
-                        // form an overlapping range — operators compare cross-type
-                        // as no-match — so an index range scan over [Int, String]
-                        // would over-count the no-post-filter count fast path. Skip
-                        // the index plan for this field (the merge path's
-                        // resolve_range_conditions already has the analogous guard).
-                        if let (Some(s), Some(e)) = (&start, &end) {
-                            if Self::index_key_type_bucket(s) != Self::index_key_type_bucket(e) {
-                                continue;
-                            }
-                        }
 
                         return Some((
                             field.clone(),

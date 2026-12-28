@@ -21,3 +21,10 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 url = { workspace = true }
+# MCP on both sides (official Rust SDK): server on stdio, client over Streamable HTTP
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io", "client", "transport-streamable-http-client-reqwest"] }
+
+[dev-dependencies]
+# The test upstream: an MCP server over Streamable HTTP
+rmcp = { version = "3.17", default-features = false, features = ["server", "client", "transport-async-rw", "transport-streamable-http-server"] }
+axum = "0.7"

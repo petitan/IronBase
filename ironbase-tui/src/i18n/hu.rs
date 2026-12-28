@@ -2,6 +2,7 @@
 
 use super::{Messages, Op, ToolCategory};
 use crate::keymap::{Action, Section};
+use crate::state::admin::CollectionFlag;
 use crate::state::filter::{FilterOperator, SortDirection, ValueType};
 use crate::state::query::QueryTemplate;
 use std::fmt::Display;
@@ -83,12 +84,13 @@ impl Messages for Hu {
     fn no_indexes(&self) -> &'static str {
         "Nincs index"
     }
-    fn documents_title(&self, page: usize, pages: usize, filtered: bool) -> String {
+    fn documents_title(&self, page: usize, pages: Option<usize>, filtered: bool) -> String {
         let filter = if filtered {
             " [SZŰRT – Esc: szűrő törlése]"
         } else {
             ""
         };
+        let pages = pages.map_or("?".to_string(), |p| p.to_string());
         format!(" Dokumentumok (oldal: {page}/{pages}){filter} ")
     }
     fn no_documents(&self) -> &'static str {
@@ -134,6 +136,7 @@ impl Messages for Hu {
             Op::LoadScripts => "A scriptlista betöltése",
             Op::LoadScript => "A script betöltése",
             Op::LoadHistory => "Az előzmények betöltése",
+            Op::LoadScriptVersion => "A scriptverzió betöltése",
             Op::LoadJobs => "A jobok betöltése",
             Op::LoadStatistics => "A statisztika betöltése",
             Op::LoadIndexes => "Az indexek betöltése",
@@ -158,10 +161,17 @@ impl Messages for Hu {
             Op::LoadModels => "A modellek betöltése",
             Op::LoadAutoEmbedStatus => "Az automatikus beágyazás állapotának betöltése",
             Op::LoadFulltextIndexes => "A fulltext indexek lekérdezése",
+            Op::LoadFuzzyIndexes => "A fuzzy indexek lekérdezése",
+            Op::LoadDocumentChunks => "A dokumentum darabjainak betöltése",
             Op::LoadCollections => "A kollekciók betöltése",
             Op::ReloadList => "A lista újratöltése",
             Op::Connect => "Csatlakozás",
             Op::CheckUpdate => "A frissítés ellenőrzése",
+            Op::Rename => "Átnevezés",
+            Op::Begin => "A tranzakció indítása",
+            Op::Commit => "A commit",
+            Op::Read => "Az olvasás",
+            Op::SetFlags => "A jelző beállítása",
         };
         format!("{op} sikertelen: {error}")
     }
@@ -217,6 +227,12 @@ impl Messages for Hu {
     }
     fn collection_created(&self, name: &str) -> String {
         format!("Kollekció létrehozva: {name}")
+    }
+    fn collection_renamed(&self, from: &str, to: &str) -> String {
+        format!("Kollekció átnevezve: {from} → {to}")
+    }
+    fn name_unchanged(&self) -> &'static str {
+        "Az új név megegyezik a régivel"
     }
     fn collection_dropped(&self, name: &str) -> String {
         format!("Kollekció törölve: {name}")
@@ -329,6 +345,9 @@ impl Messages for Hu {
     fn script_saved(&self, version: u32) -> String {
         format!("Script mentve (v{version})")
     }
+    fn script_tags_saved(&self, version: u32) -> String {
+        format!("Címkék mentve (marad a v{version}, nincs új verzió)")
+    }
     fn script_deleted(&self, name: &str) -> String {
         format!("Script törölve: {name}")
     }
@@ -350,6 +369,9 @@ impl Messages for Hu {
     }
     fn key_create(&self) -> &'static str {
         "Létrehozás"
+    }
+    fn key_rename(&self) -> &'static str {
+        "Átnevezés"
     }
     fn key_search(&self) -> &'static str {
         "Keresés"
@@ -410,6 +432,122 @@ impl Messages for Hu {
     }
     fn new_collection_title(&self) -> &'static str {
         "Új kollekció"
+    }
+    fn rename_collection_title(&self, name: &str) -> String {
+        format!("Kollekció átnevezése: {name}")
+    }
+    fn distinct_title(&self, collection: &str) -> String {
+        format!("Egyedi értékek: {collection}")
+    }
+    fn distinct_filter(&self, filter: &str) -> String {
+        format!("Szűrő: {filter}")
+    }
+    fn distinct_no_filter(&self) -> &'static str {
+        "Szűrő nélkül: minden dokumentum"
+    }
+    fn distinct_hint(&self) -> &'static str {
+        "Pontozott mezőnév is megadható (cím.város)"
+    }
+    fn bulk_title(&self, collection: &str) -> String {
+        format!("Tömeges írás: {collection}")
+    }
+    fn bulk_op(&self, op: crate::state::BulkOp) -> &'static str {
+        match op {
+            crate::state::BulkOp::Update => "Módosítás (update_many)",
+            crate::state::BulkOp::Delete => "Törlés (delete_many)",
+            crate::state::BulkOp::Insert => "Beszúrás (insert_many)",
+        }
+    }
+    fn bulk_hint(&self) -> &'static str {
+        "A ^S előbb megszámolja az érintett dokumentumokat, és csak megerősítés után ír"
+    }
+    fn bulk_delete_hint(&self) -> &'static str {
+        "A szűrőnek megfelelő összes dokumentum törlődik. Üres szűrő: a kollekció minden dokumentuma."
+    }
+    fn bulk_every_document(&self) -> &'static str {
+        "(üres: minden dokumentum)"
+    }
+    fn bulk_nothing_matches(&self) -> &'static str {
+        "Egy dokumentum sem felel meg a szűrőnek – nincs mit írni"
+    }
+    fn bulk_updated(&self, matched: u64, modified: u64) -> String {
+        format!("{matched} dokumentum egyezett, {modified} módosult")
+    }
+    fn bulk_deleted(&self, count: u64) -> String {
+        format!("{count} dokumentum törölve")
+    }
+    fn bulk_inserted(&self, count: usize) -> String {
+        format!("{count} dokumentum beszúrva")
+    }
+    fn bulk_vector_stale(&self, error: &dyn Display) -> String {
+        format!("Az írás megtörtént, de az újrabeágyazás hibázott (a vektorok elavultak): {error}")
+    }
+    fn confirm_bulk_title(&self) -> &'static str {
+        "Tömeges írás megerősítése"
+    }
+    fn confirm_bulk_write(
+        &self,
+        collection: &str,
+        write: &crate::state::BulkWrite,
+        count: u64,
+    ) -> String {
+        use crate::state::BulkWrite;
+        match write {
+            BulkWrite::UpdateMany { .. } => {
+                format!("{collection}: {count} dokumentum módosul (update_many).")
+            }
+            BulkWrite::Upsert { .. } if count == 0 => format!(
+                "{collection}: egy dokumentum sem felel meg a szűrőnek, egy új dokumentum jön létre (upsert)."
+            ),
+            BulkWrite::Upsert { .. } => format!(
+                "{collection}: {count} egyező dokumentumból csak az első módosul (update_one, upsert)."
+            ),
+            BulkWrite::DeleteMany { .. } => format!(
+                "{collection}: {count} dokumentum törlődik (delete_many). Ez nem vonható vissza!"
+            ),
+            BulkWrite::InsertMany { .. } => {
+                format!("{collection}: {count} dokumentum beszúrása (insert_many).")
+            }
+        }
+    }
+    fn key_preview(&self) -> &'static str {
+        "Előnézet"
+    }
+    fn key_operation(&self) -> &'static str {
+        "Művelet"
+    }
+    fn label_operation(&self) -> &'static str {
+        "Művelet"
+    }
+    fn label_filter(&self) -> &'static str {
+        "Szűrő"
+    }
+    fn label_update(&self) -> &'static str {
+        "Módosítás"
+    }
+    fn label_documents(&self) -> &'static str {
+        "Dokumentumok (JSON tömb)"
+    }
+    fn documents_must_be_array(&self) -> &'static str {
+        "A dokumentumok nem üres JSON tömbben legyenek: [{...}, {...}]"
+    }
+    fn array_item_must_be_object(&self, position: usize) -> String {
+        format!("A(z) {position}. elem nem JSON objektum")
+    }
+    fn schema_title(&self, collection: &str) -> String {
+        format!("Séma: {collection}")
+    }
+    fn schema_hint(&self) -> &'static str {
+        "Üres szöveg vagy null: a séma eltávolítása"
+    }
+    fn schema_conflict(&self) -> &'static str {
+        "A sémát közben más is módosította – Ctrl+S újra: felülírás"
+    }
+    fn schema_saved(&self, collection: &str) -> String {
+        format!("Séma mentve: {collection}")
+    }
+    fn schema_removed(&self, collection: &str) -> String {
+        format!("Séma eltávolítva: {collection}")
     }
     fn collection_name_hint(&self) -> &'static str {
         "Adj meg egy nevet (a-z, 0-9, _, -)"
@@ -522,6 +660,127 @@ impl Messages for Hu {
     fn searching(&self) -> &'static str {
         "Keresés..."
     }
+    fn fulltext_all_fields(&self) -> &'static str {
+        "Minden mező"
+    }
+    fn fulltext_mode_or(&self) -> &'static str {
+        "bármely szó (OR)"
+    }
+    fn fulltext_mode_and(&self) -> &'static str {
+        "minden szó (AND)"
+    }
+    fn fulltext_scope_document(&self) -> &'static str {
+        "a dokumentumban"
+    }
+    fn fulltext_scope_chunk(&self) -> &'static str {
+        "egy darabban"
+    }
+    fn key_match_mode(&self) -> &'static str {
+        "Mód"
+    }
+    fn key_match_scope(&self) -> &'static str {
+        "Hatókör"
+    }
+    fn key_highlight(&self) -> &'static str {
+        "Kiemelés"
+    }
+    fn key_min_score(&self) -> &'static str {
+        "Min. pont"
+    }
+    fn label_min_score(&self) -> &'static str {
+        "Min. pontszám"
+    }
+    fn label_tokens(&self) -> &'static str {
+        "Tokenek"
+    }
+    fn label_stop_words_removed(&self) -> &'static str {
+        "Elhagyott töltelékszavak"
+    }
+    fn no_min_score(&self) -> &'static str {
+        "nincs"
+    }
+    fn invalid_min_score(&self, text: &str) -> String {
+        format!("A minimális pontszám nem szám: {text}")
+    }
+    fn analysis_title(&self, field: &str) -> String {
+        format!(" Elemzés ({field} indexe szerint) ")
+    }
+    fn analysis_settings(
+        &self,
+        language: &str,
+        accent_folding: bool,
+        min_word_length: usize,
+    ) -> String {
+        let folding = if accent_folding { "igen" } else { "nem" };
+        format!("Nyelv: {language} · ékezetek nélkül: {folding} · min. szóhossz: {min_word_length}")
+    }
+    fn label_language(&self) -> &'static str {
+        "Nyelv"
+    }
+    fn label_min_word_length(&self) -> &'static str {
+        "Min. szóhossz"
+    }
+    fn label_accent_folding(&self) -> &'static str {
+        "Ékezetek nélkül"
+    }
+    fn label_algorithm(&self) -> &'static str {
+        "Algoritmus"
+    }
+    fn label_threshold(&self) -> &'static str {
+        "Küszöb (0–1)"
+    }
+    fn invalid_threshold(&self, text: &str) -> String {
+        format!("A küszöb 0 és 1 közötti szám legyen: {text}")
+    }
+    fn max_vectors_hint(&self) -> &'static str {
+        "100000 = a memória alapján"
+    }
+    fn fuzzy_title(&self) -> &'static str {
+        "Hasonlósági (fuzzy) keresés"
+    }
+    fn key_context_block(&self) -> &'static str {
+        "kontextusblokk"
+    }
+    fn key_diagnostics(&self) -> &'static str {
+        "diagnosztika"
+    }
+    fn key_whole_document(&self) -> &'static str {
+        "teljes dokumentum"
+    }
+    fn no_string_doc_id(&self) -> &'static str {
+        "A kijelölt dokumentum doc_id-je nem szöveg, a darabjai nem tölthetők be"
+    }
+    fn document_chunks_title(&self, doc_id: &str, count: usize, merged: usize) -> String {
+        format!(" {doc_id}: {count} darab ({merged} összevonva) ")
+    }
+    fn context_block_title(&self, documents: usize) -> String {
+        format!(" Kontextusblokk ({documents} dokumentum) ")
+    }
+    fn search_diagnostics(
+        &self,
+        stage: &str,
+        fusion: &str,
+        calibration: &str,
+        hyde: &str,
+        total_chunks: usize,
+    ) -> String {
+        format!(
+            "Diagnosztika: szakasz {stage}, fúzió {fusion}, kalibráció {calibration}, \
+             HyDE {hyde}, {total_chunks} darab"
+        )
+    }
+    fn search_degraded(&self, reason: &str) -> String {
+        format!("Csökkentett keresés (csak BM25): {reason}")
+    }
+    fn no_fuzzy_index(&self) -> &'static str {
+        "Nincs fuzzy index ezen a kollekción (index ablak: a → x, Ctrl+T)"
+    }
+    fn fuzzy_index_default(&self, algorithm: &str, threshold: f64) -> String {
+        format!("az indexé ({algorithm}, {threshold})")
+    }
+    fn qualified_documents(&self, count: usize) -> String {
+        format!("{count} dokumentum felelt meg")
+    }
     fn confirm_title(&self) -> &'static str {
         "Megerősítés"
     }
@@ -581,6 +840,38 @@ impl Messages for Hu {
     }
     fn clear_button(&self) -> &'static str {
         "Ürítés"
+    }
+    fn confirm_switch_database_title(&self) -> &'static str {
+        "Adatbázisváltás a szerveren"
+    }
+    fn confirm_switch_database(&self, path: &str, host: &str) -> String {
+        format!(
+            "A(z) {host} szerver ezután a(z) „{path}” adatbázist szolgálja ki: a váltás minden csatlakozott kliensre hat, nem csak erre a TUI-ra."
+        )
+    }
+    fn switch_button(&self) -> &'static str {
+        "Váltás"
+    }
+    fn connect_title(&self) -> &'static str {
+        "Kapcsolat a szerverhez"
+    }
+    fn key_connect(&self) -> &'static str {
+        "Csatlakozás"
+    }
+    fn label_insecure(&self) -> &'static str {
+        "TLS-tanúsítvány ellenőrzése nélkül"
+    }
+    fn connect_hint(&self) -> &'static str {
+        "Csak erre a munkamenetre szól, a konfigurációs fájl nem változik. Sikertelen csatlakozásnál a régi kapcsolat marad."
+    }
+    fn connected_to(&self, host: &str) -> String {
+        format!("Csatlakozva: {host}")
+    }
+    fn url_required(&self) -> &'static str {
+        "Add meg a szerver URL-jét"
+    }
+    fn stdio_needs_db_path(&self) -> &'static str {
+        "Stdio módban adatbázis-útvonal szükséges (pl. ./data.mlite)"
     }
     fn confirm_cancel_job_title(&self) -> &'static str {
         "Beágyazási job megszakítása"
@@ -667,6 +958,24 @@ impl Messages for Hu {
     }
     fn query_title(&self) -> &'static str {
         "Lekérdezés-építő"
+    }
+    fn aggregate_title(&self) -> &'static str {
+        "Aggregáció (pipeline)"
+    }
+    fn pipeline_must_be_array(&self) -> &'static str {
+        "A pipeline JSON tömb legyen: [{\"$match\": ...}, ...]"
+    }
+    fn label_projection(&self) -> &'static str {
+        "Projekció"
+    }
+    fn label_hint(&self) -> &'static str {
+        "Index (hint)"
+    }
+    fn option_must_be_object(&self, label: &str) -> String {
+        format!("{label}: JSON objektum legyen, pl. {{\"mező\": 1}}")
+    }
+    fn key_options(&self) -> &'static str {
+        "Opciók"
     }
     fn key_run(&self) -> &'static str {
         "Futtatás"
@@ -844,6 +1153,10 @@ impl Messages for Hu {
             QueryTemplate::Regex => "Regex",
             QueryTemplate::And => "ÉS",
             QueryTemplate::Or => "VAGY",
+            QueryTemplate::MatchGroup => "$match + $group",
+            QueryTemplate::GroupCount => "Csoportosítás és darabszám",
+            QueryTemplate::SortLimit => "Rendezés és korlát",
+            QueryTemplate::Project => "Mezők kiválasztása ($project)",
         }
     }
     fn tool_category(&self, category: ToolCategory) -> &'static str {
@@ -1001,7 +1314,7 @@ impl Messages for Hu {
         "Metrikaváltás"
     }
     fn label_dimension(&self) -> &'static str {
-        "Dimenzió (0 = automatikus)"
+        "Dimenzió"
     }
     fn label_distance_metric(&self) -> &'static str {
         "Távolságmetrika [Space: váltás]"
@@ -1186,8 +1499,117 @@ impl Messages for Hu {
     fn no_version_history(&self) -> &'static str {
         "Nincsenek korábbi verziók."
     }
-    fn current_marker(&self) -> &'static str {
-        "(aktuális)"
+    fn history_version_input(&self, current: u32, typed: usize) -> String {
+        let typed = if typed > 0 {
+            format!("v{typed}")
+        } else {
+            "_".to_string()
+        };
+        format!("Jelenlegi: v{current}   Verzió száma: {typed}")
+    }
+    fn key_version_number(&self) -> &'static str {
+        "Verziószám"
+    }
+    fn script_stats(
+        &self,
+        runs: u64,
+        last_success: Option<bool>,
+        avg_ms: f64,
+        total_ms: u64,
+    ) -> String {
+        let last = match last_success {
+            Some(true) => "sikeres",
+            Some(false) => "sikertelen",
+            None => "—",
+        };
+        format!("{runs} futás · utolsó: {last} · átlag {avg_ms:.1} ms · össz. {total_ms} ms")
+    }
+    fn admin_collections_title(&self) -> &'static str {
+        "Kollekciók adminisztrálása"
+    }
+    fn key_new_system_collection(&self) -> &'static str {
+        "új rendszerkollekció"
+    }
+    fn flag_system(&self) -> &'static str {
+        "rendszer"
+    }
+    fn flag_protected(&self) -> &'static str {
+        "védett"
+    }
+    fn flag_hidden(&self) -> &'static str {
+        "rejtett"
+    }
+    fn flags_unknown(&self) -> &'static str {
+        "(a jelzők ismeretlenek: 1.0.716 előtti szerver)"
+    }
+    fn enter_system_collection_name(&self) -> &'static str {
+        "Az új rendszerkollekció neve (szokás szerint _system. előtaggal)"
+    }
+    fn confirm_force_drop(&self, name: &str) -> String {
+        format!("Végleges törlés, védelem ellenére is – írd be: {name}")
+    }
+    fn drop_name_mismatch(&self) -> &'static str {
+        "A beírt név nem a kijelölt kollekció neve"
+    }
+    fn system_collection_created(&self, name: &str) -> String {
+        format!("Rendszerkollekció létrehozva: {name}")
+    }
+    fn collection_flag_set(&self, name: &str, flag: CollectionFlag, on: bool) -> String {
+        let flag = match flag {
+            CollectionFlag::System => self.flag_system(),
+            CollectionFlag::Protected => self.flag_protected(),
+            CollectionFlag::Hidden => self.flag_hidden(),
+        };
+        let state = if on { "bekapcsolva" } else { "kikapcsolva" };
+        format!("„{name}”: {flag} – {state}")
+    }
+    fn key_acl_cleanup(&self) -> &'static str {
+        "árva szabályok törlése"
+    }
+    fn confirm_acl_cleanup_title(&self) -> &'static str {
+        "Árva ACL-szabályok törlése"
+    }
+    fn confirm_acl_cleanup(&self) -> &'static str {
+        "Törlöd a már nem létező kollekciók ACL-szabályait? Ha ilyen nevű kollekció \
+         később újra létrejön, az alapértelmezett szabályok vonatkoznak rá."
+    }
+    fn acl_cleanup_done(&self, found: usize, deleted: usize, collections: &[String]) -> String {
+        if found == 0 {
+            return "Nincs árva ACL-szabály".to_string();
+        }
+        let names = collections.join(", ");
+        if deleted == found {
+            format!("{deleted} árva ACL-szabály törölve: {names}")
+        } else {
+            format!("{found} árva ACL-szabályból {deleted} törölve: {names}")
+        }
+    }
+    fn mcp_browser_title(&self) -> &'static str {
+        "MCP-erőforrások és promptok"
+    }
+    fn tab_resources(&self) -> &'static str {
+        "Erőforrások"
+    }
+    fn tab_prompts(&self) -> &'static str {
+        "Promptok"
+    }
+    fn no_resources(&self) -> &'static str {
+        "A szerver nem ad erőforrást"
+    }
+    fn no_prompts(&self) -> &'static str {
+        "A szerver nem ad promptot"
+    }
+    fn prompt_arguments_title(&self, name: &str) -> String {
+        format!("„{name}” argumentumai (* kötelező)")
+    }
+    fn argument_required(&self, name: &str) -> String {
+        format!("Kötelező argumentum: {name}")
+    }
+    fn label_ping(&self) -> &'static str {
+        "Válaszidő (ping)"
+    }
+    fn ping_ms(&self, ms: f64) -> String {
+        format!("{ms:.1} ms")
     }
     fn code_preview_title(&self) -> &'static str {
         "Kód előnézete"
@@ -1276,6 +1698,51 @@ impl Messages for Hu {
     }
     fn key_enable_auto_embed(&self) -> &'static str {
         "Automatikus beágyazás"
+    }
+    fn auto_embed_form_provider(&self, provider: &str, model: Option<&str>) -> String {
+        match model {
+            Some(model) => format!("Szolgáltató: {provider} ({model})"),
+            None => format!("Szolgáltató: {provider}"),
+        }
+    }
+    fn server_default_provider(&self) -> &'static str {
+        "a szerver alapértelmezettje"
+    }
+    fn label_skip_if_exists(&self) -> &'static str {
+        "Meglévő vektort megtart"
+    }
+    fn label_chunking(&self) -> &'static str {
+        "Darabolás"
+    }
+    fn chunking_whole_text(&self) -> &'static str {
+        "nincs (egy szövegként)"
+    }
+    fn dimension_from_provider(&self) -> &'static str {
+        "0 = a szolgáltatóé"
+    }
+    fn auto_embed_space(
+        &self,
+        model: Option<&str>,
+        dimension: Option<usize>,
+        chunking: Option<(&str, usize, usize)>,
+        skip_if_exists: bool,
+    ) -> String {
+        let model = model.unwrap_or("ismeretlen modell");
+        let dimension = dimension.map_or_else(|| "?".to_string(), |d| d.to_string());
+        let mut text = format!("{model}, {dimension} dim");
+        match chunking {
+            Some((mode, size, overlap)) => {
+                text.push_str(&format!(", darabolás: {mode} {size}/{overlap}"))
+            }
+            None => text.push_str(", darabolás nélkül"),
+        }
+        if skip_if_exists {
+            text.push_str(", meglévő vektort megtart");
+        }
+        text
+    }
+    fn auto_embed_reembed_field(&self, field: &str) -> String {
+        format!("Újrabeágyazás ide: {field}")
     }
     fn key_cache_stats(&self) -> &'static str {
         "Gyorsítótár-statisztika"
@@ -1431,6 +1898,114 @@ impl Messages for Hu {
     fn job_compact(&self) -> &'static str {
         "tömörítés"
     }
+    fn maintenance_title(&self) -> &'static str {
+        "Karbantartás"
+    }
+    fn storage_wastage(
+        &self,
+        file_mb: u64,
+        live_mb: u64,
+        bloat_ratio: &str,
+        dead_writes: u64,
+    ) -> String {
+        format!("  Fájl: {file_mb} MB, élő adat kb. {live_mb} MB, arány: {bloat_ratio}, elavult írás: {dead_writes}")
+    }
+    fn key_refresh(&self) -> &'static str {
+        "frissítés"
+    }
+    fn maintenance_needs_localhost(&self) -> &'static str {
+        "A checkpoint és a compact csak localhost-kapcsolaton érhető el"
+    }
+    fn checkpoint_done(&self, indexes: usize, wal_before: &str, wal_ops: u64, ms: u64) -> String {
+        format!("Checkpoint kész: {indexes} index kiírva, WAL {wal_before} → 0, {wal_ops} művelet, {ms} ms")
+    }
+    fn confirm_compact_title(&self) -> &'static str {
+        "Adatbázis tömörítése"
+    }
+    fn confirm_compact(&self) -> &'static str {
+        "A compact a háttérben újraírja az adatbázisfájlt, és minden vektorindexet újraépít. Nagy adatbázison ez sokáig tarthat (percekig, nagy HNSW-nél akár negyedóráig), és közben terheli a szervert. Az olvasás és az írás közben is működik."
+    }
+    fn compact_button(&self) -> &'static str {
+        "Tömörítés"
+    }
+    fn compact_started(&self, job_id: &str) -> String {
+        format!("Compact elindult a háttérben ({job_id}); állapot: [r]")
+    }
+    fn compact_job_gone(&self, job_id: &str) -> String {
+        format!("A(z) {job_id} job már nem szerepel a szerveren (befejeződött)")
+    }
+    fn transaction_title(&self) -> &'static str {
+        "Tranzakció"
+    }
+    fn no_open_transaction(&self) -> &'static str {
+        "Nincs nyitott tranzakció"
+    }
+    fn transaction_hint_open(&self) -> &'static str {
+        "Amíg nyitva van, a dokumentum beszúrása, szerkesztése és törlése ide kerül; a böngésző a commitig a korábbi állapotot mutatja. Az első írástól a szerver minden más írása (bármely kliensé) erre vár; a tömeges írás, az adatbázis- és a kapcsolatváltás a lezárásig nem fut."
+    }
+    fn transaction_hint_none(&self) -> &'static str {
+        "Indítás után a dokumentum beszúrása, szerkesztése és törlése a tranzakcióba kerül, és a commitkor egyszerre tárolódik."
+    }
+    fn key_begin(&self) -> &'static str {
+        "indítás"
+    }
+    fn write_lock_free(&self) -> &'static str {
+        "A szerver írási zárja szabad."
+    }
+    fn write_lock_own(&self) -> &'static str {
+        "A szerver írási zárját ez a tranzakció tartja."
+    }
+    fn transaction_writes_title(&self) -> &'static str {
+        "Írások (legújabb elöl)"
+    }
+    fn label_insert(&self) -> &'static str {
+        "Beszúrás"
+    }
+    fn confirm_rollback_transaction_title(&self) -> &'static str {
+        "Tranzakció visszagörgetése"
+    }
+    fn rollback_transaction_button(&self) -> &'static str {
+        "Rollback"
+    }
+    fn confirm_quit_transaction_title(&self) -> &'static str {
+        "Kilépés nyitott tranzakcióval"
+    }
+    fn quit_button(&self) -> &'static str {
+        "Kilépés"
+    }
+    fn finish_transaction_first(&self, id: &str) -> String {
+        format!("Nyitott tranzakció (#{id}): előbb commit vagy rollback (a → t)")
+    }
+    fn transaction_already_open(&self, id: &str) -> String {
+        format!("Már nyitva van egy tranzakció (#{id})")
+    }
+    fn transaction_begun(&self, id: &str) -> String {
+        format!("Tranzakció elindítva (#{id})")
+    }
+    fn transaction_committed(&self, id: &str, writes: usize) -> String {
+        format!("Tranzakció véglegesítve (#{id}, {writes} írás)")
+    }
+    fn transaction_rolled_back(&self, id: &str, writes: usize) -> String {
+        format!("Tranzakció visszagörgetve (#{id}, {writes} írás elvetve)")
+    }
+    fn written_in_transaction(&self, id: &str, writes: usize) -> String {
+        format!("A tranzakcióba írva (#{id}, {writes}. írás); a commit után látszik")
+    }
+    fn confirm_rollback_transaction(&self, id: &str, writes: usize) -> String {
+        format!("A(z) #{id} tranzakció {writes} írása elvész. Visszagörgeted?")
+    }
+    fn confirm_quit_transaction(&self, id: &str, writes: usize) -> String {
+        format!("A(z) #{id} tranzakció {writes} írása nincs véglegesítve: kilépéskor visszagörgetődik. Kilépsz?")
+    }
+    fn transaction_open(&self, id: &str, writes: usize, secs: u64) -> String {
+        format!("Nyitott tranzakció #{id}: {writes} írás, {secs} s óta")
+    }
+    fn write_lock_other(&self, holder: &str) -> String {
+        format!("A szerver írási zárját egy másik tranzakció (#{holder}) tartja: az írások rá várnak (5 s után hibával).")
+    }
+    fn header_transaction(&self, id: &str, writes: usize) -> String {
+        format!("[TX #{id}: {writes}]")
+    }
     fn script_name_line(&self, name: &str) -> String {
         format!("Script: „{name}”")
     }
@@ -1577,11 +2152,8 @@ impl Messages for Hu {
     fn key_copied(&self) -> &'static str {
         "A kulcs a vágólapra került"
     }
-    fn api_key_created(&self, name: &str, saved_to: Option<&str>) -> String {
-        match saved_to {
-            Some(path) => format!("A(z) „{name}” API-kulcs létrehozva, mentve ide: {path}"),
-            None => format!("A(z) „{name}” API-kulcs létrehozva"),
-        }
+    fn api_key_created(&self, name: &str) -> String {
+        format!("A(z) „{name}” API-kulcs létrehozva")
     }
     fn api_key_revoked(&self, name: &str) -> String {
         format!("A(z) „{name}” kulcs visszavonva")
@@ -1656,26 +2228,8 @@ impl Messages for Hu {
     fn label_context_fields(&self) -> &'static str {
         "Kontextusmezők a vektorhoz (vesszővel)"
     }
-    fn label_search_filter(&self) -> &'static str {
-        "Szűrő (JSON-objektum)"
-    }
     fn label_dependencies(&self) -> &'static str {
         "Függőségek (vesszővel)"
-    }
-    fn key_acl_cleanup(&self) -> &'static str {
-        "Árvák takarítása"
-    }
-    fn confirm_acl_cleanup(&self) -> &'static str {
-        "Törlöd a már nem létező kollekciók ACL-jeit?"
-    }
-    fn acl_cleaned_up(&self, deleted: usize, found: usize, collections: &str) -> String {
-        if found == 0 {
-            "Nincs árva ACL".to_string()
-        } else if deleted == found {
-            format!("{deleted} árva ACL törölve: {collections}")
-        } else {
-            format!("{found} árva ACL-ből {deleted} törölve: {collections}")
-        }
     }
     fn label_cert_path(&self) -> &'static str {
         "TLS-tanúsítvány (PEM)"
@@ -1801,11 +2355,20 @@ impl Messages for Hu {
             Action::DeleteCollection => "Kollekció törlése",
             Action::EditAcl => "A kollekció ACL-jének szerkesztése",
             Action::NewCollection => "Kollekció létrehozása",
+            Action::RenameCollection => "Kollekció átnevezése",
+            Action::Schema => "Séma (JSON Schema) szerkesztése",
+            Action::Distinct => "Egy mező egyedi értékei (distinct)",
+            Action::FuzzySearch => "Hasonlósági (fuzzy) keresés",
+            Action::Transaction => "Tranzakció (indítás, commit, rollback)",
+            Action::AdminCollections => "Kollekciók adminisztrálása (rejtett, védett)",
+            Action::McpBrowser => "MCP-erőforrások és promptok",
+            Action::BulkWrite => "Tömeges írás (update/delete/insert_many, upsert)",
             Action::Indexes => "Indexkezelés",
             Action::Query => "Lekérdezés (JSON)",
             Action::Export => "Kollekció exportálása",
             Action::Scripts => "IronRhai scriptek",
             Action::OpenDatabase => "Adatbázis megnyitása/létrehozása",
+            Action::Connect => "Kapcsolat: szerver URL, API-kulcs",
         }
     }
     fn section_title(&self, section: Section) -> &'static str {

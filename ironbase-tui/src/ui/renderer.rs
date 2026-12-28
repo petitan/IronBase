@@ -148,6 +148,11 @@ pub fn render_ui(frame: &mut Frame, app: &App) {
                     modals::fulltext::render(frame, frame.area(), state, &theme);
                 }
             }
+            Modal::Fuzzy => {
+                if let Some(state) = app.fuzzy_state() {
+                    modals::fuzzy::render(frame, frame.area(), state, &theme);
+                }
+            }
             Modal::Acl => {
                 if let Some(state) = app.acl_state() {
                     modals::acl::render(frame, frame.area(), state, &theme);
@@ -166,6 +171,41 @@ pub fn render_ui(frame: &mut Frame, app: &App) {
             Modal::Rag => {
                 if let Some(state) = app.rag_state() {
                     modals::rag::render(frame, frame.area(), state, &theme);
+                }
+            }
+            Modal::Connect => {
+                if let Some(state) = app.connect_state() {
+                    modals::connect::render(frame, frame.area(), state, &theme);
+                }
+            }
+            Modal::Distinct => {
+                if let Some(state) = app.distinct_state() {
+                    modals::distinct::render(frame, frame.area(), state, &theme);
+                }
+            }
+            Modal::Bulk => {
+                if let Some(state) = app.bulk_state() {
+                    modals::bulk::render(frame, frame.area(), state, &theme);
+                }
+            }
+            Modal::Transaction => {
+                if let Some(state) = app.transaction_state() {
+                    modals::transaction::render(frame, frame.area(), app, state, &theme);
+                }
+            }
+            Modal::Schema => {
+                if let Some(state) = app.schema_state() {
+                    modals::schema::render(frame, frame.area(), state, &theme);
+                }
+            }
+            Modal::AdminCollections => {
+                if let Some(state) = app.admin_collections_state() {
+                    modals::admin::render(frame, frame.area(), state, &theme);
+                }
+            }
+            Modal::McpBrowser => {
+                if let Some(state) = app.mcp_browser_state() {
+                    modals::mcp::render(frame, frame.area(), state, &theme);
                 }
             }
         }
@@ -203,15 +243,23 @@ pub fn render_header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
 
     // The connection first: on a narrow terminal the end of the line is cut,
     // and `[EXT]` is a warning that must stay visible
-    let spans = vec![
-        Span::styled(
-            format!(" [{}]", conn_text),
-            Style::default().fg(conn_color).bold(),
-        ),
+    let mut spans = vec![Span::styled(
+        format!(" [{}]", conn_text),
+        Style::default().fg(conn_color).bold(),
+    )];
+    // An open transaction next: the browser does not show its writes, and
+    // it holds up the server's other writes
+    if let Some(ref tx) = app.transaction {
+        spans.push(Span::styled(
+            format!(" {}", t().header_transaction(&tx.id, tx.writes.len())),
+            Style::default().fg(theme.warning).bold(),
+        ));
+    }
+    spans.extend([
         Span::styled(db_info, Style::default().fg(theme.accent).bold()),
         Span::raw("| "),
         Span::styled(pane_name, Style::default().fg(theme.fg)),
-    ];
+    ]);
 
     let line = Line::from(spans).patch_style(header_style);
 

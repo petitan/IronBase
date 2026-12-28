@@ -125,8 +125,11 @@ impl<S: Storage + RawStorage> CollectionCore<S> {
         // For now, we try to match the query to the index field
         let field = self.extract_field_from_index_name(hint);
 
-        // Create a forced plan
-        let plan = self.create_plan_for_hint(query_json, hint, &field)?;
+        // Create a forced plan; a hint the filter cannot use answers the
+        // query unhinted, as MongoDB answers it (#325)
+        let Some(plan) = self.create_plan_for_hint(query_json, hint, &field)? else {
+            return self.find(query_json);
+        };
 
         // Execute with the forced plan
         // Note: find_with_hint doesn't support ExecutionContext yet
@@ -198,8 +201,12 @@ impl<S: Storage + RawStorage> CollectionCore<S> {
             crate::find_options::validate_sort_directions(sort_spec)?;
         }
 
-        // Create plan using the hinted index (may fail if index dropped - graceful failure)
-        let plan = self.create_plan_for_hint(query_json, hint, &field)?;
+        // Create plan using the hinted index (may fail if index dropped - graceful failure);
+        // a hint the filter cannot use answers the query unhinted, as MongoDB
+        // answers it (#325)
+        let Some(plan) = self.create_plan_for_hint(query_json, hint, &field)? else {
+            return self.find_with_options(query_json, options);
+        };
 
         // Execute with the forced plan and cancellation support
         let doc_ids = {

@@ -257,3 +257,107 @@ fn default_embedding_max_retries() -> usize {
 fn default_retry_base_delay() -> u64 {
     500
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parse `content` into `TomlConfig`, failing on any key the server would
+    /// silently ignore. The server itself stays lenient (unknown keys in
+    /// existing configs must not stop it from starting); templates must not.
+    fn parse_strict(content: &str) -> Result<TomlConfig, String> {
+        let mut ignored = Vec::new();
+        let config: TomlConfig =
+            serde_ignored::deserialize(toml::Deserializer::new(content), |path| {
+                ignored.push(path.to_string())
+            })
+            .map_err(|e| e.to_string())?;
+        if !ignored.is_empty() {
+            return Err(format!("keys not read by the server: {:?}", ignored));
+        }
+        Ok(config)
+    }
+
+    /// Uncomment the commented-out settings so that they are checked against
+    /// the schema too. A comment counts as a setting when its text, on its
+    /// own, is a TOML key/value or table header (any key spelling, spacing or
+    /// indentation); prose comments are not valid TOML and stay comments.
+    fn uncomment_settings(content: &str) -> String {
+        content
+            .lines()
+            .map(|line| {
+                let Some(text) = line.trim_start().strip_prefix('#') else {
+                    return line.to_string();
+                };
+                let text = text.trim();
+                match text.parse::<toml::Table>() {
+                    Ok(table) if !table.is_empty() => text.to_string(),
+                    _ => line.to_string(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn uncomment_settings_finds_every_setting_spelling() {
+        let content = "# prose: not a setting\n  #  [embedding]\n#provider=\"ollama\"\n\
+                       #   \"quoted-key\" = 1\n# Default: 25\n";
+        let out = uncomment_settings(content);
+        assert_eq!(
+            out,
+            "# prose: not a setting\n[embedding]\nprovider=\"ollama\"\n\
+             \"quoted-key\" = 1\n# Default: 25"
+        );
+    }
+
+    const EXAMPLE: &str = include_str!("../../config.example.toml");
+    const WINDOWS_DEFAULT: &str = include_str!("../../wix/config.default.toml");
+
+    #[test]
+    fn config_example_matches_schema() {
+        let config = parse_strict(EXAMPLE).expect("config.example.toml");
+        assert!(config.embedding.is_none(), "[embedding] is opt-in");
+        if let Some(size) = &config.server.max_body_size {
+            parse_size(size).expect("max_body_size");
+        }
+
+        let full = parse_strict(&uncomment_settings(EXAMPLE))
+            .expect("config.example.toml with every setting uncommented");
+        let embedding = full.embedding.expect("[embedding] section");
+        assert!(embedding.provider.is_some());
+        assert!(full.tls.cert_file.is_some() && full.tls.key_file.is_some());
+        assert!(full.logging.core_level.is_some());
+    }
+
+    #[test]
+    fn windows_default_config_matches_schema() {
+        let config = parse_strict(WINDOWS_DEFAULT).expect("wix/config.default.toml");
+        if let Some(size) = &config.server.max_body_size {
+            parse_size(size).expect("max_body_size");
+        }
+        parse_strict(&uncomment_settings(WINDOWS_DEFAULT))
+            .expect("wix/config.default.toml with every setting uncommented");
+    }
+
+    #[test]
+    fn parse_strict_rejects_unknown_keys() {
+        // The keys of the old "MCP DOCJL" example: the server ignores them.
+        let old = "[server]\nhost = \"127.0.0.1\"\nport = 8080\n\
+                   [database]\npath = \"x.mlite\"\nrequire_auth = true\n\
+                   [[api_keys]]\nkey = \"k\"\n";
+        let err = parse_strict(old).unwrap_err();
+        assert!(err.contains("database.require_auth"), "{err}");
+        assert!(err.contains("api_keys"), "{err}");
+    }
+
+    #[test]
+    fn lenient_parse_still_accepts_unknown_keys() {
+        // Existing configs (old example, old Windows default) keep working.
+        let old = "[server]\nhost = \"127.0.0.1\"\nport = 8080\n\
+                   [database]\npath = \"x.mlite\"\nrequire_auth = false\n\
+                   [logging]\nlevel = \"info\"\n";
+        let config: TomlConfig = toml::from_str(old).expect("lenient parse");
+        assert!(!config.security.require_api_key);
+    }
+}

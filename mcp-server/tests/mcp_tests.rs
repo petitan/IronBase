@@ -1591,3 +1591,83 @@ fn test_acl_list_skips_an_invalid_stored_document() {
     let err = dispatch_err(&adapter, "acl_get", json!({"collection": "bad2"}));
     assert!(err.message.contains("comment"), "{}", err.message);
 }
+
+// ============================================================================
+// Transaction Tests
+// ============================================================================
+
+/// `db_stats` document count of `collection`
+fn stats_count(adapter: &Arc<IronBaseAdapter>, collection: &str) -> serde_json::Value {
+    let stats = dispatch_ok(adapter, "db_stats", json!({}));
+    stats["collections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == collection)
+        .map(|c| c["document_count"].clone())
+        .unwrap_or_else(|| panic!("{collection} not in {stats}"))
+}
+
+/// The in-memory document counts (`db_stats`, `collection_list`) change
+/// when a transaction commits, not at its writes; a rollback leaves them
+#[test]
+fn test_transaction_counts_change_at_commit() {
+    let (adapter, _dir) = create_test_adapter();
+    dispatch_ok(
+        &adapter,
+        "insert_many",
+        json!({"collection": "c", "documents": [{"_id": 1}, {"_id": 2}]}),
+    );
+    let run = |end: &str| {
+        let begun = dispatch_ok(&adapter, "transaction_begin", json!({}));
+        let id = begun["transaction_id"].clone();
+        for doc in [json!({"n": 1}), json!({"n": 2})] {
+            dispatch_ok(
+                &adapter,
+                "transaction_insert_one",
+                json!({"transaction_id": id, "collection": "c", "document": doc}),
+            );
+        }
+        dispatch_ok(
+            &adapter,
+            "transaction_delete_one",
+            json!({"transaction_id": id, "collection": "c", "filter": {"_id": 1}}),
+        );
+        // Not visible before the commit
+        assert_eq!(stats_count(&adapter, "c"), 2, "before {end}");
+        dispatch_ok(&adapter, end, json!({"transaction_id": id}));
+    };
+
+    run("transaction_rollback");
+    assert_eq!(stats_count(&adapter, "c"), 2, "after the rollback");
+    run("transaction_commit");
+    assert_eq!(stats_count(&adapter, "c"), 3, "after the commit");
+    let count = dispatch_ok(&adapter, "count", json!({"collection": "c"}));
+    assert_eq!(count["count"], 3);
+}
+
+/// A write with an ended transaction's id does not lock out later writes
+#[test]
+fn test_ended_transaction_does_not_block_writes() {
+    let (adapter, _dir) = create_test_adapter();
+    let begun = dispatch_ok(&adapter, "transaction_begin", json!({}));
+    let id = begun["transaction_id"].clone();
+    dispatch_ok(
+        &adapter,
+        "transaction_commit",
+        json!({"transaction_id": id}),
+    );
+    let err = dispatch_err(
+        &adapter,
+        "transaction_insert_one",
+        json!({"transaction_id": id, "collection": "c", "document": {"n": 1}}),
+    );
+    assert!(err.message.contains("not found"), "{}", err.message);
+    let status = dispatch_ok(&adapter, "transaction_status", json!({}));
+    assert_eq!(status["has_active_write_transaction"], false, "{status}");
+    dispatch_ok(
+        &adapter,
+        "insert_one",
+        json!({"collection": "c", "document": {"n": 2}}),
+    );
+}

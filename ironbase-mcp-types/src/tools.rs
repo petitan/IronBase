@@ -5,12 +5,12 @@
 //! `Resp` is `serde_json::Value` until the tool's response gets its own struct
 //! (`crate::responses`).
 //!
-//! Tools whose handler parses a typed argument struct have a marker, and so do
-//! the argument-less tools a client needs (`collection_list`, `db_stats`,
+//! Every registered tool has a marker: the argument-less ones
+//! (`collection_list`, `db_stats`, `db_checkpoint`, `db_compact`,
 //! `embed_models_list`, `embed_cache_stats`, `embed_cache_clear`,
-//! `acl_list`, `acl_cleanup`, `listener_list`, with [`NoParams`]), and
-//! `index_create` (with [`IndexCreateArgs`], one argument struct per `type`);
-//! the other argument-less tools do not have one yet.
+//! `acl_list`, `acl_cleanup`, `listener_list`, `transaction_begin`,
+//! `transaction_status`) with [`NoParams`], and `index_create` with
+//! [`IndexCreateArgs`] (one argument struct per `type`).
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -70,8 +70,8 @@ tools! {
     DeleteOne => "delete_one", DeleteParams => DeleteResponse;
     DeleteMany => "delete_many", DeleteParams => DeleteResponse;
     Count => "count", CountParams => CountResponse;
-    Distinct => "distinct", DistinctParams;
-    Aggregate => "aggregate", AggregateParams;
+    Distinct => "distinct", DistinctParams => DistinctResponse;
+    Aggregate => "aggregate", AggregateParams => AggregateResponse;
 
     // Index management & search
     IndexCreate => "index_create", IndexCreateArgs => IndexCreateResponse;
@@ -83,22 +83,24 @@ tools! {
     FulltextSearch => "fulltext_search", FulltextSearchParams => FulltextSearchResponse;
     FulltextAnalyze => "fulltext_analyze", FulltextAnalyzeParams => FulltextAnalyzeResponse;
     Explain => "explain", ExplainParams => ExplainResponse;
-    FindWithHint => "find_with_hint", FindWithHintParams;
+    FindWithHint => "find_with_hint", FindWithHintParams => FindResponse;
 
     // Collection & schema
     CollectionList => "collection_list", NoParams => CollectionListResponse;
     CollectionCreate => "collection_create", CollectionCreateParams => CollectionCreateResponse;
     CollectionDrop => "collection_drop", CollectionDropParams => CollectionDropResponse;
-    CollectionRename => "collection_rename", CollectionRenameParams;
-    SchemaSet => "schema_set", SchemaSetParams;
-    SchemaGet => "schema_get", SchemaGetParams;
+    CollectionRename => "collection_rename", CollectionRenameParams => CollectionRenameResponse;
+    SchemaSet => "schema_set", SchemaSetParams => SchemaSetResponse;
+    SchemaGet => "schema_get", SchemaGetParams => SchemaGetResponse;
 
     // Transactions
-    TransactionCommit => "transaction_commit", TransactionIdParams;
-    TransactionRollback => "transaction_rollback", TransactionIdParams;
-    TransactionInsertOne => "transaction_insert_one", TransactionInsertParams;
-    TransactionUpdateOne => "transaction_update_one", TransactionUpdateParams;
-    TransactionDeleteOne => "transaction_delete_one", TransactionDeleteParams;
+    TransactionBegin => "transaction_begin", NoParams => TransactionBeginResponse;
+    TransactionCommit => "transaction_commit", TransactionIdParams => TransactionEndResponse;
+    TransactionRollback => "transaction_rollback", TransactionIdParams => TransactionEndResponse;
+    TransactionInsertOne => "transaction_insert_one", TransactionInsertParams => TransactionInsertOneResponse;
+    TransactionUpdateOne => "transaction_update_one", TransactionUpdateParams => TransactionUpdateOneResponse;
+    TransactionDeleteOne => "transaction_delete_one", TransactionDeleteParams => DeleteResponse;
+    TransactionStatus => "transaction_status", NoParams => TransactionStatusResponse;
 
     // Scripts
     ScriptSave => "script_save", ScriptSaveParams => ScriptSaveResponse;
@@ -132,10 +134,15 @@ tools! {
     // Database & admin
     DbStats => "db_stats", NoParams => DbStatsResponse;
     DbOpen => "db_open", DbOpenParams => DbOpenResponse;
-    AdminCollectionList => "admin_collection_list", AdminKeyParams;
-    AdminCollectionCreateSystem => "admin_collection_create_system", AdminCollectionParams;
-    AdminCollectionSetFlags => "admin_collection_set_flags", AdminFlagsParams;
-    AdminCollectionDropProtected => "admin_collection_drop_protected", AdminCollectionParams;
+    DbCheckpoint => "db_checkpoint", NoParams => DbCheckpointResponse;
+    DbCompact => "db_compact", NoParams => DbCompactResponse;
+    AdminCollectionList => "admin_collection_list", AdminKeyParams => AdminCollectionListResponse;
+    AdminCollectionCreateSystem => "admin_collection_create_system", AdminCollectionParams
+        => AdminCollectionCreateSystemResponse;
+    AdminCollectionSetFlags => "admin_collection_set_flags", AdminFlagsParams
+        => AdminCollectionSetFlagsResponse;
+    AdminCollectionDropProtected => "admin_collection_drop_protected", AdminCollectionParams
+        => AdminCollectionDropResponse;
     AdminApikeyCreate => "admin_apikey_create", AdminApiKeyCreateParams => ApiKeyCreateResponse;
     AdminApikeyList => "admin_apikey_list", AdminKeyParams => ApiKeyListResponse;
     AdminApikeyRevoke => "admin_apikey_revoke", AdminApiKeyIdParams => ApiKeyChangeResponse;

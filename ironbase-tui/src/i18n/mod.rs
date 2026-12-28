@@ -11,6 +11,7 @@ mod en;
 mod hu;
 
 use crate::keymap::{Action, Section};
+use crate::state::admin::CollectionFlag;
 use crate::state::filter::{FilterOperator, SortDirection, ValueType};
 use crate::state::query::QueryTemplate;
 use serde::{Deserialize, Serialize};
@@ -136,7 +137,8 @@ pub trait Messages: Sync + sealed::Sealed {
     fn no_collections(&self) -> &'static str;
     fn indexes_title(&self) -> &'static str;
     fn no_indexes(&self) -> &'static str;
-    fn documents_title(&self, page: usize, pages: usize, filtered: bool) -> String;
+    /// `pages` is `None` while the count is not known
+    fn documents_title(&self, page: usize, pages: Option<usize>, filtered: bool) -> String;
     fn no_documents(&self) -> &'static str;
     fn select_collection(&self) -> &'static str;
     /// The detail pane title; `matches` is (current, total) while searching
@@ -177,6 +179,8 @@ pub trait Messages: Sync + sealed::Sealed {
     // Collections and documents
     fn collection_exists(&self) -> &'static str;
     fn collection_created(&self, name: &str) -> String;
+    fn collection_renamed(&self, from: &str, to: &str) -> String;
+    fn name_unchanged(&self) -> &'static str;
     fn collection_dropped(&self, name: &str) -> String;
     fn document_deleted(&self) -> &'static str;
     fn document_not_found(&self) -> &'static str;
@@ -219,6 +223,8 @@ pub trait Messages: Sync + sealed::Sealed {
     // Scripts
     fn script_name_required(&self) -> &'static str;
     fn script_saved(&self, version: u32) -> String;
+    /// A tag-only change: stored without a new version
+    fn script_tags_saved(&self, version: u32) -> String;
     fn script_deleted(&self, name: &str) -> String;
     fn script_rolled_back(&self, version: u32) -> String;
     /// `search` answered in another shape than the one asked for
@@ -229,6 +235,7 @@ pub trait Messages: Sync + sealed::Sealed {
     fn key_cancel(&self) -> &'static str;
     fn key_close(&self) -> &'static str;
     fn key_create(&self) -> &'static str;
+    fn key_rename(&self) -> &'static str;
     fn key_search(&self) -> &'static str;
     fn key_search_or_jump(&self) -> &'static str;
     fn key_format(&self) -> &'static str;
@@ -249,6 +256,41 @@ pub trait Messages: Sync + sealed::Sealed {
     fn error_scroll_hint(&self, current: usize, total: usize) -> String;
     fn esc_to_close(&self) -> &'static str;
     fn new_collection_title(&self) -> &'static str;
+    fn rename_collection_title(&self, name: &str) -> String;
+    fn distinct_title(&self, collection: &str) -> String;
+    fn distinct_filter(&self, filter: &str) -> String;
+    fn distinct_no_filter(&self) -> &'static str;
+    fn distinct_hint(&self) -> &'static str;
+    fn bulk_title(&self, collection: &str) -> String;
+    fn bulk_op(&self, op: crate::state::BulkOp) -> &'static str;
+    fn bulk_hint(&self) -> &'static str;
+    fn bulk_delete_hint(&self) -> &'static str;
+    fn bulk_every_document(&self) -> &'static str;
+    fn bulk_nothing_matches(&self) -> &'static str;
+    fn bulk_updated(&self, matched: u64, modified: u64) -> String;
+    fn bulk_deleted(&self, count: u64) -> String;
+    fn bulk_inserted(&self, count: usize) -> String;
+    fn bulk_vector_stale(&self, error: &dyn Display) -> String;
+    fn confirm_bulk_title(&self) -> &'static str;
+    fn confirm_bulk_write(
+        &self,
+        collection: &str,
+        write: &crate::state::BulkWrite,
+        count: u64,
+    ) -> String;
+    fn key_preview(&self) -> &'static str;
+    fn key_operation(&self) -> &'static str;
+    fn label_operation(&self) -> &'static str;
+    fn label_filter(&self) -> &'static str;
+    fn label_update(&self) -> &'static str;
+    fn label_documents(&self) -> &'static str;
+    fn documents_must_be_array(&self) -> &'static str;
+    fn array_item_must_be_object(&self, position: usize) -> String;
+    fn schema_title(&self, collection: &str) -> String;
+    fn schema_hint(&self) -> &'static str;
+    fn schema_conflict(&self) -> &'static str;
+    fn schema_saved(&self, collection: &str) -> String;
+    fn schema_removed(&self, collection: &str) -> String;
     fn collection_name_hint(&self) -> &'static str;
     fn edit_document_title(&self) -> &'static str;
     fn new_document_title(&self) -> &'static str;
@@ -284,6 +326,59 @@ pub trait Messages: Sync + sealed::Sealed {
     fn no_fulltext_index(&self) -> &'static str;
     fn results_title(&self, count: usize, more: bool) -> String;
     fn searching(&self) -> &'static str;
+    fn fulltext_all_fields(&self) -> &'static str;
+    fn fulltext_mode_or(&self) -> &'static str;
+    fn fulltext_mode_and(&self) -> &'static str;
+    fn fulltext_scope_document(&self) -> &'static str;
+    fn fulltext_scope_chunk(&self) -> &'static str;
+    fn key_match_mode(&self) -> &'static str;
+    fn key_match_scope(&self) -> &'static str;
+    fn key_highlight(&self) -> &'static str;
+    fn key_min_score(&self) -> &'static str;
+    fn label_min_score(&self) -> &'static str;
+    fn label_tokens(&self) -> &'static str;
+    fn label_stop_words_removed(&self) -> &'static str;
+    fn no_min_score(&self) -> &'static str;
+    fn invalid_min_score(&self, text: &str) -> String;
+    fn analysis_title(&self, field: &str) -> String;
+    /// The tokenizer settings `fulltext_analyze` reports
+    fn analysis_settings(
+        &self,
+        language: &str,
+        accent_folding: bool,
+        min_word_length: usize,
+    ) -> String;
+    fn qualified_documents(&self, count: usize) -> String;
+    fn label_language(&self) -> &'static str;
+    fn label_min_word_length(&self) -> &'static str;
+    fn label_accent_folding(&self) -> &'static str;
+    fn label_algorithm(&self) -> &'static str;
+    fn label_threshold(&self) -> &'static str;
+    fn invalid_threshold(&self, text: &str) -> String;
+    /// `max_vectors` at the server's default is no fixed ceiling
+    fn max_vectors_hint(&self) -> &'static str;
+    fn fuzzy_title(&self) -> &'static str;
+    fn key_context_block(&self) -> &'static str;
+    fn key_diagnostics(&self) -> &'static str;
+    fn key_whole_document(&self) -> &'static str;
+    /// A `search` document whose `doc_id` `rag_chunks_load` cannot take
+    fn no_string_doc_id(&self) -> &'static str;
+    fn document_chunks_title(&self, doc_id: &str, count: usize, merged: usize) -> String;
+    fn context_block_title(&self, documents: usize) -> String;
+    /// The `search` diagnostics block in one line (the values are the server's)
+    fn search_diagnostics(
+        &self,
+        stage: &str,
+        fusion: &str,
+        calibration: &str,
+        hyde: &str,
+        total_chunks: usize,
+    ) -> String;
+    /// Why the search ran with BM25 only (the reason is the server's)
+    fn search_degraded(&self, reason: &str) -> String;
+    fn no_fuzzy_index(&self) -> &'static str;
+    /// The index's own algorithm and threshold, used when none is chosen
+    fn fuzzy_index_default(&self, algorithm: &str, threshold: f64) -> String;
     fn confirm_title(&self) -> &'static str;
     fn confirm_message(&self) -> &'static str;
     fn yes(&self) -> &'static str;
@@ -304,6 +399,16 @@ pub trait Messages: Sync + sealed::Sealed {
     fn confirm_clear_cache_title(&self) -> &'static str;
     fn confirm_clear_cache(&self) -> &'static str;
     fn clear_button(&self) -> &'static str;
+    fn confirm_switch_database_title(&self) -> &'static str;
+    fn confirm_switch_database(&self, path: &str, host: &str) -> String;
+    fn switch_button(&self) -> &'static str;
+    fn connect_title(&self) -> &'static str;
+    fn key_connect(&self) -> &'static str;
+    fn label_insecure(&self) -> &'static str;
+    fn connect_hint(&self) -> &'static str;
+    fn connected_to(&self, host: &str) -> String;
+    fn url_required(&self) -> &'static str;
+    fn stdio_needs_db_path(&self) -> &'static str;
     fn confirm_cancel_job_title(&self) -> &'static str;
     fn confirm_cancel_job(&self, job_id: &str) -> String;
     fn cancel_job_button(&self) -> &'static str;
@@ -333,6 +438,12 @@ pub trait Messages: Sync + sealed::Sealed {
     fn press_ctrl_s_to_search(&self) -> &'static str;
     fn add_filters(&self) -> &'static str;
     fn query_title(&self) -> &'static str;
+    fn aggregate_title(&self) -> &'static str;
+    fn pipeline_must_be_array(&self) -> &'static str;
+    fn label_projection(&self) -> &'static str;
+    fn label_hint(&self) -> &'static str;
+    fn option_must_be_object(&self, label: &str) -> String;
+    fn key_options(&self) -> &'static str;
     fn key_run(&self) -> &'static str;
     fn key_plan(&self) -> &'static str;
     fn key_templates(&self) -> &'static str;
@@ -498,7 +609,47 @@ pub trait Messages: Sync + sealed::Sealed {
     fn script_result_placeholder(&self) -> &'static str;
     fn script_history_title(&self, name: &str) -> String;
     fn no_version_history(&self) -> &'static str;
-    fn current_marker(&self) -> &'static str;
+    /// The history line: the current version, and the version number typed
+    fn history_version_input(&self, current: u32, typed: usize) -> String;
+    fn key_version_number(&self) -> &'static str;
+    /// `script_stats`: runs, the last run's outcome, average and total time
+    fn script_stats(
+        &self,
+        runs: u64,
+        last_success: Option<bool>,
+        avg_ms: f64,
+        total_ms: u64,
+    ) -> String;
+    // Collection administration (`admin_collection_*`) and ACL cleanup
+    fn admin_collections_title(&self) -> &'static str;
+    fn key_new_system_collection(&self) -> &'static str;
+    fn flag_system(&self) -> &'static str;
+    fn flag_protected(&self) -> &'static str;
+    fn flag_hidden(&self) -> &'static str;
+    /// The server sends no flags (older than 1.0.716)
+    fn flags_unknown(&self) -> &'static str;
+    fn enter_system_collection_name(&self) -> &'static str;
+    /// The drop input's title: type the name to drop it, protected or not
+    fn confirm_force_drop(&self, name: &str) -> String;
+    fn drop_name_mismatch(&self) -> &'static str;
+    fn system_collection_created(&self, name: &str) -> String;
+    fn collection_flag_set(&self, name: &str, flag: CollectionFlag, on: bool) -> String;
+    fn key_acl_cleanup(&self) -> &'static str;
+    fn confirm_acl_cleanup_title(&self) -> &'static str;
+    fn confirm_acl_cleanup(&self) -> &'static str;
+    /// `acl_cleanup`: the orphans found and deleted, and their collections
+    fn acl_cleanup_done(&self, found: usize, deleted: usize, collections: &[String]) -> String;
+    // MCP resources and prompts browser, `ping`
+    fn mcp_browser_title(&self) -> &'static str;
+    fn tab_resources(&self) -> &'static str;
+    fn tab_prompts(&self) -> &'static str;
+    fn no_resources(&self) -> &'static str;
+    fn no_prompts(&self) -> &'static str;
+    /// The prompt argument inputs' title
+    fn prompt_arguments_title(&self, name: &str) -> String;
+    fn argument_required(&self, name: &str) -> String;
+    fn label_ping(&self) -> &'static str;
+    fn ping_ms(&self, ms: f64) -> String;
     fn code_preview_title(&self) -> &'static str;
     /// The script a confirmation is about
     fn script_name_line(&self, name: &str) -> String;
@@ -530,6 +681,27 @@ pub trait Messages: Sync + sealed::Sealed {
     fn label_provider_space(&self) -> &'static str;
     fn label_language_space(&self) -> &'static str;
     fn key_enable_auto_embed(&self) -> &'static str;
+    /// The auto-embedding form's first line: who embeds (the model is the
+    /// provider's, `None` until the models are loaded)
+    fn auto_embed_form_provider(&self, provider: &str, model: Option<&str>) -> String;
+    /// No provider selected: the server's default embeds
+    fn server_default_provider(&self) -> &'static str;
+    fn label_skip_if_exists(&self) -> &'static str;
+    fn label_chunking(&self) -> &'static str;
+    /// No chunking: the source field is embedded as one text
+    fn chunking_whole_text(&self) -> &'static str;
+    /// A dimension of 0: the provider's
+    fn dimension_from_provider(&self) -> &'static str;
+    /// The stored vectors' space: model, dimension, chunking, the skip flag
+    fn auto_embed_space(
+        &self,
+        model: Option<&str>,
+        dimension: Option<usize>,
+        chunking: Option<(&str, usize, usize)>,
+        skip_if_exists: bool,
+    ) -> String;
+    /// A running re-embed writes into this shadow field
+    fn auto_embed_reembed_field(&self, field: &str) -> String;
     fn key_cache_stats(&self) -> &'static str;
     fn key_clear_cache(&self) -> &'static str;
     fn key_test_embed(&self) -> &'static str;
@@ -589,6 +761,48 @@ pub trait Messages: Sync + sealed::Sealed {
     fn job_backfill(&self, collection: &str) -> String;
     fn job_import(&self, collection: &str, doc_id: &str) -> String;
     fn job_compact(&self) -> &'static str;
+    fn maintenance_title(&self) -> &'static str;
+    fn storage_wastage(
+        &self,
+        file_mb: u64,
+        live_mb: u64,
+        bloat_ratio: &str,
+        dead_writes: u64,
+    ) -> String;
+    fn key_refresh(&self) -> &'static str;
+    fn maintenance_needs_localhost(&self) -> &'static str;
+    fn checkpoint_done(&self, indexes: usize, wal_before: &str, wal_ops: u64, ms: u64) -> String;
+    fn confirm_compact_title(&self) -> &'static str;
+    fn confirm_compact(&self) -> &'static str;
+    fn compact_button(&self) -> &'static str;
+    fn compact_started(&self, job_id: &str) -> String;
+    fn compact_job_gone(&self, job_id: &str) -> String;
+
+    // Transactions
+    fn transaction_title(&self) -> &'static str;
+    fn no_open_transaction(&self) -> &'static str;
+    fn transaction_hint_open(&self) -> &'static str;
+    fn transaction_hint_none(&self) -> &'static str;
+    fn key_begin(&self) -> &'static str;
+    fn write_lock_free(&self) -> &'static str;
+    fn write_lock_own(&self) -> &'static str;
+    fn transaction_writes_title(&self) -> &'static str;
+    fn label_insert(&self) -> &'static str;
+    fn confirm_rollback_transaction_title(&self) -> &'static str;
+    fn rollback_transaction_button(&self) -> &'static str;
+    fn confirm_quit_transaction_title(&self) -> &'static str;
+    fn quit_button(&self) -> &'static str;
+    fn finish_transaction_first(&self, id: &str) -> String;
+    fn transaction_already_open(&self, id: &str) -> String;
+    fn transaction_begun(&self, id: &str) -> String;
+    fn transaction_committed(&self, id: &str, writes: usize) -> String;
+    fn transaction_rolled_back(&self, id: &str, writes: usize) -> String;
+    fn written_in_transaction(&self, id: &str, writes: usize) -> String;
+    fn confirm_rollback_transaction(&self, id: &str, writes: usize) -> String;
+    fn confirm_quit_transaction(&self, id: &str, writes: usize) -> String;
+    fn transaction_open(&self, id: &str, writes: usize, secs: u64) -> String;
+    fn write_lock_other(&self, holder: &str) -> String;
+    fn header_transaction(&self, id: &str, writes: usize) -> String;
 
     // ACL modal
     fn acl_editor_title(&self, collection: &str) -> String;
@@ -652,7 +866,7 @@ pub trait Messages: Sync + sealed::Sealed {
     fn acl_not_found(&self) -> &'static str;
     fn acl_saved(&self, collection: &str, rules: usize) -> String;
     fn key_copied(&self) -> &'static str;
-    fn api_key_created(&self, name: &str, saved_to: Option<&str>) -> String;
+    fn api_key_created(&self, name: &str) -> String;
     fn api_key_revoked(&self, name: &str) -> String;
     fn api_key_deleted(&self, name: &str) -> String;
     fn key_not_found(&self) -> &'static str;
@@ -679,15 +893,8 @@ pub trait Messages: Sync + sealed::Sealed {
     fn label_text_fields(&self) -> &'static str;
     /// Metadata fields in front of each chunk's embedding text
     fn label_context_fields(&self) -> &'static str;
-    fn label_search_filter(&self) -> &'static str;
     /// The scripts run before this one, comma-separated
     fn label_dependencies(&self) -> &'static str;
-    /// Removing the ACLs of collections that no longer exist
-    fn key_acl_cleanup(&self) -> &'static str;
-    fn confirm_acl_cleanup(&self) -> &'static str;
-    /// `found` orphans were listed, `deleted` of them removed (the server
-    /// does not say which failed)
-    fn acl_cleaned_up(&self, deleted: usize, found: usize, collections: &str) -> String;
     fn label_cert_path(&self) -> &'static str;
     fn label_key_path(&self) -> &'static str;
     fn cert_path_required(&self) -> &'static str;
@@ -770,6 +977,7 @@ pub enum Op {
     LoadScripts,
     LoadScript,
     LoadHistory,
+    LoadScriptVersion,
     LoadJobs,
     LoadStatistics,
     LoadIndexes,
@@ -794,10 +1002,17 @@ pub enum Op {
     LoadModels,
     LoadAutoEmbedStatus,
     LoadFulltextIndexes,
+    LoadFuzzyIndexes,
+    LoadDocumentChunks,
     LoadCollections,
     ReloadList,
     Connect,
     CheckUpdate,
+    Rename,
+    Begin,
+    Commit,
+    SetFlags,
+    Read,
 }
 
 #[cfg(test)]
@@ -825,8 +1040,8 @@ mod tests {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
         assert_ne!(hu.no_collections(), en.no_collections());
         assert_ne!(
-            hu.documents_title(1, 2, true),
-            en.documents_title(1, 2, true)
+            hu.documents_title(1, Some(2), true),
+            en.documents_title(1, Some(2), true)
         );
         assert_eq!(en.detail_title(Some((2, 5))), " Details [2/5] ");
         assert_eq!(hu.detail_title(None), " Részletek ");
@@ -836,7 +1051,8 @@ mod tests {
     #[test]
     fn test_status_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 25] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 26] = [
+            |m| m.name_unchanged(),
             |m| m.unexpected_search_response(),
             |m| m.no_database(),
             |m| m.no_collection_selected(),
@@ -874,6 +1090,7 @@ mod tests {
             Op::LoadScripts,
             Op::LoadScript,
             Op::LoadHistory,
+            Op::LoadScriptVersion,
             Op::LoadJobs,
             Op::LoadStatistics,
             Op::LoadIndexes,
@@ -898,10 +1115,15 @@ mod tests {
             Op::LoadModels,
             Op::LoadAutoEmbedStatus,
             Op::LoadFulltextIndexes,
+            Op::LoadFuzzyIndexes,
+            Op::LoadDocumentChunks,
             Op::LoadCollections,
             Op::ReloadList,
             Op::Connect,
             Op::CheckUpdate,
+            Op::Rename,
+            Op::SetFlags,
+            Op::Read,
         ];
         let mut seen = std::collections::HashSet::new();
         for op in ops {
@@ -911,6 +1133,49 @@ mod tests {
             // Each operation has its own name
             assert!(seen.insert(e));
         }
+    }
+
+    /// The collection administration and ACL cleanup texts are translated
+    #[test]
+    fn test_collection_admin_texts_differ_between_the_languages() {
+        let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
+        let fixed: [fn(&dyn Messages) -> &'static str; 12] = [
+            |m| m.admin_collections_title(),
+            |m| m.key_new_system_collection(),
+            |m| m.flag_system(),
+            |m| m.flag_protected(),
+            |m| m.flag_hidden(),
+            |m| m.flags_unknown(),
+            |m| m.enter_system_collection_name(),
+            |m| m.drop_name_mismatch(),
+            |m| m.key_acl_cleanup(),
+            |m| m.confirm_acl_cleanup_title(),
+            |m| m.confirm_acl_cleanup(),
+            |m| m.action_label(Action::AdminCollections),
+        ];
+        for text in fixed {
+            assert_ne!(text(hu), text(en));
+        }
+        assert_eq!(
+            hu.collection_flag_set("users", CollectionFlag::Hidden, true),
+            "„users”: rejtett – bekapcsolva"
+        );
+        assert_eq!(
+            en.collection_flag_set("users", CollectionFlag::Protected, false),
+            "\"users\": protected off"
+        );
+        let names = ["a".to_string(), "b".to_string()];
+        assert_eq!(hu.acl_cleanup_done(0, 0, &[]), "Nincs árva ACL-szabály");
+        assert_eq!(
+            hu.acl_cleanup_done(2, 2, &names),
+            "2 árva ACL-szabály törölve: a, b"
+        );
+        assert_eq!(
+            en.acl_cleanup_done(2, 1, &names),
+            "1 of 2 orphan ACL rules deleted: a, b"
+        );
+        assert_ne!(hu.confirm_force_drop("x"), en.confirm_force_drop("x"));
+        assert!(hu.confirm_force_drop("x").ends_with(": x"));
     }
 
     #[test]
@@ -952,7 +1217,42 @@ mod tests {
     #[test]
     fn test_modal_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 68] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 111] = [
+            |m| m.transaction_title(),
+            |m| m.no_open_transaction(),
+            |m| m.transaction_hint_open(),
+            |m| m.transaction_hint_none(),
+            |m| m.key_begin(),
+            |m| m.write_lock_free(),
+            |m| m.write_lock_own(),
+            |m| m.transaction_writes_title(),
+            |m| m.label_insert(),
+            |m| m.confirm_rollback_transaction_title(),
+            |m| m.rollback_transaction_button(),
+            |m| m.confirm_quit_transaction_title(),
+            |m| m.quit_button(),
+            |m| m.maintenance_title(),
+            |m| m.key_refresh(),
+            |m| m.maintenance_needs_localhost(),
+            |m| m.confirm_compact_title(),
+            |m| m.confirm_compact(),
+            |m| m.compact_button(),
+            |m| m.bulk_hint(),
+            |m| m.bulk_delete_hint(),
+            |m| m.bulk_every_document(),
+            |m| m.bulk_nothing_matches(),
+            |m| m.confirm_bulk_title(),
+            |m| m.key_preview(),
+            |m| m.key_operation(),
+            |m| m.label_operation(),
+            |m| m.label_filter(),
+            |m| m.label_update(),
+            |m| m.label_documents(),
+            |m| m.distinct_no_filter(),
+            |m| m.distinct_hint(),
+            |m| m.schema_hint(),
+            |m| m.schema_conflict(),
+            |m| m.key_rename(),
             |m| m.key_save(),
             |m| m.key_cancel(),
             |m| m.key_close(),
@@ -1019,12 +1319,101 @@ mod tests {
             |m| m.confirm_clear_cache_title(),
             |m| m.confirm_clear_cache(),
             |m| m.clear_button(),
+            |m| m.confirm_switch_database_title(),
+            |m| m.switch_button(),
             |m| m.confirm_cancel_job_title(),
             |m| m.cancel_job_button(),
+            |m| m.connect_title(),
+            |m| m.key_connect(),
+            |m| m.label_insecure(),
+            |m| m.connect_hint(),
+            |m| m.url_required(),
+            |m| m.stdio_needs_db_path(),
         ];
         for text in fixed {
             assert_ne!(text(hu), text(en));
         }
+        // The bulk write texts with values, every write kind
+        use crate::state::{BulkOp, BulkWrite};
+        for op in [BulkOp::Update, BulkOp::Delete, BulkOp::Insert] {
+            assert_ne!(hu.bulk_op(op), en.bulk_op(op));
+        }
+        let (filter, update) = (serde_json::json!({}), serde_json::json!({}));
+        for write in [
+            BulkWrite::UpdateMany {
+                filter: filter.clone(),
+                update: update.clone(),
+            },
+            BulkWrite::Upsert {
+                filter: filter.clone(),
+                update,
+            },
+            BulkWrite::DeleteMany { filter },
+            BulkWrite::InsertMany { documents: vec![] },
+        ] {
+            for count in [0, 1, 2] {
+                let (h, e) = (
+                    hu.confirm_bulk_write("c", &write, count),
+                    en.confirm_bulk_write("c", &write, count),
+                );
+                assert_ne!(h, e);
+                assert!(h.starts_with("c: ") && e.starts_with("c: "), "{h} / {e}");
+            }
+        }
+        assert_eq!(en.bulk_deleted(1), "1 document deleted");
+        assert_eq!(en.bulk_inserted(2), "2 documents inserted");
+        assert_ne!(hu.bulk_updated(1, 2), en.bulk_updated(1, 2));
+        assert_ne!(hu.bulk_vector_stale(&"x"), en.bulk_vector_stale(&"x"));
+        assert_ne!(
+            hu.array_item_must_be_object(2),
+            en.array_item_must_be_object(2)
+        );
+        assert_ne!(hu.documents_must_be_array(), en.documents_must_be_array());
+        assert_ne!(hu.bulk_title("c"), en.bulk_title("c"));
+        assert_ne!(
+            hu.storage_wastage(1, 2, "3", 4),
+            en.storage_wastage(1, 2, "3", 4)
+        );
+        assert_ne!(
+            hu.checkpoint_done(1, "2 B", 3, 4),
+            en.checkpoint_done(1, "2 B", 3, 4)
+        );
+        assert_ne!(hu.compact_started("j"), en.compact_started("j"));
+        assert_ne!(hu.compact_job_gone("j"), en.compact_job_gone("j"));
+        assert_ne!(
+            hu.finish_transaction_first("7"),
+            en.finish_transaction_first("7")
+        );
+        assert_ne!(
+            hu.transaction_already_open("7"),
+            en.transaction_already_open("7")
+        );
+        assert_ne!(hu.transaction_begun("7"), en.transaction_begun("7"));
+        assert_ne!(
+            hu.transaction_committed("7", 2),
+            en.transaction_committed("7", 2)
+        );
+        assert_ne!(
+            hu.transaction_rolled_back("7", 2),
+            en.transaction_rolled_back("7", 2)
+        );
+        assert_ne!(
+            hu.written_in_transaction("7", 2),
+            en.written_in_transaction("7", 2)
+        );
+        assert_ne!(
+            hu.confirm_rollback_transaction("7", 2),
+            en.confirm_rollback_transaction("7", 2)
+        );
+        assert_ne!(
+            hu.confirm_quit_transaction("7", 2),
+            en.confirm_quit_transaction("7", 2)
+        );
+        assert_ne!(
+            hu.transaction_open("7", 2, 3),
+            en.transaction_open("7", 2, 3)
+        );
+        assert_ne!(hu.write_lock_other("3"), en.write_lock_other("3"));
         assert_ne!(
             hu.confirm_drop_collection("a", 2),
             en.confirm_drop_collection("a", 2)
@@ -1050,7 +1439,12 @@ mod tests {
         use crate::state::filter::{FilterOperator, SortDirection, ValueType};
         use crate::state::query::QueryTemplate;
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 50] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 55] = [
+            |m| m.aggregate_title(),
+            |m| m.pipeline_must_be_array(),
+            |m| m.label_projection(),
+            |m| m.label_hint(),
+            |m| m.key_options(),
             |m| m.filter_title(),
             |m| m.key_choose_field(),
             |m| m.key_next(),
@@ -1105,6 +1499,7 @@ mod tests {
         for text in fixed {
             assert_ne!(text(hu), text(en));
         }
+        assert_ne!(hu.option_must_be_object("x"), en.option_must_be_object("x"));
         // Every word operator is translated (the symbols and `regex` read
         // the same)
         for &operator in FilterOperator::all() {
@@ -1155,19 +1550,17 @@ mod tests {
         assert_eq!(en.query_template(QueryTemplate::ById), "By _id");
     }
 
-    /// The texts of the server-model fields (listener TLS, ACL cleanup,
-    /// script dependencies, RAG identity, filter and fields) are translated
+    /// The texts of the server-model fields (listener TLS, script
+    /// dependencies, RAG identity and fields) are translated
     #[test]
     fn test_server_model_texts_differ_between_the_languages() {
         let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
-        let fixed: [fn(&dyn Messages) -> &'static str; 15] = [
+        let fixed: [fn(&dyn Messages) -> &'static str; 12] = [
             |m| m.label_cert_path(),
             |m| m.label_key_path(),
             |m| m.cert_path_required(),
             |m| m.key_path_required(),
             |m| m.listener_kept_disabled(),
-            |m| m.key_acl_cleanup(),
-            |m| m.confirm_acl_cleanup(),
             |m| m.label_dependencies(),
             |m| m.json_object_required(),
             |m| m.label_doc_id(),
@@ -1175,7 +1568,6 @@ mod tests {
             |m| m.label_metadata_json(),
             |m| m.label_text_fields(),
             |m| m.label_context_fields(),
-            |m| m.label_search_filter(),
         ];
         for text in fixed {
             assert_ne!(text(hu), text(en));
@@ -1183,12 +1575,6 @@ mod tests {
         assert_ne!(
             hu.edit_listener_details("web"),
             en.edit_listener_details("web")
-        );
-        assert_ne!(hu.acl_cleaned_up(1, 1, "x"), en.acl_cleaned_up(1, 1, "x"));
-        assert_eq!(en.acl_cleaned_up(0, 0, ""), "No orphan ACLs");
-        assert_eq!(
-            en.acl_cleaned_up(1, 2, "a, b"),
-            "1 of 2 orphan ACL(s) deleted: a, b"
         );
     }
 
@@ -1321,8 +1707,8 @@ mod tests {
             |m| m.result_error(),
             |m| m.script_result_placeholder(),
             |m| m.no_version_history(),
-            |m| m.current_marker(),
             |m| m.code_preview_title(),
+            |m| m.key_version_number(),
             |m| m.rag_title(),
             |m| m.tab_import(),
             |m| m.tab_models(),
@@ -1408,6 +1794,71 @@ mod tests {
         assert_eq!(hu.run_count(12), "   12 futás");
     }
 
+    /// The fulltext options and the analysis are translated
+    #[test]
+    fn test_fulltext_option_texts_differ_between_the_languages() {
+        let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
+        let fixed: [fn(&dyn Messages) -> &'static str; 13] = [
+            |m| m.fulltext_all_fields(),
+            |m| m.fulltext_mode_or(),
+            |m| m.fulltext_mode_and(),
+            |m| m.fulltext_scope_document(),
+            |m| m.fulltext_scope_chunk(),
+            |m| m.key_match_mode(),
+            |m| m.key_match_scope(),
+            |m| m.key_highlight(),
+            |m| m.key_min_score(),
+            |m| m.label_min_score(),
+            |m| m.label_tokens(),
+            |m| m.label_stop_words_removed(),
+            |m| m.no_min_score(),
+        ];
+        for text in fixed {
+            assert_ne!(text(hu), text(en));
+        }
+        assert_ne!(hu.invalid_min_score("x"), en.invalid_min_score("x"));
+        assert_ne!(hu.analysis_title("bio"), en.analysis_title("bio"));
+        assert_eq!(
+            hu.analysis_settings("English", true, 2),
+            "Nyelv: English · ékezetek nélkül: igen · min. szóhossz: 2"
+        );
+        assert_eq!(
+            en.analysis_settings("None", false, 3),
+            "Language: None · accent folding: no · min word length: 3"
+        );
+        assert_eq!(en.qualified_documents(1), "1 document qualified");
+        assert_eq!(en.qualified_documents(2), "2 documents qualified");
+        assert_eq!(hu.qualified_documents(2), "2 dokumentum felelt meg");
+    }
+
+    /// The index create form's fulltext and fuzzy options are translated
+    #[test]
+    fn test_index_option_texts_differ_between_the_languages() {
+        let (hu, en): (&dyn Messages, &dyn Messages) = (&Hu, &En);
+        let fixed: [fn(&dyn Messages) -> &'static str; 6] = [
+            |m| m.max_vectors_hint(),
+            |m| m.label_language(),
+            |m| m.label_min_word_length(),
+            |m| m.label_accent_folding(),
+            |m| m.label_algorithm(),
+            |m| m.label_threshold(),
+        ];
+        for text in fixed {
+            assert_ne!(text(hu), text(en));
+        }
+        assert_ne!(hu.invalid_threshold("2"), en.invalid_threshold("2"));
+        assert_ne!(hu.fuzzy_title(), en.fuzzy_title());
+        assert_ne!(hu.no_fuzzy_index(), en.no_fuzzy_index());
+        assert_eq!(
+            hu.fuzzy_index_default("jarowinkler", 0.8),
+            "az indexé (jarowinkler, 0.8)"
+        );
+        assert_eq!(
+            en.fuzzy_index_default("jarowinkler", 0.8),
+            "the index's (jarowinkler, 0.8)"
+        );
+    }
+
     /// The ACL modal's texts are translated (it was English only); the
     /// principal types and permission names stay, they are the server's
     #[test]
@@ -1490,10 +1941,7 @@ mod tests {
             assert_ne!(text(hu), text(en));
         }
         assert_eq!(en.acl_saved("users", 1), "ACL for \"users\" saved (1 rule)");
-        assert_eq!(
-            hu.api_key_created("ci", Some("/k.txt")),
-            "A(z) „ci” API-kulcs létrehozva, mentve ide: /k.txt"
-        );
+        assert_eq!(hu.api_key_created("ci"), "A(z) „ci” API-kulcs létrehozva");
         assert_eq!(
             en.listener_created("web", true, "Restart."),
             "Listener \"web\" replaced. Restart."

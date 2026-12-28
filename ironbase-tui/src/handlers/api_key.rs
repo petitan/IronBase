@@ -59,13 +59,13 @@ pub(crate) async fn handle_api_key_key_async(app: &mut App, key: KeyCode, modifi
             KeyCode::Up | KeyCode::Char('k') => {
                 open_state!(app, ApiKey).select_prev();
             }
-            KeyCode::Char('n') if open_state!(app, ApiKey).has_admin_key() => {
+            KeyCode::Char('n') if open_state!(app, ApiKey).can_admin() => {
                 open_state!(app, ApiKey).start_create();
             }
-            KeyCode::Char('r') if open_state!(app, ApiKey).has_admin_key() => {
+            KeyCode::Char('r') if open_state!(app, ApiKey).can_admin() => {
                 open_state!(app, ApiKey).start_revoke();
             }
-            KeyCode::Char('d') if open_state!(app, ApiKey).has_admin_key() => {
+            KeyCode::Char('d') if open_state!(app, ApiKey).can_admin() => {
                 open_state!(app, ApiKey).start_delete();
             }
             KeyCode::Char('c') => {
@@ -91,7 +91,7 @@ pub(crate) async fn handle_api_key_key_async(app: &mut App, key: KeyCode, modifi
                     return;
                 }
 
-                if let Some(ref admin_key) = open_state!(app, ApiKey).admin_key.clone() {
+                if let Some(ref admin_key) = open_state!(app, ApiKey).usable_admin_key() {
                     if let Some(ref db) = app.db {
                         let args = AdminApiKeyCreateParams {
                             name: name.clone(),
@@ -100,64 +100,12 @@ pub(crate) async fn handle_api_key_key_async(app: &mut App, key: KeyCode, modifi
                         match db.call::<AdminApikeyCreate>(&args).await {
                             Ok(created) => {
                                 let key = created.key.as_str();
-                                let mut saved_path: Option<String> = None;
                                 // The TUI holds the new key from here: masked in the log
                                 crate::logging::register_secret(key);
+                                // Shown once in the modal (and `c` copies it); never
+                                // written to a file, where it would outlive the session
                                 open_state!(app, ApiKey).new_key = Some(key.to_string());
-                                // Save key to config directory for easy copying
-                                if let Some(config_dir) = dirs::config_dir() {
-                                    let tui_dir = config_dir.join("ironbase-tui");
-                                    let _ = std::fs::create_dir_all(&tui_dir);
-                                    let key_file = tui_dir.join("new_key.txt");
-
-                                    // Write file with restrictive permissions from the start
-                                    let write_result = {
-                                        #[cfg(unix)]
-                                        {
-                                            use std::fs::OpenOptions;
-                                            use std::io::Write;
-                                            use std::os::unix::fs::OpenOptionsExt;
-                                            OpenOptions::new()
-                                                .write(true)
-                                                .create(true)
-                                                .truncate(true)
-                                                .mode(0o600)
-                                                .open(&key_file)
-                                                .and_then(|mut f| {
-                                                    f.write_all(format!("{}\n", key).as_bytes())
-                                                })
-                                        }
-                                        #[cfg(not(unix))]
-                                        {
-                                            std::fs::write(&key_file, format!("{}\n", key))
-                                        }
-                                    };
-
-                                    if write_result.is_ok() {
-                                        saved_path = Some(key_file.display().to_string());
-
-                                        #[cfg(windows)]
-                                        {
-                                            // Use icacls to set owner-only permissions
-                                            use std::os::windows::process::CommandExt;
-                                            if let Some(path_str) = key_file.to_str() {
-                                                if let Ok(username) = std::env::var("USERNAME") {
-                                                    // Quote the path for spaces
-                                                    let _ = std::process::Command::new("icacls")
-                                                        .args([
-                                                            &format!("\"{}\"", path_str),
-                                                            "/inheritance:r",
-                                                            "/grant:r",
-                                                            &format!("\"{}\":F", username),
-                                                        ])
-                                                        .creation_flags(0x08000000) // CREATE_NO_WINDOW
-                                                        .output();
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                let msg = t().api_key_created(&name, saved_path.as_deref());
+                                let msg = t().api_key_created(&name);
                                 open_state!(app, ApiKey).set_success(msg);
                                 open_state!(app, ApiKey).mode = ApiKeyModalMode::List;
                                 open_state!(app, ApiKey).input.clear();
@@ -185,7 +133,7 @@ pub(crate) async fn handle_api_key_key_async(app: &mut App, key: KeyCode, modifi
                     let id = selected.id;
                     let name = selected.name.clone();
 
-                    if let Some(ref admin_key) = open_state!(app, ApiKey).admin_key.clone() {
+                    if let Some(ref admin_key) = open_state!(app, ApiKey).usable_admin_key() {
                         if let Some(ref db) = app.db {
                             let args = AdminApiKeyIdParams {
                                 id,

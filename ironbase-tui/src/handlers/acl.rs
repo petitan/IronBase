@@ -42,6 +42,23 @@ async fn refresh_acls(app: &mut App) {
     }
 }
 
+/// Delete the rules of collections that no longer exist (`acl_cleanup`),
+/// confirmed; the ACL modal (given back by the dialog) shows the outcome
+pub(crate) async fn do_acl_cleanup(app: &mut App) {
+    let Some(ref db) = app.db else { return };
+    match db.call::<AclCleanup>(&NoParams {}).await {
+        Ok(cleaned) => {
+            open_state!(app, Acl).set_success(t().acl_cleanup_done(
+                cleaned.orphans_found,
+                cleaned.orphans_deleted,
+                &cleaned.collections,
+            ));
+            refresh_acls(app).await;
+        }
+        Err(e) => open_state!(app, Acl).set_error(t().failed(Op::Delete, &e)),
+    }
+}
+
 /// ACL modal key handler
 pub(crate) async fn handle_acl_key_async(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
     use crate::modals::acl::{AclModalMode, EditField};
@@ -67,37 +84,7 @@ pub(crate) async fn handle_acl_key_async(app: &mut App, key: KeyCode, modifiers:
                 open_state!(app, Acl).start_delete();
             }
             KeyCode::Char('c') if open_state!(app, Acl).is_localhost => {
-                open_state!(app, Acl).start_cleanup();
-            }
-            _ => {}
-        },
-        AclModalMode::ConfirmCleanup => match key {
-            KeyCode::Esc | KeyCode::Char('n') => {
-                open_state!(app, Acl).cancel_delete();
-            }
-            KeyCode::Char('y') => {
-                let Some(ref db) = app.db else { return };
-                match db.call::<AclCleanup>(&NoParams {}).await {
-                    Ok(response) => {
-                        let message = t().acl_cleaned_up(
-                            response.orphans_deleted,
-                            response.orphans_found,
-                            &response.collections.join(", "),
-                        );
-                        // A deletion that failed leaves its ACL in place
-                        if response.orphans_deleted < response.orphans_found {
-                            open_state!(app, Acl).set_error(message);
-                        } else {
-                            open_state!(app, Acl).set_success(message);
-                        }
-                        open_state!(app, Acl).mode = AclModalMode::List;
-                        refresh_acls(app).await;
-                    }
-                    Err(e) => {
-                        open_state!(app, Acl).set_error(t().failed(Op::Delete, &e));
-                        open_state!(app, Acl).cancel_delete();
-                    }
-                }
+                app.open_confirm(crate::modals::confirm::ConfirmState::acl_cleanup());
             }
             _ => {}
         },

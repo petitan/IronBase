@@ -42,6 +42,46 @@ out: {"documents":[],"count":0,"total":0}
 in:  {"collection":"nope"}
 err: CollectionNotFound Collection 'nope' not found
 
+## find_with_hint / index hint
+in:  {"collection":"users","query":{"age":{"$gte":25}},"hint":"users_age"}
+out: {"documents":[{"_id":1,"address":{"geo":{"lat":47.68,"lon":17.63},"zip":"9021"},"age":30,"bio":"Rust fejlesztő és király","city":"Győr","email":"almos@example.hu","emb":[0.1,0.2,0.3],"name":"Álmos","nick":null,"tags":["rust","db"]},{"_id":2,"address":{"zip":"7621"},"age":25,"bio":"Adatbázis szakértő","city":"Pécs","email":"bea@example.com","emb":[0.3,0.2,0.1],"name":"Bea","nick":"B","tags":[]},{"_id":3,"address":null,"age":41,"bio":"Király a backendben","city":"Győr","email":"csaba@example.com","emb":[0.0,1.0,0.0],"name":"Csaba","tags":["go"]},{"_id":4,"age":25.5,"email":"dora@example.com","meta":{"active":true,"note":"ünnep"},"name":"Dóra","scores":[1,2.5,-3]}],"count":4}
+
+## find_with_hint / compound hint
+in:  {"collection":"users","query":{"city":"Győr"},"hint":"users_city_age"}
+out: {"documents":[{"_id":1,"address":{"geo":{"lat":47.68,"lon":17.63},"zip":"9021"},"age":30,"bio":"Rust fejlesztő és király","city":"Győr","email":"almos@example.hu","emb":[0.1,0.2,0.3],"name":"Álmos","nick":null,"tags":["rust","db"]},{"_id":3,"address":null,"age":41,"bio":"Király a backendben","city":"Győr","email":"csaba@example.com","emb":[0.0,1.0,0.0],"name":"Csaba","tags":["go"]}],"count":2}
+
+## find_with_hint / sort skip limit
+in:  {"collection":"users","query":{},"hint":"users_age","sort":{"age":-1},"skip":1,"limit":2}
+out: {"documents":[{"_id":1,"address":{"geo":{"lat":47.68,"lon":17.63},"zip":"9021"},"age":30,"bio":"Rust fejlesztő és király","city":"Győr","email":"almos@example.hu","emb":[0.1,0.2,0.3],"name":"Álmos","nick":null,"tags":["rust","db"]},{"_id":4,"age":25.5,"email":"dora@example.com","meta":{"active":true,"note":"ünnep"},"name":"Dóra","scores":[1,2.5,-3]}],"count":2}
+
+## find_with_hint / projection
+in:  {"collection":"users","query":{"age":30},"hint":"users_age","projection":{"name":1,"_id":0}}
+out: {"documents":[{"name":"Álmos"}],"count":1}
+
+## find_with_hint / filter alias
+in:  {"collection":"users","filter":{"age":25},"hint":"users_age"}
+out: {"documents":[{"_id":2,"address":{"zip":"7621"},"age":25,"bio":"Adatbázis szakértő","city":"Pécs","email":"bea@example.com","emb":[0.3,0.2,0.1],"name":"Bea","nick":"B","tags":[]}],"count":1}
+
+## find_with_hint / no match
+in:  {"collection":"users","query":{"age":{"$gt":100}},"hint":"users_age"}
+out: {"documents":[],"count":0}
+
+## find_with_hint / unknown index
+in:  {"collection":"users","query":{},"hint":"users_nope"}
+err: IndexError Index 'users_nope' not found (hint)
+
+## find_with_hint / empty collection
+in:  {"collection":"empty","query":{},"hint":"empty_id"}
+out: {"documents":[],"count":0}
+
+## find_with_hint / missing collection
+in:  {"collection":"nope","query":{},"hint":"users_age"}
+err: CollectionNotFound Collection 'nope' not found
+
+## find_with_hint / missing hint param
+in:  {"collection":"users","query":{}}
+err: InvalidParams missing field `hint`
+
 ## count / all
 in:  {"collection":"users"}
 out: {"count":4}
@@ -57,6 +97,90 @@ out: {"count":0}
 ## count / missing collection
 in:  {"collection":"nope"}
 err: CollectionNotFound Collection 'nope' not found
+
+## aggregate / match project sort
+in:  {"collection":"users","pipeline":[{"$match":{"city":"Győr"}},{"$project":{"name":1,"_id":0}},{"$sort":{"name":1}}]}
+out: {"results":[{"name":"Csaba"},{"name":"Álmos"}],"count":2}
+
+## aggregate / group count sorted
+in:  {"collection":"users","pipeline":[{"$group":{"_id":"$city","n":{"$sum":1}}},{"$sort":{"_id":1}}]}
+out: {"results":[{"_id":null,"n":1},{"_id":"Győr","n":2},{"_id":"Pécs","n":1}],"count":3}
+
+## aggregate / sort limit
+in:  {"collection":"users","pipeline":[{"$sort":{"age":-1}},{"$limit":2},{"$project":{"name":1}}]}
+out: {"results":[{"_id":3,"name":"Csaba"},{"_id":1,"name":"Álmos"}],"count":2}
+
+## aggregate / empty pipeline
+in:  {"collection":"users","pipeline":[]}
+err: AggregationError Pipeline cannot be empty
+
+## aggregate / empty collection
+in:  {"collection":"empty","pipeline":[{"$match":{}}]}
+out: {"results":[],"count":0}
+
+## aggregate / unknown stage
+in:  {"collection":"users","pipeline":[{"$foo":{}}]}
+err: AggregationError Unknown pipeline stage: $foo
+
+## aggregate / pipeline not an array
+in:  {"collection":"users","pipeline":{"$match":{}}}
+err: InvalidParams invalid type: map, expected a sequence
+
+## aggregate / missing collection
+in:  {"collection":"nope","pipeline":[]}
+err: CollectionNotFound Collection 'nope' not found
+
+## distinct / indexed field
+in:  {"collection":"users","field":"city"}
+out: {"values":["Győr","Pécs"],"count":2}
+
+## distinct / array elements
+in:  {"collection":"users","field":"tags"}
+out: {"values":["rust","db","go"],"count":3}
+
+## distinct / nested field
+in:  {"collection":"users","field":"address.zip"}
+out: {"values":["9021","7621"],"count":2}
+
+## distinct / mixed numbers
+in:  {"collection":"users","field":"age"}
+out: {"values":[25,30,41,25.5],"count":4}
+
+## distinct / null and missing
+in:  {"collection":"users","field":"nick"}
+out: {"values":[null,"B"],"count":2}
+
+## distinct / filtered
+in:  {"collection":"users","field":"name","query":{"city":"Győr"}}
+out: {"values":["Álmos","Csaba"],"count":2}
+
+## distinct / filter alias
+in:  {"collection":"users","field":"name","filter":{"age":25}}
+out: {"values":["Bea"],"count":1}
+
+## distinct / limit
+in:  {"collection":"users","field":"name","limit":2}
+out: {"values":["Álmos","Bea"],"count":2}
+
+## distinct / limit zero
+in:  {"collection":"users","field":"name","limit":0}
+out: {"values":[],"count":0}
+
+## distinct / unknown field
+in:  {"collection":"users","field":"nope"}
+out: {"values":[],"count":0}
+
+## distinct / empty collection
+in:  {"collection":"empty","field":"x"}
+out: {"values":[],"count":0}
+
+## distinct / missing collection
+in:  {"collection":"nope","field":"x"}
+err: CollectionNotFound Collection 'nope' not found
+
+## distinct / missing field param
+in:  {"collection":"users"}
+err: InvalidParams missing field `field`
 
 ## index_list / all types
 in:  {"collection":"users"}
@@ -621,6 +745,94 @@ err: CollectionNotFound Collection 'c2_missing' not found
 ## index_stats_refresh / missing collection param
 in:  {}
 err: InvalidParams missing field `collection`
+
+## schema_get / no schema
+in:  {"collection":"w"}
+out: {"schema":null}
+
+## schema_get / unknown collection
+in:  {"collection":"c2_missing"}
+err: CollectionNotFound Collection 'c2_missing' not found
+
+## schema_get / missing collection param
+in:  {}
+err: InvalidParams missing field `collection`
+
+## schema_set / nested schema
+in:  {"collection":"w","schema":{"type":"object","properties":{"name":{"type":"string"},"address":{"type":"object","properties":{"city":{"type":"string"}}}}}}
+out: {"success":true,"schema_set":true}
+
+## schema_get / nested schema
+in:  {"collection":"w"}
+out: {"schema":{"type":"object","properties":{"name":{"type":"string"},"address":{"type":"object","properties":{"city":{"type":"string"}}}}}}
+
+## schema_set / remove
+in:  {"collection":"w","schema":null}
+out: {"success":true,"schema_set":false}
+
+## schema_get / after remove
+in:  {"collection":"w"}
+out: {"schema":null}
+
+## schema_set / set again
+in:  {"collection":"w","schema":{"type":"object"}}
+out: {"success":true,"schema_set":true}
+
+## schema_set / omitted schema removes
+in:  {"collection":"w"}
+out: {"success":true,"schema_set":false}
+
+## schema_get / after the omitted schema
+in:  {"collection":"w"}
+out: {"schema":null}
+
+## schema_set / unknown collection creates it
+in:  {"collection":"c2_missing","schema":{"type":"object"}}
+out: {"success":true,"schema_set":true}
+
+## schema_set / not an object
+in:  {"collection":"w","schema":"x"}
+err: ValidationError Schema must be a JSON object
+
+## schema_set / unknown type
+in:  {"collection":"w","schema":{"type":"nope"}}
+err: ValidationError Only object schemas are supported
+
+## schema_set / missing collection param
+in:  {"schema":null}
+err: InvalidParams missing field `collection`
+
+## schema_get / after the failed sets
+in:  {"collection":"w"}
+out: {"schema":null}
+
+## schema_get / collection created by schema_set
+in:  {"collection":"c2_missing"}
+out: {"schema":{"type":"object"}}
+
+## collection_rename / renamed
+in:  {"old_collection":"w","new_collection":"w_renamed"}
+out: {"success":true,"old_collection":"w","new_collection":"w_renamed","acl_entries_migrated":0,"rag_config_migrated":0}
+
+## collection_rename / back
+in:  {"old_collection":"w_renamed","new_collection":"w"}
+out: {"success":true,"old_collection":"w_renamed","new_collection":"w","acl_entries_migrated":0,"rag_config_migrated":0}
+
+## collection_rename / missing source
+in:  {"old_collection":"nope","new_collection":"nope2"}
+err: CollectionNotFound Collection 'nope' not found
+
+## collection_rename / target exists
+in:  {"old_collection":"w","new_collection":"u"}
+err: ValidationError Collection 'u' already exists
+
+## collection_rename / empty new name
+in:  {"old_collection":"w","new_collection":""}
+err: InvalidParams Collection name cannot be empty
+
+## collection_rename / missing new name
+in:  {"old_collection":"w"}
+err: InvalidParams missing field `new_collection`
 
 ## insert_one / auto-embedded
 in:  {"collection":"kb","document":{"_id":10,"content":"hello"}}
@@ -1809,4 +2021,216 @@ out: {"success":true,"path":"<dir>/other.mlite","message":"Database opened"}
 ## db_open / reopen the open one
 in:  {"path":"<dir>/other.mlite"}
 err: InternalError Failed to open database: Database '<dir>/other.mlite' is locked by another process
+
+## db_checkpoint / after writes
+in:  {}
+out: {"success":true,"indexes_flushed":1,"wal_size_before":"7.45 KB","wal_size_after":"0 B","wal_size_before_bytes":7625,"wal_size_after_bytes":0,"wal_ops_cleared":0,"duration_ms":0}
+
+## db_checkpoint / nothing pending
+in:  {}
+out: {"success":true,"indexes_flushed":0,"wal_size_before":"0 B","wal_size_after":"0 B","wal_size_before_bytes":0,"wal_size_after_bytes":0,"wal_ops_cleared":0,"duration_ms":0}
+
+## db_compact / no job manager
+in:  {}
+err: InternalError Job manager not available
+
+## db_compact / started
+in:  {}
+out: {"status":"started","job_id":"job_1","message":"Compaction started in background. Use embed_job_status to check progress."}
+
+## transaction_status / idle
+in:  {}
+out: {"has_active_write_transaction":false,"write_lock_holder":null}
+
+## transaction_begin / begin
+in:  {}
+out: {"transaction_id":"2","message":"Transaction started. Use _tx operations with this ID. Only one write transaction can be active at a time."}
+
+## transaction_status / begun, no write yet
+in:  {}
+out: {"has_active_write_transaction":false,"write_lock_holder":null}
+
+## transaction_insert_one / insert
+in:  {"transaction_id":"2","collection":"t","document":{"_id":3,"a":3}}
+out: {"inserted_id":"3"}
+
+## transaction_insert_one / generated id
+in:  {"transaction_id":"2","collection":"t","document":{"a":4}}
+out: {"inserted_id":"4"}
+
+## transaction_update_one / update
+in:  {"transaction_id":"2","collection":"t","filter":{"_id":1},"update":{"$set":{"a":10}}}
+out: {"matched_count":1,"modified_count":1}
+
+## transaction_update_one / no match
+in:  {"transaction_id":"2","collection":"t","filter":{"_id":99},"update":{"$set":{"a":0}}}
+out: {"matched_count":0,"modified_count":0}
+
+## transaction_delete_one / delete
+in:  {"transaction_id":"2","collection":"t","filter":{"_id":2}}
+out: {"deleted_count":1}
+
+## transaction_delete_one / no match
+in:  {"transaction_id":"2","collection":"t","filter":{"_id":99}}
+out: {"deleted_count":0}
+
+## transaction_status / holding the write lock
+in:  {}
+out: {"has_active_write_transaction":true,"write_lock_holder":"2"}
+
+## transaction_commit / commit
+in:  {"transaction_id":"2"}
+out: {"success":true,"message":"Transaction committed successfully"}
+
+## transaction_commit / already ended
+in:  {"transaction_id":"2"}
+err: TransactionError Transaction 2 not found
+
+## transaction_rollback / malformed id
+in:  {"transaction_id":"x"}
+err: InvalidParams Invalid transaction_id format: 'x'
+
+## transaction_insert_one / ended transaction
+in:  {"transaction_id":"2","collection":"t","document":{"a":5}}
+err: TransactionError Transaction 2 not found
+
+## transaction_rollback / rollback
+in:  {"transaction_id":"4"}
+out: {"success":true,"message":"Transaction rolled back successfully"}
+
+## find / after commit and rollback
+in:  {"collection":"t","sort":{"_id":1}}
+out: {"documents":[{"_id":1,"a":10},{"_id":3,"a":3},{"_id":4,"a":4}],"count":3}
+
+## admin_collection_list / fresh
+in:  {"admin_key":"golden-admin"}
+out: {"collections":["_system.acl","_system.api_keys","_system.listeners","_system.script_versions","_system.scripts","users"],"count":6,"flags":{"_system.acl":{"is_system":true,"protected":true,"hidden":true},"_system.api_keys":{"is_system":true,"protected":true,"hidden":true},"_system.listeners":{"is_system":true,"protected":true,"hidden":true},"_system.script_versions":{"is_system":true,"protected":true,"hidden":true},"_system.scripts":{"is_system":true,"protected":true,"hidden":true},"users":{"is_system":false,"protected":false,"hidden":false}}}
+
+## admin_collection_create_system / new
+in:  {"collection":"_system.audit","admin_key":"golden-admin"}
+out: {"success":true,"collection":"_system.audit","flags":{"is_system":true,"protected":true,"hidden":false}}
+
+## admin_collection_create_system / existing
+in:  {"collection":"_system.audit","admin_key":"golden-admin"}
+err: ValidationError Collection '_system.audit' already exists
+
+## admin_collection_create_system / wrong admin key
+in:  {"collection":"_system.x","admin_key":"nope"}
+err: InvalidParams Admin authentication failed
+
+## admin_collection_create_system / missing collection param
+in:  {"admin_key":"golden-admin"}
+err: InvalidParams missing field `collection`
+
+## admin_collection_set_flags / one flag
+in:  {"collection":"users","hidden":true,"admin_key":"golden-admin"}
+out: {"success":true,"collection":"users","flags":{"is_system":null,"protected":null,"hidden":true}}
+
+## admin_collection_set_flags / every flag
+in:  {"collection":"_system.audit","is_system":false,"protected":false,"hidden":false,"admin_key":"golden-admin"}
+out: {"success":true,"collection":"_system.audit","flags":{"is_system":false,"protected":false,"hidden":false}}
+
+## admin_collection_set_flags / no flag
+in:  {"collection":"users","admin_key":"golden-admin"}
+out: {"success":true,"collection":"users","flags":{"is_system":null,"protected":null,"hidden":null}}
+
+## admin_collection_set_flags / missing collection
+in:  {"collection":"nope","hidden":true,"admin_key":"golden-admin"}
+err: CollectionNotFound Collection 'nope' not found
+
+## admin_collection_list / after flags
+in:  {"admin_key":"golden-admin"}
+out: {"collections":["_system.acl","_system.api_keys","_system.audit","_system.listeners","_system.script_versions","_system.scripts","users"],"count":7,"flags":{"_system.acl":{"is_system":true,"protected":true,"hidden":true},"_system.api_keys":{"is_system":true,"protected":true,"hidden":true},"_system.audit":{"is_system":false,"protected":false,"hidden":false},"_system.listeners":{"is_system":true,"protected":true,"hidden":true},"_system.script_versions":{"is_system":true,"protected":true,"hidden":true},"_system.scripts":{"is_system":true,"protected":true,"hidden":true},"users":{"is_system":false,"protected":false,"hidden":true}}}
+
+## collection_list / hidden one left out
+in:  {}
+out: {"collections":["_system.audit"]}
+
+## acl_set / on a hidden collection
+in:  {"collection":"users","rules":[{"principal":"anyone:x","permissions":"write"}]}
+err: InvalidParams Collection 'users' does not exist. Create it first before setting ACL.
+
+## acl_cleanup / beside a hidden collection
+in:  {}
+out: {"success":true,"orphans_found":0,"orphans_deleted":0,"collections":[]}
+
+## acl_get / of the hidden collection
+in:  {"collection":"users"}
+out: {"_id":1,"collection":"users","rules":[{"principal":{"type":"anyone"},"permissions":{"read":true,"write":false,"admin":false}}]}
+
+## admin_collection_set_flags / protect
+in:  {"collection":"users","protected":true,"admin_key":"golden-admin"}
+out: {"success":true,"collection":"users","flags":{"is_system":null,"protected":true,"hidden":null}}
+
+## collection_drop / protected
+in:  {"collection":"users"}
+err: InvalidParams Cannot drop protected collection 'users'
+
+## admin_collection_drop_protected / protected
+in:  {"collection":"users","admin_key":"golden-admin"}
+out: {"success":true,"dropped":"users"}
+
+## admin_collection_drop_protected / missing
+in:  {"collection":"users","admin_key":"golden-admin"}
+err: CollectionNotFound Collection 'users' not found
+
+## admin_collection_list / after drop
+in:  {"admin_key":"golden-admin"}
+out: {"collections":["_system.acl","_system.api_keys","_system.audit","_system.listeners","_system.script_versions","_system.scripts"],"count":6,"flags":{"_system.acl":{"is_system":true,"protected":true,"hidden":true},"_system.api_keys":{"is_system":true,"protected":true,"hidden":true},"_system.audit":{"is_system":false,"protected":false,"hidden":false},"_system.listeners":{"is_system":true,"protected":true,"hidden":true},"_system.script_versions":{"is_system":true,"protected":true,"hidden":true},"_system.scripts":{"is_system":true,"protected":true,"hidden":true}}}
+
+## resources/list / two collections and an ACL
+in:  {}
+out: {"resources":[{"uri":"ironbase://stats","name":"Database Statistics","description":"Overall database statistics and metrics","mimeType":"application/json"},{"uri":"ironbase://collections/empty","name":"empty","description":"Collection: empty","mimeType":"application/json"},{"uri":"ironbase://schemas/empty","name":"empty schema","description":"JSON Schema for collection empty","mimeType":"application/schema+json"},{"uri":"ironbase://indexes/empty","name":"empty indexes","description":"Index definitions for collection empty","mimeType":"application/json"},{"uri":"ironbase://collections/users","name":"users","description":"Collection: users","mimeType":"application/json"},{"uri":"ironbase://schemas/users","name":"users schema","description":"JSON Schema for collection users","mimeType":"application/schema+json"},{"uri":"ironbase://indexes/users","name":"users indexes","description":"Index definitions for collection users","mimeType":"application/json"}]}
+
+## resources/read / stats
+in:  {"uri":"ironbase://stats"}
+out: {"contents":[{"uri":"ironbase://stats","mimeType":"application/json","text":"<stats>"}]}
+
+## resources/read / collection
+in:  {"uri":"ironbase://collections/users"}
+out: {"contents":[{"uri":"ironbase://collections/users","mimeType":"application/json","text":"{\n  \"collection\": \"users\",\n  \"documentCount\": 1,\n  \"sampleDocument\": {\n    \"_id\": 1,\n    \"name\": \"Ádám\"\n  }\n}"}]}
+
+## resources/read / empty collection
+in:  {"uri":"ironbase://collections/empty"}
+out: {"contents":[{"uri":"ironbase://collections/empty","mimeType":"application/json","text":"{\n  \"collection\": \"empty\",\n  \"documentCount\": 0,\n  \"sampleDocument\": null\n}"}]}
+
+## resources/read / schema
+in:  {"uri":"ironbase://schemas/users"}
+out: {"contents":[{"uri":"ironbase://schemas/users","mimeType":"application/schema+json","text":"{\n  \"type\": \"object\",\n  \"required\": [\n    \"name\"\n  ]\n}"}]}
+
+## resources/read / no schema
+in:  {"uri":"ironbase://schemas/empty"}
+out: {"contents":[{"uri":"ironbase://schemas/empty","mimeType":"application/schema+json","text":"null"}]}
+
+## resources/read / indexes
+in:  {"uri":"ironbase://indexes/users"}
+out: {"contents":[{"uri":"ironbase://indexes/users","mimeType":"application/json","text":"[\n  \"users_id\",\n  \"users_name\"\n]"}]}
+
+## resources/read / missing collection
+in:  {"uri":"ironbase://collections/nope"}
+err: Collection 'nope' not found
+
+## resources/read / unknown type
+in:  {"uri":"ironbase://nope/users"}
+err: Unknown resource type in URI: ironbase://nope/users
+
+## resources/read / other scheme
+in:  {"uri":"http://stats"}
+err: Invalid resource URI: http://stats. Must start with ironbase://
+
+## prompts/list / every prompt
+in:  {}
+out: {"prompts":[{"name":"best-practices","description":"Guidelines for safe, efficient database operations to avoid context overflow.","arguments":[]},{"name":"discover-schema","description":"Analyze a collection's structure by examining sample documents","arguments":[{"name":"collection","description":"The collection name to analyze","required":true},{"name":"sample_size","description":"Number of documents to sample (default: 10)","required":false}]},{"name":"query-operators","description":"Reference guide for all IronBase query operators with examples","arguments":[]},{"name":"aggregation-guide","description":"Guide for building aggregation pipelines with $match, $group, $project, $sort","arguments":[]},{"name":"aggregation-limits","description":"Guide for aggregation memory limits and OOM prevention","arguments":[]},{"name":"query-examples","description":"Common query patterns and examples","arguments":[{"name":"category","description":"Query category: 'crud', 'aggregation', 'indexes', or 'all'","required":false}]},{"name":"date-query","description":"Help building date range queries from natural language","arguments":[{"name":"date_expression","description":"Natural language date expression","required":true},{"name":"date_field","description":"Name of the date field in documents","required":true}]},{"name":"wildcard-operator","description":"Guide for using $** recursive descent wildcard operator","arguments":[]},{"name":"schema-validation","description":"Guide for JSON schema validation on collections","arguments":[{"name":"collection","description":"The collection name","required":true}]},{"name":"index-optimization","description":"Guide for optimizing queries with indexes","arguments":[{"name":"collection","description":"The collection to analyze","required":true}]},{"name":"transaction-guide","description":"Guide for ACID transactions with begin, commit, rollback","arguments":[]},{"name":"rhai-scripting","description":"Guide for writing Rhai scripts","arguments":[]},{"name":"fuzzy-search","description":"Guide for fuzzy text search algorithms","arguments":[{"name":"field","description":"The field name to search","required":false}]},{"name":"fulltext-search","description":"Guide for full-text search with TF-IDF","arguments":[{"name":"language","description":"Language for stemming","required":false}]},{"name":"acl-guide","description":"Guide for Access Control Lists","arguments":[]},{"name":"database-admin","description":"Guide for database administration","arguments":[]},{"name":"security-guide","description":"Comprehensive security guide","arguments":[]},{"name":"listener-config","description":"Guide for HTTP/HTTPS listener configuration","arguments":[]}]}
+
+## prompts/get / string argument
+in:  {"name":"discover-schema","arguments":{"collection":"users","sample_size":"3"}}
+out: {"messages":[{"role":"user","content":{"type":"text","text":"Analyze the schema of the 'users' collection by sampling 3 documents.\n\nUse the 'find' tool to retrieve sample documents:\n```json\n{\n\"collection\": \"users\",\n\"query\": {},\n\"limit\": 3\n}\n```\n\nThen provide a summary including:\n1. All field names and their types\n2. Nested object structure\n3. Array fields and their element types\n4. Optional vs required fields (based on presence)\n5. Suggested indexes based on likely query patterns"}}]}
+
+## prompts/get / no argument
+in:  {"name":"discover-schema","arguments":{}}
+out: {"messages":[{"role":"user","content":{"type":"text","text":"Analyze the schema of the 'unknown' collection by sampling 10 documents.\n\nUse the 'find' tool to retrieve sample documents:\n```json\n{\n\"collection\": \"unknown\",\n\"query\": {},\n\"limit\": 10\n}\n```\n\nThen provide a summary including:\n1. All field names and their types\n2. Nested object structure\n3. Array fields and their element types\n4. Optional vs required fields (based on presence)\n5. Suggested indexes based on likely query patterns"}}]}
+
+## prompts/get / unknown
+in:  {"name":"nope","arguments":{}}
+err: Prompt 'nope' not found
 

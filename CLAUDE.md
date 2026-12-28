@@ -674,7 +674,8 @@ cd mcp-server && cargo build --release
 
 ```
 mcp-server/src/
-├── http_server/  # mod.rs, handler.rs, response.rs, state.rs, config.rs
+├── mcp_server.rs # rmcp ServerHandler (stdio + Streamable HTTP), IronBaseMcp
+├── http_server/  # mod.rs (mcp_router, listeners, TLS), config.rs, instructions.rs
 ├── jobs/         # manager.rs, types.rs
 └── tools/        # auto_embed.rs, hybrid.rs (retrieve_and_fuse), rag.rs
 # chunkolás: ironbase-core/src/chunking/ (`rag` feature), fusion: ironbase-core/src/search/hybrid/
@@ -688,6 +689,31 @@ Fixes: `PROGRAMDATA` · Tcpip dependency · `wait_hint=30s` · `collection_exist
 
 Telepítés: `mcp-server/docs/windows-service.md`
 </details>
+
+## TUI (`ironbase-tui/`, csomag: `tuti-tui`)
+
+Terminálos kliens az MCP szerverhez (ratatui 0.30, crossterm 0.29), HTTP-n vagy stdio-n (a TUI indítja a szervert).
+Felhasználói doksi: `ironbase-tui/README.md` (EN) és `ironbase-tui/docs/README_HU.md`; a fejlesztési terv
+és fázisai: [`docs/tui-plan.md`](docs/tui-plan.md).
+
+| Művelet | Parancs |
+|---------|---------|
+| Build | `cargo build --release -p tuti-tui` |
+| Tesztek | `cargo test -p tuti-tui` |
+| Futtatás | `tuti-tui --url http://127.0.0.1:8080` · `tuti-tui --server ./mcp-ironbase-server data.mlite` |
+| README billentyűlista | `UPDATE_README=1 cargo test -p tuti-tui readme` |
+
+| Szabály | Hol |
+|---------|-----|
+| Szerverhívás csak típusosan: `db.call::<T>()`, a típusok az `ironbase-mcp-types` crate-ben (a szerver is onnan re-exportál; aranyminta: `mcp-server/tests/response_wire_golden.rs`) | `src/db.rs`, `ironbase-mcp-types/` |
+| Minden szöveg a `Messages` traitből (`t()`), mindkét nyelven (`hu.rs`, `en.rs`); hibák az `Op` enummal | `src/i18n/` |
+| Billentyű csak a központi táblában; a súgó és a README blokkja ebből készül (`readme_keys.rs` teszt) | `src/keymap.rs` |
+| Ablak = `Modal`/`OpenModal` változat + állapot (`state/`) + kezelő (`handlers/`) + kirajzolás (`modals/`) | `src/state/types.rs` |
+| Szövegmező: `widgets::TextInput` / `TextArea`, bemenet a `widgets::Input`-on (billentyű + beillesztés) | `src/widgets/` |
+| Tesztek ál-szerverrel (`FakeServer`: `respond`/`fail`/`calls_to`) és `TestBackend` kirajzolással, magyar nyelven | `src/testing.rs`, `src/handlers/tests.rs` |
+| Admin kulcs (`IRONBASE_ADMIN_KEY`) csak loopback/stdio kapcsolaton megy el | `src/app.rs` |
+
+Élő próba tmuxban: az `Esc`-et külön, késleltetéssel küldd — az utána gyorsan jövő billentyűt a terminál Alt+billentyűnek olvassa.
 
 ## Server Kezelés
 

@@ -121,6 +121,33 @@ mod tests {
         }
     }
 
+    /// `distinct` declares every argument the server accepts (`limit` was
+    /// accepted but missing from the schema)
+    #[test]
+    fn test_distinct_schema_declares_its_params() {
+        let params = serde_json::to_value(ironbase_mcp_types::params::DistinctParams {
+            collection: "c".into(),
+            field: "f".into(),
+            query: serde_json::json!({}),
+            limit: Some(1),
+        })
+        .unwrap();
+        let tools_json = get_all_tools_json();
+        let distinct = tools_json["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "distinct")
+            .unwrap();
+        let properties = distinct["inputSchema"]["properties"].as_object().unwrap();
+        for key in params.as_object().unwrap().keys() {
+            assert!(
+                properties.contains_key(key),
+                "distinct schema lacks `{key}`"
+            );
+        }
+    }
+
     #[test]
     fn test_tool_count() {
         let tools_json = get_all_tools_json();
@@ -162,23 +189,16 @@ mod tests {
             assert!(markers.insert(*name), "Duplicate Tool::NAME '{}'", name);
         }
 
-        // No marker yet: tools without arguments (except collection_list,
-        // db_stats, the embedding model / cache tools, acl_list, acl_cleanup
-        // and listener_list, which take `NoParams`).
-        let mut without_marker: Vec<&str> = registered
+        // Every registered tool has a marker
+        let without_marker: Vec<&str> = registered
             .iter()
             .copied()
             .filter(|name| !markers.contains(name))
             .collect();
-        without_marker.sort_unstable();
-        assert_eq!(
-            without_marker,
-            [
-                "db_checkpoint",
-                "db_compact",
-                "transaction_begin",
-                "transaction_status",
-            ]
+        assert!(
+            without_marker.is_empty(),
+            "Tools without a marker: {:?}",
+            without_marker
         );
     }
 

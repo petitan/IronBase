@@ -4,7 +4,11 @@
 
 use crate::adapter::IronBaseAdapter;
 use crate::error::{McpError, Result};
-use serde_json::{json, Value};
+use ironbase_mcp_types::responses::{
+    DeleteResponse, TransactionBeginResponse, TransactionEndResponse, TransactionInsertOneResponse,
+    TransactionStatusResponse, TransactionUpdateOneResponse,
+};
+use serde_json::Value;
 use std::sync::Arc;
 
 use super::helpers::{parse_transaction_id_str, validate_collection_name};
@@ -32,30 +36,30 @@ pub fn dispatch(name: &str, params: Value, adapter: &Arc<IronBaseAdapter>) -> Re
 
 fn handle_begin_transaction(adapter: &Arc<IronBaseAdapter>) -> Result<Value> {
     let tx_id = adapter.begin_transaction();
-    Ok(json!({
-        "transaction_id": tx_id.to_string(),
-        "message": "Transaction started. Use _tx operations with this ID. Only one write transaction can be active at a time."
-    }))
+    Ok(serde_json::to_value(TransactionBeginResponse {
+        transaction_id: tx_id.to_string(),
+        message: "Transaction started. Use _tx operations with this ID. Only one write transaction can be active at a time.".to_string(),
+    })?)
 }
 
 fn handle_commit_transaction(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Value> {
     let p: TransactionIdParams = TransactionIdParams::parse(params)?;
     let tx_id = parse_transaction_id_str(&p.transaction_id)?;
     adapter.commit_transaction(tx_id)?;
-    Ok(json!({
-        "success": true,
-        "message": "Transaction committed successfully"
-    }))
+    Ok(serde_json::to_value(TransactionEndResponse {
+        success: true,
+        message: "Transaction committed successfully".to_string(),
+    })?)
 }
 
 fn handle_rollback_transaction(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Value> {
     let p: TransactionIdParams = TransactionIdParams::parse(params)?;
     let tx_id = parse_transaction_id_str(&p.transaction_id)?;
     adapter.rollback_transaction(tx_id)?;
-    Ok(json!({
-        "success": true,
-        "message": "Transaction rolled back successfully"
-    }))
+    Ok(serde_json::to_value(TransactionEndResponse {
+        success: true,
+        message: "Transaction rolled back successfully".to_string(),
+    })?)
 }
 
 fn handle_insert_one_tx(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Value> {
@@ -67,8 +71,10 @@ fn handle_insert_one_tx(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result
         return Err(McpError::invalid_params("document must be a JSON object"));
     }
 
-    let id = adapter.insert_one_tx(&p.collection, p.document, tx_id)?;
-    Ok(json!({"inserted_id": id}))
+    let inserted_id = adapter.insert_one_tx(&p.collection, p.document, tx_id)?;
+    Ok(serde_json::to_value(TransactionInsertOneResponse {
+        inserted_id,
+    })?)
 }
 
 fn handle_update_one_tx(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Value> {
@@ -84,10 +90,10 @@ fn handle_update_one_tx(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result
     }
 
     let result = adapter.update_one_tx(&p.collection, p.filter, p.update, tx_id)?;
-    Ok(json!({
-        "matched_count": result.matched_count,
-        "modified_count": result.modified_count
-    }))
+    Ok(serde_json::to_value(TransactionUpdateOneResponse {
+        matched_count: result.matched_count,
+        modified_count: result.modified_count,
+    })?)
 }
 
 fn handle_delete_one_tx(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result<Value> {
@@ -99,14 +105,14 @@ fn handle_delete_one_tx(params: Value, adapter: &Arc<IronBaseAdapter>) -> Result
         return Err(McpError::invalid_params("filter must be a JSON object"));
     }
 
-    let count = adapter.delete_one_tx(&p.collection, p.filter, tx_id)?;
-    Ok(json!({"deleted_count": count}))
+    let deleted_count = adapter.delete_one_tx(&p.collection, p.filter, tx_id)?;
+    Ok(serde_json::to_value(DeleteResponse { deleted_count })?)
 }
 
 fn handle_transaction_status(adapter: &Arc<IronBaseAdapter>) -> Result<Value> {
     let holder = adapter.get_write_lock_holder();
-    Ok(json!({
-        "has_active_write_transaction": holder.is_some(),
-        "write_lock_holder": holder.map(|id| id.to_string())
-    }))
+    Ok(serde_json::to_value(TransactionStatusResponse {
+        has_active_write_transaction: holder.is_some(),
+        write_lock_holder: holder.map(|id| id.to_string()),
+    })?)
 }

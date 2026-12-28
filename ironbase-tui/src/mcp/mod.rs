@@ -1,14 +1,11 @@
 //! MCP (Model Context Protocol) client module for IronBase TUI
 //!
-//! This module provides async communication with an IronBase MCP server,
-//! supporting both HTTP and stdio transport modes.
+//! The protocol is the official Rust SDK's (`rmcp`): the client speaks
+//! MCP 2026-07-28 to an IronBase server over Streamable HTTP or over the
+//! stdio of a server process it starts.
 
 mod client;
 mod error;
-mod protocol;
-mod transport;
 
 pub use client::McpClient;
 pub use error::{McpError, McpResult};
-pub use protocol::{JsonRpcRequest, JsonRpcResponse};
-pub use transport::Transport;

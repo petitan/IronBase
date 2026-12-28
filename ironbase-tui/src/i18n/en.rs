@@ -2,6 +2,7 @@
 
 use super::{Messages, Op, ToolCategory};
 use crate::keymap::{Action, Section};
+use crate::state::admin::CollectionFlag;
 use crate::state::filter::{FilterOperator, SortDirection, ValueType};
 use crate::state::query::QueryTemplate;
 use std::fmt::Display;
@@ -83,12 +84,13 @@ impl Messages for En {
     fn no_indexes(&self) -> &'static str {
         "No indexes"
     }
-    fn documents_title(&self, page: usize, pages: usize, filtered: bool) -> String {
+    fn documents_title(&self, page: usize, pages: Option<usize>, filtered: bool) -> String {
         let filter = if filtered {
             " [FILTERED – Esc: clear filter]"
         } else {
             ""
         };
+        let pages = pages.map_or("?".to_string(), |p| p.to_string());
         format!(" Documents (page {page}/{pages}){filter} ")
     }
     fn no_documents(&self) -> &'static str {
@@ -134,6 +136,7 @@ impl Messages for En {
             Op::LoadScripts => "Loading the script list",
             Op::LoadScript => "Loading the script",
             Op::LoadHistory => "Loading the history",
+            Op::LoadScriptVersion => "Loading the script version",
             Op::LoadJobs => "Loading the jobs",
             Op::LoadStatistics => "Loading the statistics",
             Op::LoadIndexes => "Loading the indexes",
@@ -158,10 +161,17 @@ impl Messages for En {
             Op::LoadModels => "Loading the models",
             Op::LoadAutoEmbedStatus => "Loading the auto-embed status",
             Op::LoadFulltextIndexes => "Loading the full-text indexes",
+            Op::LoadFuzzyIndexes => "Loading the fuzzy indexes",
+            Op::LoadDocumentChunks => "Loading the document's chunks",
             Op::LoadCollections => "Loading the collections",
             Op::ReloadList => "Reloading the list",
             Op::Connect => "Connecting",
             Op::CheckUpdate => "Checking for updates",
+            Op::Rename => "Renaming",
+            Op::Begin => "Beginning the transaction",
+            Op::Commit => "The commit",
+            Op::Read => "Reading",
+            Op::SetFlags => "Setting the flag",
         };
         format!("{op} failed: {error}")
     }
@@ -220,6 +230,12 @@ impl Messages for En {
     }
     fn collection_created(&self, name: &str) -> String {
         format!("Collection created: {name}")
+    }
+    fn collection_renamed(&self, from: &str, to: &str) -> String {
+        format!("Collection renamed: {from} → {to}")
+    }
+    fn name_unchanged(&self) -> &'static str {
+        "The new name is the same as the old one"
     }
     fn collection_dropped(&self, name: &str) -> String {
         format!("Collection dropped: {name}")
@@ -333,6 +349,9 @@ impl Messages for En {
     fn script_saved(&self, version: u32) -> String {
         format!("Script saved (v{version})")
     }
+    fn script_tags_saved(&self, version: u32) -> String {
+        format!("Tags saved (still v{version}, no new version)")
+    }
     fn script_deleted(&self, name: &str) -> String {
         format!("Script deleted: {name}")
     }
@@ -354,6 +373,9 @@ impl Messages for En {
     }
     fn key_create(&self) -> &'static str {
         "Create"
+    }
+    fn key_rename(&self) -> &'static str {
+        "Rename"
     }
     fn key_search(&self) -> &'static str {
         "Search"
@@ -414,6 +436,134 @@ impl Messages for En {
     }
     fn new_collection_title(&self) -> &'static str {
         "New collection"
+    }
+    fn rename_collection_title(&self, name: &str) -> String {
+        format!("Rename collection: {name}")
+    }
+    fn distinct_title(&self, collection: &str) -> String {
+        format!("Distinct values: {collection}")
+    }
+    fn distinct_filter(&self, filter: &str) -> String {
+        format!("Filter: {filter}")
+    }
+    fn distinct_no_filter(&self) -> &'static str {
+        "No filter: every document"
+    }
+    fn distinct_hint(&self) -> &'static str {
+        "A dotted field name works too (address.city)"
+    }
+    fn bulk_title(&self, collection: &str) -> String {
+        format!("Bulk write: {collection}")
+    }
+    fn bulk_op(&self, op: crate::state::BulkOp) -> &'static str {
+        match op {
+            crate::state::BulkOp::Update => "Update (update_many)",
+            crate::state::BulkOp::Delete => "Delete (delete_many)",
+            crate::state::BulkOp::Insert => "Insert (insert_many)",
+        }
+    }
+    fn bulk_hint(&self) -> &'static str {
+        "^S first counts the documents it changes, and writes only after you confirm"
+    }
+    fn bulk_delete_hint(&self) -> &'static str {
+        "Every document that matches the filter is deleted. An empty filter: every document of the collection."
+    }
+    fn bulk_every_document(&self) -> &'static str {
+        "(empty: every document)"
+    }
+    fn bulk_nothing_matches(&self) -> &'static str {
+        "No document matches the filter – nothing to write"
+    }
+    fn bulk_updated(&self, matched: u64, modified: u64) -> String {
+        format!("{matched} matched, {modified} modified")
+    }
+    fn bulk_deleted(&self, count: u64) -> String {
+        match count {
+            1 => "1 document deleted".to_string(),
+            n => format!("{n} documents deleted"),
+        }
+    }
+    fn bulk_inserted(&self, count: usize) -> String {
+        match count {
+            1 => "1 document inserted".to_string(),
+            n => format!("{n} documents inserted"),
+        }
+    }
+    fn bulk_vector_stale(&self, error: &dyn Display) -> String {
+        format!("Written, but re-embedding failed (the vectors are stale): {error}")
+    }
+    fn confirm_bulk_title(&self) -> &'static str {
+        "Confirm bulk write"
+    }
+    fn confirm_bulk_write(
+        &self,
+        collection: &str,
+        write: &crate::state::BulkWrite,
+        count: u64,
+    ) -> String {
+        use crate::state::BulkWrite;
+        let documents = |n: u64| match n {
+            1 => "1 document".to_string(),
+            n => format!("{n} documents"),
+        };
+        match write {
+            BulkWrite::UpdateMany { .. } => {
+                format!("{collection}: {} will be updated (update_many).", documents(count))
+            }
+            BulkWrite::Upsert { .. } if count == 0 => format!(
+                "{collection}: no document matches the filter, a new document will be inserted (upsert)."
+            ),
+            BulkWrite::Upsert { .. } => format!(
+                "{collection}: of {} matching, only the first will be updated (update_one, upsert).",
+                documents(count)
+            ),
+            BulkWrite::DeleteMany { .. } => format!(
+                "{collection}: {} will be deleted (delete_many). This cannot be undone!",
+                documents(count)
+            ),
+            BulkWrite::InsertMany { .. } => {
+                format!("{collection}: {} will be inserted (insert_many).", documents(count))
+            }
+        }
+    }
+    fn key_preview(&self) -> &'static str {
+        "Preview"
+    }
+    fn key_operation(&self) -> &'static str {
+        "Operation"
+    }
+    fn label_operation(&self) -> &'static str {
+        "Operation"
+    }
+    fn label_filter(&self) -> &'static str {
+        "Filter"
+    }
+    fn label_update(&self) -> &'static str {
+        "Update"
+    }
+    fn label_documents(&self) -> &'static str {
+        "Documents (JSON array)"
+    }
+    fn documents_must_be_array(&self) -> &'static str {
+        "The documents must be a non-empty JSON array: [{...}, {...}]"
+    }
+    fn array_item_must_be_object(&self, position: usize) -> String {
+        format!("Item {position} is not a JSON object")
+    }
+    fn schema_title(&self, collection: &str) -> String {
+        format!("Schema: {collection}")
+    }
+    fn schema_hint(&self) -> &'static str {
+        "Empty text or null: remove the schema"
+    }
+    fn schema_conflict(&self) -> &'static str {
+        "The schema was changed meanwhile by another client – Ctrl+S again: overwrite"
+    }
+    fn schema_saved(&self, collection: &str) -> String {
+        format!("Schema saved: {collection}")
+    }
+    fn schema_removed(&self, collection: &str) -> String {
+        format!("Schema removed: {collection}")
     }
     fn collection_name_hint(&self) -> &'static str {
         "Enter a name (a-z, 0-9, _, -)"
@@ -534,6 +684,133 @@ impl Messages for En {
     fn searching(&self) -> &'static str {
         "Searching..."
     }
+    fn fulltext_all_fields(&self) -> &'static str {
+        "All fields"
+    }
+    fn fulltext_mode_or(&self) -> &'static str {
+        "any word (OR)"
+    }
+    fn fulltext_mode_and(&self) -> &'static str {
+        "every word (AND)"
+    }
+    fn fulltext_scope_document(&self) -> &'static str {
+        "within the document"
+    }
+    fn fulltext_scope_chunk(&self) -> &'static str {
+        "within one chunk"
+    }
+    fn key_match_mode(&self) -> &'static str {
+        "Mode"
+    }
+    fn key_match_scope(&self) -> &'static str {
+        "Scope"
+    }
+    fn key_highlight(&self) -> &'static str {
+        "Highlight"
+    }
+    fn key_min_score(&self) -> &'static str {
+        "Min score"
+    }
+    fn label_min_score(&self) -> &'static str {
+        "Min score"
+    }
+    fn label_tokens(&self) -> &'static str {
+        "Tokens"
+    }
+    fn label_stop_words_removed(&self) -> &'static str {
+        "Stop words removed"
+    }
+    fn no_min_score(&self) -> &'static str {
+        "none"
+    }
+    fn invalid_min_score(&self, text: &str) -> String {
+        format!("The minimum score is not a number: {text}")
+    }
+    fn analysis_title(&self, field: &str) -> String {
+        format!(" Analysis (as the {field} index tokenizes) ")
+    }
+    fn analysis_settings(
+        &self,
+        language: &str,
+        accent_folding: bool,
+        min_word_length: usize,
+    ) -> String {
+        let folding = if accent_folding { "yes" } else { "no" };
+        format!(
+            "Language: {language} · accent folding: {folding} · min word length: {min_word_length}"
+        )
+    }
+    fn label_language(&self) -> &'static str {
+        "Language"
+    }
+    fn label_min_word_length(&self) -> &'static str {
+        "Min word length"
+    }
+    fn label_accent_folding(&self) -> &'static str {
+        "Accent folding"
+    }
+    fn label_algorithm(&self) -> &'static str {
+        "Algorithm"
+    }
+    fn label_threshold(&self) -> &'static str {
+        "Threshold (0–1)"
+    }
+    fn invalid_threshold(&self, text: &str) -> String {
+        format!("The threshold must be a number from 0 to 1: {text}")
+    }
+    fn max_vectors_hint(&self) -> &'static str {
+        "100000 = derived from the RAM"
+    }
+    fn key_context_block(&self) -> &'static str {
+        "context block"
+    }
+    fn key_diagnostics(&self) -> &'static str {
+        "diagnostics"
+    }
+    fn key_whole_document(&self) -> &'static str {
+        "whole document"
+    }
+    fn no_string_doc_id(&self) -> &'static str {
+        "The selected document's doc_id is not a string: its chunks cannot be loaded"
+    }
+    fn document_chunks_title(&self, doc_id: &str, count: usize, merged: usize) -> String {
+        format!(" {doc_id}: {count} chunks ({merged} merged) ")
+    }
+    fn context_block_title(&self, documents: usize) -> String {
+        format!(" Context block ({documents} documents) ")
+    }
+    fn search_diagnostics(
+        &self,
+        stage: &str,
+        fusion: &str,
+        calibration: &str,
+        hyde: &str,
+        total_chunks: usize,
+    ) -> String {
+        format!(
+            "Diagnostics: stage {stage}, fusion {fusion}, calibration {calibration}, \
+             HyDE {hyde}, {total_chunks} chunks"
+        )
+    }
+    fn search_degraded(&self, reason: &str) -> String {
+        format!("Degraded search (BM25 only): {reason}")
+    }
+    fn fuzzy_title(&self) -> &'static str {
+        "Fuzzy (similarity) search"
+    }
+    fn no_fuzzy_index(&self) -> &'static str {
+        "No fuzzy index on this collection (index modal: a → x, Ctrl+T)"
+    }
+    fn fuzzy_index_default(&self, algorithm: &str, threshold: f64) -> String {
+        format!("the index's ({algorithm}, {threshold})")
+    }
+    fn qualified_documents(&self, count: usize) -> String {
+        if count == 1 {
+            "1 document qualified".to_string()
+        } else {
+            format!("{count} documents qualified")
+        }
+    }
     fn confirm_title(&self) -> &'static str {
         "Confirmation"
     }
@@ -600,6 +877,38 @@ impl Messages for En {
     }
     fn clear_button(&self) -> &'static str {
         "Clear"
+    }
+    fn confirm_switch_database_title(&self) -> &'static str {
+        "Switch the server's database"
+    }
+    fn confirm_switch_database(&self, path: &str, host: &str) -> String {
+        format!(
+            "The server {host} serves the database \"{path}\" from now on: the switch applies to every connected client, not only this TUI."
+        )
+    }
+    fn switch_button(&self) -> &'static str {
+        "Switch"
+    }
+    fn connect_title(&self) -> &'static str {
+        "Connect to a server"
+    }
+    fn key_connect(&self) -> &'static str {
+        "Connect"
+    }
+    fn label_insecure(&self) -> &'static str {
+        "Skip the TLS certificate check"
+    }
+    fn connect_hint(&self) -> &'static str {
+        "For this session only; the config file is not changed. If the connection fails, the old one stays."
+    }
+    fn connected_to(&self, host: &str) -> String {
+        format!("Connected: {host}")
+    }
+    fn url_required(&self) -> &'static str {
+        "Enter the server URL"
+    }
+    fn stdio_needs_db_path(&self) -> &'static str {
+        "Stdio mode needs a database path (e.g. ./data.mlite)"
     }
     fn confirm_cancel_job_title(&self) -> &'static str {
         "Cancel embed job"
@@ -686,6 +995,24 @@ impl Messages for En {
     }
     fn query_title(&self) -> &'static str {
         "Query builder"
+    }
+    fn aggregate_title(&self) -> &'static str {
+        "Aggregation (pipeline)"
+    }
+    fn pipeline_must_be_array(&self) -> &'static str {
+        "The pipeline must be a JSON array: [{\"$match\": ...}, ...]"
+    }
+    fn label_projection(&self) -> &'static str {
+        "Projection"
+    }
+    fn label_hint(&self) -> &'static str {
+        "Index hint"
+    }
+    fn option_must_be_object(&self, label: &str) -> String {
+        format!("{label}: must be a JSON object, e.g. {{\"field\": 1}}")
+    }
+    fn key_options(&self) -> &'static str {
+        "Options"
     }
     fn key_run(&self) -> &'static str {
         "Run"
@@ -866,6 +1193,10 @@ impl Messages for En {
             QueryTemplate::Regex => "Regex",
             QueryTemplate::And => "AND",
             QueryTemplate::Or => "OR",
+            QueryTemplate::MatchGroup => "$match + $group",
+            QueryTemplate::GroupCount => "Group and count",
+            QueryTemplate::SortLimit => "Sort and limit",
+            QueryTemplate::Project => "Select fields ($project)",
         }
     }
     fn tool_category(&self, category: ToolCategory) -> &'static str {
@@ -1023,7 +1354,7 @@ impl Messages for En {
         "Toggle metric"
     }
     fn label_dimension(&self) -> &'static str {
-        "Dimension (0 = auto)"
+        "Dimension"
     }
     fn label_distance_metric(&self) -> &'static str {
         "Distance metric [Space: change]"
@@ -1220,8 +1551,117 @@ impl Messages for En {
     fn no_version_history(&self) -> &'static str {
         "No version history."
     }
-    fn current_marker(&self) -> &'static str {
-        "(current)"
+    fn history_version_input(&self, current: u32, typed: usize) -> String {
+        let typed = if typed > 0 {
+            format!("v{typed}")
+        } else {
+            "_".to_string()
+        };
+        format!("Current: v{current}   Version number: {typed}")
+    }
+    fn key_version_number(&self) -> &'static str {
+        "Version number"
+    }
+    fn script_stats(
+        &self,
+        runs: u64,
+        last_success: Option<bool>,
+        avg_ms: f64,
+        total_ms: u64,
+    ) -> String {
+        let last = match last_success {
+            Some(true) => "succeeded",
+            Some(false) => "failed",
+            None => "—",
+        };
+        format!("{runs} runs · last: {last} · average {avg_ms:.1} ms · total {total_ms} ms")
+    }
+    fn admin_collections_title(&self) -> &'static str {
+        "Collection administration"
+    }
+    fn key_new_system_collection(&self) -> &'static str {
+        "new system collection"
+    }
+    fn flag_system(&self) -> &'static str {
+        "system"
+    }
+    fn flag_protected(&self) -> &'static str {
+        "protected"
+    }
+    fn flag_hidden(&self) -> &'static str {
+        "hidden"
+    }
+    fn flags_unknown(&self) -> &'static str {
+        "(flags unknown: server before 1.0.716)"
+    }
+    fn enter_system_collection_name(&self) -> &'static str {
+        "Name of the new system collection (conventionally prefixed with _system.)"
+    }
+    fn confirm_force_drop(&self, name: &str) -> String {
+        format!("Drop for good, protected or not – type: {name}")
+    }
+    fn drop_name_mismatch(&self) -> &'static str {
+        "The name typed is not the selected collection's"
+    }
+    fn system_collection_created(&self, name: &str) -> String {
+        format!("System collection created: {name}")
+    }
+    fn collection_flag_set(&self, name: &str, flag: CollectionFlag, on: bool) -> String {
+        let flag = match flag {
+            CollectionFlag::System => self.flag_system(),
+            CollectionFlag::Protected => self.flag_protected(),
+            CollectionFlag::Hidden => self.flag_hidden(),
+        };
+        let state = if on { "on" } else { "off" };
+        format!("\"{name}\": {flag} {state}")
+    }
+    fn key_acl_cleanup(&self) -> &'static str {
+        "remove orphan rules"
+    }
+    fn confirm_acl_cleanup_title(&self) -> &'static str {
+        "Remove orphan ACL rules"
+    }
+    fn confirm_acl_cleanup(&self) -> &'static str {
+        "Delete the ACL rules of collections that no longer exist? A collection \
+         created again under such a name gets the default rules."
+    }
+    fn acl_cleanup_done(&self, found: usize, deleted: usize, collections: &[String]) -> String {
+        if found == 0 {
+            return "No orphan ACL rules".to_string();
+        }
+        let names = collections.join(", ");
+        if deleted == found {
+            format!("{deleted} orphan ACL rule(s) deleted: {names}")
+        } else {
+            format!("{deleted} of {found} orphan ACL rules deleted: {names}")
+        }
+    }
+    fn mcp_browser_title(&self) -> &'static str {
+        "MCP resources and prompts"
+    }
+    fn tab_resources(&self) -> &'static str {
+        "Resources"
+    }
+    fn tab_prompts(&self) -> &'static str {
+        "Prompts"
+    }
+    fn no_resources(&self) -> &'static str {
+        "The server offers no resources"
+    }
+    fn no_prompts(&self) -> &'static str {
+        "The server offers no prompts"
+    }
+    fn prompt_arguments_title(&self, name: &str) -> String {
+        format!("Arguments of “{name}” (* required)")
+    }
+    fn argument_required(&self, name: &str) -> String {
+        format!("Required argument: {name}")
+    }
+    fn label_ping(&self) -> &'static str {
+        "Ping"
+    }
+    fn ping_ms(&self, ms: f64) -> String {
+        format!("{ms:.1} ms")
     }
     fn code_preview_title(&self) -> &'static str {
         "Code preview"
@@ -1396,6 +1836,51 @@ impl Messages for En {
     fn auto_embed_off(&self) -> &'static str {
         "Disabled"
     }
+    fn auto_embed_form_provider(&self, provider: &str, model: Option<&str>) -> String {
+        match model {
+            Some(model) => format!("Provider: {provider} ({model})"),
+            None => format!("Provider: {provider}"),
+        }
+    }
+    fn server_default_provider(&self) -> &'static str {
+        "the server's default"
+    }
+    fn label_skip_if_exists(&self) -> &'static str {
+        "Keep existing vectors"
+    }
+    fn label_chunking(&self) -> &'static str {
+        "Chunking"
+    }
+    fn chunking_whole_text(&self) -> &'static str {
+        "none (one text)"
+    }
+    fn dimension_from_provider(&self) -> &'static str {
+        "0 = the provider's"
+    }
+    fn auto_embed_space(
+        &self,
+        model: Option<&str>,
+        dimension: Option<usize>,
+        chunking: Option<(&str, usize, usize)>,
+        skip_if_exists: bool,
+    ) -> String {
+        let model = model.unwrap_or("unknown model");
+        let dimension = dimension.map_or_else(|| "?".to_string(), |d| d.to_string());
+        let mut text = format!("{model}, {dimension} dim");
+        match chunking {
+            Some((mode, size, overlap)) => {
+                text.push_str(&format!(", chunking: {mode} {size}/{overlap}"))
+            }
+            None => text.push_str(", no chunking"),
+        }
+        if skip_if_exists {
+            text.push_str(", keeps existing vectors");
+        }
+        text
+    }
+    fn auto_embed_reembed_field(&self, field: &str) -> String {
+        format!("Re-embedding into: {field}")
+    }
     fn auto_embed_status(
         &self,
         enabled: bool,
@@ -1463,6 +1948,114 @@ impl Messages for En {
     }
     fn job_compact(&self) -> &'static str {
         "compact"
+    }
+    fn maintenance_title(&self) -> &'static str {
+        "Maintenance"
+    }
+    fn storage_wastage(
+        &self,
+        file_mb: u64,
+        live_mb: u64,
+        bloat_ratio: &str,
+        dead_writes: u64,
+    ) -> String {
+        format!("  File: {file_mb} MB, live data about {live_mb} MB, ratio: {bloat_ratio}, dead writes: {dead_writes}")
+    }
+    fn key_refresh(&self) -> &'static str {
+        "refresh"
+    }
+    fn maintenance_needs_localhost(&self) -> &'static str {
+        "Checkpoint and compact are available on a localhost connection only"
+    }
+    fn checkpoint_done(&self, indexes: usize, wal_before: &str, wal_ops: u64, ms: u64) -> String {
+        format!("Checkpoint done: {indexes} indexes written, WAL {wal_before} → 0, {wal_ops} operations, {ms} ms")
+    }
+    fn confirm_compact_title(&self) -> &'static str {
+        "Compact the database"
+    }
+    fn confirm_compact(&self) -> &'static str {
+        "Compact rewrites the database file in the background and rebuilds every vector index. On a large database this can take long (minutes, up to a quarter of an hour with a large HNSW index) and loads the server meanwhile. Reads and writes keep working."
+    }
+    fn compact_button(&self) -> &'static str {
+        "Compact"
+    }
+    fn compact_started(&self, job_id: &str) -> String {
+        format!("Compact started in the background ({job_id}); state: [r]")
+    }
+    fn compact_job_gone(&self, job_id: &str) -> String {
+        format!("Job {job_id} is no longer on the server (finished)")
+    }
+    fn transaction_title(&self) -> &'static str {
+        "Transaction"
+    }
+    fn no_open_transaction(&self) -> &'static str {
+        "No open transaction"
+    }
+    fn transaction_hint_open(&self) -> &'static str {
+        "While it is open, inserting, editing and deleting a document go into it; the browser shows the previous state until the commit. From its first write every other write on the server (any client's) waits for it; bulk writes, switching the database and connecting elsewhere wait until it ends."
+    }
+    fn transaction_hint_none(&self) -> &'static str {
+        "Once it begins, inserting, editing and deleting a document go into the transaction and are stored together at the commit."
+    }
+    fn key_begin(&self) -> &'static str {
+        "begin"
+    }
+    fn write_lock_free(&self) -> &'static str {
+        "The server's write lock is free."
+    }
+    fn write_lock_own(&self) -> &'static str {
+        "This transaction holds the server's write lock."
+    }
+    fn transaction_writes_title(&self) -> &'static str {
+        "Writes (latest first)"
+    }
+    fn label_insert(&self) -> &'static str {
+        "Insert"
+    }
+    fn confirm_rollback_transaction_title(&self) -> &'static str {
+        "Roll back the transaction"
+    }
+    fn rollback_transaction_button(&self) -> &'static str {
+        "Roll back"
+    }
+    fn confirm_quit_transaction_title(&self) -> &'static str {
+        "Quit with an open transaction"
+    }
+    fn quit_button(&self) -> &'static str {
+        "Quit"
+    }
+    fn finish_transaction_first(&self, id: &str) -> String {
+        format!("Transaction #{id} is open: commit or roll it back first (a → t)")
+    }
+    fn transaction_already_open(&self, id: &str) -> String {
+        format!("A transaction is already open (#{id})")
+    }
+    fn transaction_begun(&self, id: &str) -> String {
+        format!("Transaction begun (#{id})")
+    }
+    fn transaction_committed(&self, id: &str, writes: usize) -> String {
+        format!("Transaction committed (#{id}, {writes} writes)")
+    }
+    fn transaction_rolled_back(&self, id: &str, writes: usize) -> String {
+        format!("Transaction rolled back (#{id}, {writes} writes dropped)")
+    }
+    fn written_in_transaction(&self, id: &str, writes: usize) -> String {
+        format!("Written in the transaction (#{id}, write {writes}); shown after the commit")
+    }
+    fn confirm_rollback_transaction(&self, id: &str, writes: usize) -> String {
+        format!("The {writes} writes of transaction #{id} will be lost. Roll it back?")
+    }
+    fn confirm_quit_transaction(&self, id: &str, writes: usize) -> String {
+        format!("The {writes} writes of transaction #{id} are not committed: quitting rolls them back. Quit?")
+    }
+    fn transaction_open(&self, id: &str, writes: usize, secs: u64) -> String {
+        format!("Open transaction #{id}: {writes} writes, for {secs} s")
+    }
+    fn write_lock_other(&self, holder: &str) -> String {
+        format!("Another transaction (#{holder}) holds the server's write lock: writes wait for it (and fail after 5 s).")
+    }
+    fn header_transaction(&self, id: &str, writes: usize) -> String {
+        format!("[TX #{id}: {writes}]")
     }
     fn script_name_line(&self, name: &str) -> String {
         format!("Script: \"{name}\"")
@@ -1631,11 +2224,8 @@ impl Messages for En {
     fn key_copied(&self) -> &'static str {
         "Key copied to the clipboard"
     }
-    fn api_key_created(&self, name: &str, saved_to: Option<&str>) -> String {
-        match saved_to {
-            Some(path) => format!("API key \"{name}\" created, saved to {path}"),
-            None => format!("API key \"{name}\" created"),
-        }
+    fn api_key_created(&self, name: &str) -> String {
+        format!("API key \"{name}\" created")
     }
     fn api_key_revoked(&self, name: &str) -> String {
         format!("Key \"{name}\" revoked")
@@ -1706,26 +2296,8 @@ impl Messages for En {
     fn label_context_fields(&self) -> &'static str {
         "Context fields for the vector (comma-separated)"
     }
-    fn label_search_filter(&self) -> &'static str {
-        "Filter (JSON object)"
-    }
     fn label_dependencies(&self) -> &'static str {
         "Dependencies (comma-separated)"
-    }
-    fn key_acl_cleanup(&self) -> &'static str {
-        "Clean up orphans"
-    }
-    fn confirm_acl_cleanup(&self) -> &'static str {
-        "Delete the ACLs of collections that no longer exist?"
-    }
-    fn acl_cleaned_up(&self, deleted: usize, found: usize, collections: &str) -> String {
-        if found == 0 {
-            "No orphan ACLs".to_string()
-        } else if deleted == found {
-            format!("{deleted} orphan ACL(s) deleted: {collections}")
-        } else {
-            format!("{deleted} of {found} orphan ACL(s) deleted: {collections}")
-        }
     }
     fn label_cert_path(&self) -> &'static str {
         "TLS certificate (PEM)"
@@ -1856,11 +2428,20 @@ impl Messages for En {
             Action::DeleteCollection => "Drop the collection",
             Action::EditAcl => "Edit the collection's ACL",
             Action::NewCollection => "Create a collection",
+            Action::RenameCollection => "Rename the collection",
+            Action::Schema => "Edit the schema (JSON Schema)",
+            Action::Distinct => "Distinct values of a field",
+            Action::FuzzySearch => "Fuzzy (similarity) search",
+            Action::Transaction => "Transaction (begin, commit, roll back)",
+            Action::AdminCollections => "Administer collections (hidden, protected)",
+            Action::McpBrowser => "MCP resources and prompts",
+            Action::BulkWrite => "Bulk write (update/delete/insert_many, upsert)",
             Action::Indexes => "Index management",
             Action::Query => "Query (JSON)",
             Action::Export => "Export the collection",
             Action::Scripts => "IronRhai scripts",
             Action::OpenDatabase => "Open/create a database",
+            Action::Connect => "Connection: server URL, API key",
         }
     }
     fn section_title(&self, section: Section) -> &'static str {

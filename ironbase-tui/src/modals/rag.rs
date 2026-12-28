@@ -2,7 +2,7 @@
 
 use super::render_modal_frame;
 use crate::i18n::t;
-use crate::state::rag::{RagState, RagTab};
+use crate::state::rag::{AutoEmbedField, AutoEmbedForm, RagState, RagTab, CHUNK_MODES};
 use crate::theme::Theme;
 use crate::widgets::text_area::plain;
 use crate::widgets::{choice, marked, TextInput};
@@ -11,7 +11,7 @@ use ironbase_mcp_types::responses::{
     JobType, ModelInfo, RagCollectionStatsResponse, RagDocumentImportResponse,
 };
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Tabs};
+use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Tabs, Wrap};
 
 /// Render the RAG & Embedding modal
 pub fn render(frame: &mut Frame, area: Rect, state: &RagState, theme: &Theme) {
@@ -78,7 +78,8 @@ fn render_search_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
     let chunks = Layout::vertical([
         Constraint::Length(2), // Help
         Constraint::Length(3), // Query input
-        Constraint::Length(3), // Options row
+        Constraint::Length(3), // Limit and filter
+        Constraint::Length(1), // Options of the next search
         Constraint::Min(4),    // Results
     ])
     .split(area);
@@ -86,7 +87,7 @@ fn render_search_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
     // Help text
     let help = Paragraph::new(Line::from(vec![
         Span::styled("[Tab]", Style::default().fg(theme.accent)),
-        Span::raw(format!(" {}  ", t().key_tabs())),
+        Span::raw(format!(" {}  ", t().key_fields())),
         Span::styled("[Enter]", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}  ", t().key_search())),
         Span::styled("[↑/↓]", Style::default().fg(theme.accent)),
@@ -98,15 +99,17 @@ fn render_search_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
     frame.render_widget(help, chunks[0]);
 
     // Query input
-    let query_style = if state.search_focus == 0 {
-        Style::default().fg(theme.accent)
-    } else {
-        Style::default().fg(theme.muted)
+    let focus_style = |focused: bool| {
+        if focused {
+            Style::default().fg(theme.accent)
+        } else {
+            Style::default().fg(theme.muted)
+        }
     };
     let query_block = Block::default()
         .title(format!(" {} ", t().label_query()))
         .borders(Borders::ALL)
-        .border_style(query_style);
+        .border_style(focus_style(state.search_focus == 0));
     let inner = query_block.inner(chunks[1]);
     frame.render_widget(query_block, chunks[1]);
     state.search_query.render_with_placeholder(
@@ -117,35 +120,136 @@ fn render_search_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
         state.search_focus == 0,
     );
 
-    // Options row: limit (the rest of the retrieval is server-owned)
-    let opts = Layout::horizontal([Constraint::Percentage(33), Constraint::Percentage(67)])
+    // Limit and the metadata filter (the rest of the retrieval is server-owned)
+    let opts = Layout::horizontal([Constraint::Percentage(25), Constraint::Percentage(75)])
         .split(chunks[2]);
-    let style = if state.search_focus == 1 {
-        Style::default().fg(theme.accent)
-    } else {
-        Style::default().fg(theme.muted)
-    };
     let block = Block::default()
         .title(format!(" {} ", t().label_limit()))
         .borders(Borders::ALL)
-        .border_style(style);
+        .border_style(focus_style(state.search_focus == 1));
     let text = Paragraph::new(state.search_limit.to_string())
         .block(block)
         .style(Style::default().fg(theme.fg));
     frame.render_widget(text, opts[0]);
-
-    // The metadata filter
-    render_input_box(
+    let filter_block = Block::default()
+        .title(format!(" {} ", t().label_filter_optional()))
+        .borders(Borders::ALL)
+        .border_style(focus_style(state.search_focus == 2));
+    let inner = filter_block.inner(opts[1]);
+    frame.render_widget(filter_block, opts[1]);
+    state.search_filter.render_with_placeholder(
         frame,
-        opts[1],
-        t().label_search_filter(),
-        &state.search_filter,
+        inner,
+        Style::default().fg(theme.fg),
+        Span::styled(r#"{"year": 2026}"#, Style::default().fg(theme.muted)),
         state.search_focus == 2,
-        theme,
     );
 
-    // Results
-    render_search_results(frame, chunks[3], state, theme);
+    render_search_options(frame, chunks[3], state, theme);
+
+    // Results: the selected document's chunks, the context block, or the documents
+    match (&state.chunks, &state.search_context) {
+        (Some(_), _) => render_document_chunks(frame, chunks[4], state, theme),
+        (None, Some(context)) => render_context_block(frame, chunks[4], state, context, theme),
+        (None, None) => render_search_results(frame, chunks[4], state, theme),
+    }
+}
+
+/// The format and diagnostics of the next search, and the whole-document key
+fn render_search_options(frame: &mut Frame, area: Rect, state: &RagState, theme: &Theme) {
+    let key = |k: &'static str| Span::styled(k, Style::default().fg(theme.accent));
+    let value = Style::default().fg(theme.fg);
+    let mark = |on: bool| if on { "[x] " } else { "[ ] " };
+    let spans = vec![
+        Span::styled(mark(state.search_context_block), value),
+        key("^B"),
+        Span::styled(format!(" {}   ", t().key_context_block()), value),
+        Span::styled(mark(state.search_debug), value),
+        key("^G"),
+        Span::styled(format!(" {}   ", t().key_diagnostics()), value),
+        key("^D"),
+        Span::styled(format!(" {}", t().key_whole_document()), value),
+    ];
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The last search's diagnostics and degradation notice, one line each
+fn search_notes(state: &RagState) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(ref reason) = state.search_degraded {
+        notes.push(t().search_degraded(reason));
+    }
+    if let Some(ref d) = state.search_diagnostics {
+        notes.push(t().search_diagnostics(
+            &d.stage,
+            &d.fusion,
+            &d.calibration,
+            &d.hyde,
+            d.total_chunks,
+        ));
+    }
+    notes
+}
+
+/// Draw the notes on the top lines of `area`; the rest of it is returned
+fn render_search_notes(frame: &mut Frame, area: Rect, state: &RagState, theme: &Theme) -> Rect {
+    let notes = search_notes(state);
+    let height = (notes.len() as u16).min(area.height);
+    let [notes_area, rest] =
+        Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(area);
+    let lines: Vec<Line> = notes.into_iter().map(Line::from).collect();
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().fg(theme.muted)),
+        notes_area,
+    );
+    rest
+}
+
+fn render_context_block(
+    frame: &mut Frame,
+    area: Rect,
+    state: &RagState,
+    context: &str,
+    theme: &Theme,
+) {
+    let block = Block::default()
+        .title(t().context_block_title(state.search_count))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme.muted));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let inner = render_search_notes(frame, inner, state, theme);
+    frame.render_widget(
+        Paragraph::new(context)
+            .style(Style::default().fg(theme.fg))
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
+}
+
+/// The selected document's chunks in order (↑/↓ and PgUp/PgDn scroll, Esc
+/// goes back to the results)
+fn render_document_chunks(frame: &mut Frame, area: Rect, state: &RagState, theme: &Theme) {
+    let Some(ref chunks) = state.chunks else {
+        return;
+    };
+    let block = Block::default()
+        .title(t().document_chunks_title(
+            &chunks.doc_id,
+            chunks.response.count,
+            chunks.response.chunks_merged,
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme.accent));
+    let text = chunks.texts().join("\n\n");
+    frame.render_widget(
+        Paragraph::new(text)
+            .block(block)
+            .style(Style::default().fg(theme.fg))
+            .wrap(Wrap { trim: false })
+            .scroll((chunks.scroll, 0)),
+        area,
+    );
 }
 
 fn render_search_results(frame: &mut Frame, area: Rect, state: &RagState, theme: &Theme) {
@@ -162,6 +266,7 @@ fn render_search_results(frame: &mut Frame, area: Rect, state: &RagState, theme:
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let inner = render_search_notes(frame, inner, state, theme);
 
     if state.search_results.is_empty() {
         let msg = if state.is_loading {
@@ -549,11 +654,15 @@ fn render_models_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
         render_embed_test(frame, area, state, theme);
         return;
     }
+    if let Some(ref form) = state.auto_embed_form {
+        render_auto_embed_form(frame, area, state, form, theme);
+        return;
+    }
 
     let chunks = Layout::vertical([
         Constraint::Length(2), // Help
         Constraint::Min(6),    // Models list
-        Constraint::Length(5), // Auto-embed & cache info
+        Constraint::Length(6), // Auto-embed & cache info
     ])
     .split(area);
 
@@ -607,7 +716,7 @@ fn render_models_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
     }
 
     // Auto-embed & cache info
-    let info_chunks = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+    let info_chunks = Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)])
         .split(chunks[2]);
 
     // Auto-embed status
@@ -618,7 +727,8 @@ fn render_models_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
     let ae_text = auto_embed_text(state.auto_embed_config.as_ref());
     let ae_para = Paragraph::new(ae_text)
         .block(ae_block)
-        .style(Style::default().fg(theme.fg));
+        .style(Style::default().fg(theme.fg))
+        .wrap(Wrap { trim: true });
     frame.render_widget(ae_para, info_chunks[0]);
 
     // Cache stats
@@ -631,6 +741,99 @@ fn render_models_tab(frame: &mut Frame, area: Rect, state: &RagState, theme: &Th
         .block(cache_block)
         .style(Style::default().fg(theme.fg));
     frame.render_widget(cache_para, info_chunks[1]);
+}
+
+/// The auto-embedding form: the selected provider, then one row per field
+fn render_auto_embed_form(
+    frame: &mut Frame,
+    area: Rect,
+    state: &RagState,
+    form: &AutoEmbedForm,
+    theme: &Theme,
+) {
+    let rows = Layout::vertical([Constraint::Length(1); 10]).split(area);
+    let muted = Style::default().fg(theme.muted);
+    let style_of = |field: AutoEmbedField| {
+        if form.field == field {
+            Style::default().fg(theme.accent).bold()
+        } else {
+            Style::default().fg(theme.fg)
+        }
+    };
+    let checkbox = |on: bool| if on { "[X]" } else { "[ ]" };
+
+    let provider = state.models.get(state.selected_model);
+    let provider_line = match provider {
+        Some(m) => t().auto_embed_form_provider(&m.provider, Some(&m.model)),
+        None => t().auto_embed_form_provider(t().server_default_provider(), None),
+    };
+    frame.render_widget(
+        Paragraph::new(format!(" {provider_line}")).style(Style::default().fg(theme.fg).bold()),
+        rows[0],
+    );
+
+    form.source.render_labeled(
+        frame,
+        rows[1],
+        format!(" {}: ", t().label_text_field()),
+        style_of(AutoEmbedField::Source),
+        form.field == AutoEmbedField::Source,
+    );
+    form.target.render_labeled(
+        frame,
+        rows[2],
+        format!(" {}: ", t().label_embedding_field()),
+        style_of(AutoEmbedField::Target),
+        form.field == AutoEmbedField::Target,
+    );
+    let chunking = match form.chunking {
+        Some(mode) => CHUNK_MODES[mode],
+        None => t().chunking_whole_text(),
+    };
+    let lines = [
+        Line::from(vec![
+            Span::raw(format!(" {}: ", t().label_dimension())),
+            Span::styled(
+                form.dimension.to_string(),
+                style_of(AutoEmbedField::Dimension),
+            ),
+            Span::styled(format!("  {}", t().dimension_from_provider()), muted),
+        ]),
+        Line::from(vec![
+            Span::raw(format!(" {}: ", t().label_skip_if_exists())),
+            Span::styled(
+                checkbox(form.skip_if_exists),
+                style_of(AutoEmbedField::SkipIfExists),
+            ),
+        ]),
+        Line::from(vec![
+            Span::raw(format!(" {}: ", t().label_chunking())),
+            Span::styled(chunking, style_of(AutoEmbedField::Chunking)),
+        ]),
+        Line::from(vec![
+            Span::raw(format!(" {}: ", t().label_chunk_size())),
+            Span::styled(
+                form.chunk_size.to_string(),
+                style_of(AutoEmbedField::ChunkSize),
+            ),
+        ]),
+        Line::from(vec![
+            Span::raw(format!(" {}: ", t().label_overlap())),
+            Span::styled(form.overlap.to_string(), style_of(AutoEmbedField::Overlap)),
+        ]),
+    ];
+    for (line, row) in lines.into_iter().zip(&rows[3..8]) {
+        frame.render_widget(Paragraph::new(line), *row);
+    }
+    let hint = Paragraph::new(format!(
+        " [Enter] {}  [↑/↓] {}  [Space] {}  [Esc] {}",
+        t().key_enable(),
+        t().key_next(),
+        t().key_toggle(),
+        t().key_cancel()
+    ))
+    .style(muted);
+    frame.render_widget(hint, rows[9]);
 }
 
 fn render_embed_test(frame: &mut Frame, area: Rect, state: &RagState, theme: &Theme) {
@@ -808,16 +1011,38 @@ fn auto_embed_text(status: Option<&AutoEmbedStatusResponse>) -> String {
             enabled,
             config,
             reembed_pending,
+            reembed_field,
             requires_reconfiguration,
+            reconfiguration_reason,
             ..
-        }) => t().auto_embed_status(
-            *enabled,
-            &config.source_field,
-            &config.target_field,
-            &config.provider,
-            *reembed_pending,
-            requires_reconfiguration.unwrap_or(false),
-        ),
+        }) => {
+            let mut lines = vec![
+                t().auto_embed_status(
+                    *enabled,
+                    &config.source_field,
+                    &config.target_field,
+                    &config.provider,
+                    *reembed_pending,
+                    requires_reconfiguration.unwrap_or(false),
+                ),
+                t().auto_embed_space(
+                    config.model.as_deref(),
+                    config.dimension,
+                    config
+                        .chunking
+                        .as_ref()
+                        .map(|c| (c.mode.as_str(), c.chunk_size, c.overlap)),
+                    config.skip_if_exists,
+                ),
+            ];
+            if let Some(field) = reembed_field {
+                lines.push(t().auto_embed_reembed_field(field));
+            }
+            if let Some(reason) = reconfiguration_reason {
+                lines.push(reason.clone());
+            }
+            lines.join("\n")
+        }
     }
 }
 
@@ -856,7 +1081,7 @@ fn embed_result_text(result: &EmbedTextResponse) -> String {
 }
 
 /// A job of the Jobs tab: id, state, what it works on and its progress
-fn job_line(job: &JobInfo) -> String {
+pub(crate) fn job_line(job: &JobInfo) -> String {
     let status = match &job.status {
         JobStatus::Pending => t().job_pending().to_string(),
         JobStatus::Running { progress, .. } => t().job_running(*progress),
@@ -927,11 +1152,46 @@ mod tests {
     fn auto_embed_text_reads_the_nested_config() {
         assert_eq!(
             auto_embed_text(Some(&configured(false, false))),
-            "Bekapcsolva: content -> embedding (vllm)"
+            "Bekapcsolva: content -> embedding (vllm)\nbge-m3, 1024 dim, darabolás nélkül"
         );
         assert_eq!(
             auto_embed_text(Some(&configured(true, true))),
-            "Bekapcsolva: content -> embedding (vllm) | újrabeágyazás folyamatban | a szolgáltató megszűnt: kapcsold be újra"
+            "Bekapcsolva: content -> embedding (vllm) | újrabeágyazás folyamatban | a szolgáltató megszűnt: kapcsold be újra\nbge-m3, 1024 dim, darabolás nélkül"
+        );
+        // The shadow field of a running re-embed, the server's reason, the
+        // chunking and the skip flag
+        let AutoEmbedStatusResponse::Configured {
+            mut config,
+            reembed_pending,
+            requires_reconfiguration,
+            ..
+        } = configured(true, true)
+        else {
+            unreachable!()
+        };
+        config.chunking = Some(ironbase_mcp_types::responses::AutoEmbedChunking {
+            mode: "markdown".to_string(),
+            chunk_size: 800,
+            overlap: 80,
+        });
+        config.skip_if_exists = true;
+        config.model = None;
+        config.dimension = None;
+        let status = AutoEmbedStatusResponse::Configured {
+            collection: "kb".to_string(),
+            enabled: false,
+            config,
+            reembed_pending,
+            reembed_field: Some("embedding__next".to_string()),
+            requires_reconfiguration,
+            reconfiguration_reason: Some("provider 'vllm' was removed".to_string()),
+        };
+        assert_eq!(
+            auto_embed_text(Some(&status)),
+            "Beállítva, kikapcsolva: content -> embedding (vllm) | újrabeágyazás folyamatban | a szolgáltató megszűnt: kapcsold be újra\n\
+             ismeretlen modell, ? dim, darabolás: markdown 800/80, meglévő vektort megtart\n\
+             Újrabeágyazás ide: embedding__next\n\
+             provider 'vllm' was removed"
         );
         let none = AutoEmbedStatusResponse::NotConfigured {
             collection: "kb".to_string(),

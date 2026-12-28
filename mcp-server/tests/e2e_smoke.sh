@@ -45,8 +45,9 @@ trap cleanup EXIT
 # ---- JSON-RPC helpers --------------------------------------------------------
 URL="${E2E_URL:-http://127.0.0.1:$PORT/mcp}"
 
-rpc() { # method params-json -> raw JSON-RPC response
+rpc() { # method params-json -> raw JSON-RPC response (MCP Streamable HTTP)
   curl -s -m 20 "$URL" -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2025-06-18' \
     -d "$(jq -nc --arg m "$1" --argjson p "$2" '{jsonrpc:"2.0",id:1,method:$m,params:$p}')"
 }
 # Call a tool; print its result text (parsed tool JSON) or the JSON-RPC error message.
@@ -79,7 +80,7 @@ if [[ -z "${E2E_URL:-}" ]]; then
   SERVER_PID=$!
   ready=0
   for _ in $(seq 1 80); do
-    if rpc initialize '{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}' \
+    if rpc initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}' \
         | grep -q '"result"'; then ready=1; break; fi
     kill -0 "$SERVER_PID" 2>/dev/null || { echo "server exited early:"; tail -20 "$TMP/server.log"; exit 1; }
     sleep 0.5
@@ -87,7 +88,7 @@ if [[ -z "${E2E_URL:-}" ]]; then
   [[ "$ready" == "1" ]] || { echo "server did not become ready:"; tail -20 "$TMP/server.log"; exit 1; }
 fi
 
-rpc initialize '{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}' >/dev/null
+rpc initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}' >/dev/null
 KB="_e2e_$RANDOM"
 
 echo

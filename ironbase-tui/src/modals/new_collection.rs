@@ -7,9 +7,13 @@ use crate::theme::Theme;
 use ratatui::prelude::*;
 use ratatui::widgets::Paragraph;
 
-/// Render the new collection modal
+/// Render the new collection modal (or the rename dialog)
 pub fn render(frame: &mut Frame, area: Rect, state: &NewCollectionState, theme: &Theme) {
-    let inner = render_modal_frame(frame, area, t().new_collection_title(), theme, 50, 30);
+    let (title, confirm) = match &state.rename_from {
+        Some(from) => (t().rename_collection_title(from), t().key_rename()),
+        None => (t().new_collection_title().to_string(), t().key_create()),
+    };
+    let inner = render_modal_frame(frame, area, &title, theme, 50, 30);
 
     // Split into help, input, and status
     let chunks = Layout::vertical([
@@ -22,7 +26,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &NewCollectionState, theme: 
     // Help text
     let help = Paragraph::new(Line::from(vec![
         Span::styled("[Enter]", Style::default().fg(theme.accent)),
-        Span::raw(format!(" {}  ", t().key_create())),
+        Span::raw(format!(" {confirm}  ")),
         Span::styled("[Esc]", Style::default().fg(theme.accent)),
         Span::raw(format!(" {}", t().key_cancel())),
     ]))

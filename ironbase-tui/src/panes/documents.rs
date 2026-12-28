@@ -30,7 +30,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App, theme: &Theme, focused: 
     };
 
     // Title with pagination info and filter indicator
-    let (current_page, total_pages) = app.get_pagination_info();
+    // While another collection's or filter's list loads, its count is not known yet
+    let (current_page, total_pages) = if app.total_docs_known() {
+        let (page, pages) = app.get_pagination_info();
+        (page, Some(pages))
+    } else {
+        (app.doc_scroll_offset / app.page_size.max(1) + 1, None)
+    };
     let title = t().documents_title(current_page, total_pages, app.active_filter.is_some());
 
     let block = Block::default()
@@ -46,7 +52,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App, theme: &Theme, focused: 
     let documents = app.get_documents();
 
     if documents.is_empty() {
-        let msg = if app.has_collection() {
+        let msg = if app.documents_loading() {
+            t().loading()
+        } else if app.has_collection() {
             t().no_documents()
         } else {
             t().select_collection()

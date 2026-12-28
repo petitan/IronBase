@@ -15,15 +15,12 @@ use tikv_jemallocator::Jemalloc;
 static GLOBAL: Jemalloc = Jemalloc;
 
 use clap::{Parser, Subcommand};
-use serde::{Deserialize, Serialize};
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mcp_ironbase::{
-    dispatch_tool, get_prompt_content, get_prompts_list, get_resources_list,
-    get_tools_list_filtered, http_server, read_resource, service, IronBaseAdapter, VERSION,
-};
+use mcp_ironbase::{http_server, service, IronBaseAdapter, VERSION};
+use rmcp::ServiceExt;
 
 // ============================================================
 // PANIC HANDLER - Ensure graceful shutdown on crash
@@ -215,7 +212,7 @@ async fn main() {
 
     // Handle --stdio mode
     if cli.stdio {
-        run_stdio_server(&cli);
+        run_stdio_server(&cli).await;
         return;
     }
 
@@ -317,7 +314,7 @@ fn get_default_db_path() -> String {
 // STDIO MODE (for Claude Desktop)
 // ============================================================
 
-fn run_stdio_server(cli: &Cli) {
+async fn run_stdio_server(cli: &Cli) {
     // Stderr for logging (stdout is for MCP protocol)
     eprintln!("MCP IronBase Server v{} (stdio mode)", VERSION);
 
@@ -447,64 +444,21 @@ fn run_stdio_server(cli: &Cli) {
 
     eprintln!("Ready for requests...");
 
-    // Read from stdin line by line
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-
-    // MCP lifecycle state: track if initialize has been called
-    let mut initialized = false;
-
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("Read error: {}", e);
-                continue;
+    // The MCP session on stdin/stdout: rmcp owns the protocol (framing,
+    // lifecycle, version negotiation, cancellation) until stdin closes
+    let server = mcp_ironbase::mcp_server::IronBaseMcp::stdio(
+        adapter.clone(),
+        embedding_manager,
+        job_manager,
+        !mcp_ironbase::mcp_server::IronBaseMcp::stdio_restricts_admin_tools(),
+    );
+    match server.serve(rmcp::transport::stdio()).await {
+        Ok(session) => {
+            if let Err(e) = session.waiting().await {
+                eprintln!("MCP session ended with an error: {}", e);
             }
-        };
-
-        // Skip empty lines
-        if line.trim().is_empty() {
-            continue;
         }
-
-        // Parse request
-        let request: McpRequest = match serde_json::from_str(&line) {
-            Ok(r) => r,
-            Err(e) => {
-                let error_response =
-                    create_error_response(-32700, &format!("Parse error: {}", e), None);
-                // BUG #14 fix: Handle JSON serialization errors gracefully
-                let response_str = serde_json::to_string(&error_response).unwrap_or_else(|_| {
-                    r#"{"jsonrpc":"2.0","error":{"code":-32700,"message":"Parse error"}}"#
-                        .to_string()
-                });
-                let _ = writeln!(stdout, "{}", response_str);
-                let _ = stdout.flush();
-                continue;
-            }
-        };
-
-        // Handle request with lifecycle enforcement
-        if let Some(response) = handle_request(
-            &request,
-            &adapter,
-            &embedding_manager,
-            &job_manager,
-            &mut initialized,
-        ) {
-            // BUG #14 fix: Handle JSON serialization errors gracefully
-            let response_str = serde_json::to_string(&response).unwrap_or_else(|e| {
-                eprintln!("Response serialization error: {}", e);
-                format!(r#"{{"jsonrpc":"2.0","error":{{"code":-32603,"message":"Serialization error: {}"}}}}"#, e)
-            });
-            // Write response only for requests, not notifications
-            if let Err(e) = writeln!(stdout, "{}", response_str) {
-                eprintln!("Write error: {}", e);
-            }
-            let _ = stdout.flush();
-        }
-        // Notifications (no id) get no response - this is correct per JSON-RPC spec
+        Err(e) => eprintln!("MCP session failed to start: {}", e),
     }
 
     // Graceful shutdown when stdin is closed (EOF)
@@ -528,362 +482,4 @@ fn run_stdio_server(cli: &Cli) {
         eprintln!("Database closed cleanly");
     }
     eprintln!("Server stopped");
-}
-
-fn handle_request(
-    request: &McpRequest,
-    adapter: &Arc<IronBaseAdapter>,
-    embedding_manager: &Option<Arc<mcp_ironbase::EmbeddingManager>>,
-    job_manager: &Option<Arc<mcp_ironbase::JobManager>>,
-    initialized: &mut bool,
-) -> Option<McpResponse> {
-    let has_null_id = matches!(&request.id, Some(v) if v.is_null());
-    // Check if this is a notification (no id) - notifications get no response per JSON-RPC spec
-    let is_notification = request.id.is_none();
-
-    if has_null_id {
-        return Some(create_error_response(
-            -32600,
-            "Invalid request: id must be omitted for notifications",
-            Some(serde_json::Value::Null),
-        ));
-    }
-
-    // MCP lifecycle enforcement: only allow initialize and ping before initialization
-    // Per spec: "The initialization phase MUST be the first interaction"
-    if !*initialized
-        && request.method != "initialize"
-        && request.method != "ping"
-        && !request.method.starts_with("notifications/")
-    {
-        if is_notification {
-            return None;
-        }
-        return Some(create_error_response(
-            -32002, // Server not initialized (custom error code)
-            "Server not initialized. Call 'initialize' first.",
-            request.id.clone(),
-        ));
-    }
-
-    match request.method.as_str() {
-        "initialize" => {
-            if is_notification {
-                return None;
-            }
-            *initialized = true;
-            eprintln!("Server initialized");
-            // BUG #14 fix: Handle serialization error gracefully
-            let init_result = serde_json::to_value(InitializeResult {
-                protocol_version: "2025-06-18".to_string(),
-                capabilities: Capabilities {
-                    tools: serde_json::json!({"listChanged": false}),
-                    prompts: serde_json::json!({"listChanged": false}),
-                    resources: serde_json::json!({"subscribe": false, "listChanged": true}),
-                },
-                server_info: ServerInfo {
-                    name: "ironbase-mcp".to_string(),
-                    version: VERSION.to_string(),
-                },
-            })
-            .unwrap_or_else(|e| {
-                eprintln!("Initialize result serialization error: {}", e);
-                serde_json::json!({
-                    "protocolVersion": "2025-06-18",
-                    "capabilities": {},
-                    "serverInfo": {"name": "ironbase-mcp", "version": VERSION}
-                })
-            });
-            Some(create_success_response(init_result, request.id.clone()))
-        }
-
-        "initialized" | "notifications/initialized" => {
-            // This is a notification - NO RESPONSE per JSON-RPC spec
-            eprintln!("Received initialized notification (no response sent)");
-            None
-        }
-
-        "ping" => {
-            // Keep-alive ping - allowed before initialization
-            if is_notification {
-                return None;
-            }
-            Some(create_success_response(
-                serde_json::json!({}),
-                request.id.clone(),
-            ))
-        }
-
-        "notifications/cancelled" => {
-            // This is a notification - NO RESPONSE per JSON-RPC spec
-            eprintln!("Received cancelled notification (no response sent)");
-            None
-        }
-
-        "tools/list" => {
-            let restrict_admin = std::env::var("MCP_STDIO_RESTRICT_TOOLS")
-                .map(|v| !v.is_empty() && v != "0" && v.to_lowercase() != "false")
-                .unwrap_or(false);
-            let is_localhost = !restrict_admin;
-            if is_notification {
-                return None;
-            }
-            Some(create_success_response(
-                get_tools_list_filtered(is_localhost),
-                request.id.clone(),
-            ))
-        }
-
-        "tools/call" => {
-            let params: ToolsCallParams = match serde_json::from_value(request.params.clone()) {
-                Ok(p) => p,
-                Err(e) => {
-                    if is_notification {
-                        return None;
-                    }
-                    return Some(create_error_response(
-                        -32602,
-                        &format!("Invalid params: {}", e),
-                        request.id.clone(),
-                    ));
-                }
-            };
-
-            let arguments = params.arguments.unwrap_or_else(|| serde_json::json!({}));
-
-            // Note: stdio mode doesn't support cancellation (None cancel_flag)
-            match dispatch_tool(
-                &params.name,
-                arguments,
-                adapter,
-                None,
-                None,
-                None,
-                None,
-                embedding_manager,
-                job_manager,
-            ) {
-                Ok(result) => {
-                    if is_notification {
-                        return None;
-                    }
-                    let response = serde_json::json!({
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&result).unwrap_or_else(|_| "{}".to_string())
-                        }]
-                    });
-                    Some(create_success_response(response, request.id.clone()))
-                }
-                Err(e) => {
-                    if is_notification {
-                        return None;
-                    }
-                    // MCP spec: Tool errors MUST be returned as success with isError: true
-                    // JSON-RPC errors are only for protocol-level errors (parse, method not found, etc.)
-                    // See: https://modelcontextprotocol.io/specification/2025-06-18/schema
-                    let response = serde_json::json!({
-                        "content": [{
-                            "type": "text",
-                            "text": format!("[Error {}] {}", e.code.code(), e)
-                        }],
-                        "isError": true
-                    });
-                    Some(create_success_response(response, request.id.clone()))
-                }
-            }
-        }
-
-        "prompts/list" => Some(create_success_response(
-            {
-                if is_notification {
-                    return None;
-                }
-                get_prompts_list()
-            },
-            request.id.clone(),
-        )),
-
-        "prompts/get" => {
-            if is_notification {
-                return None;
-            }
-            let params: PromptsGetParams = match serde_json::from_value(request.params.clone()) {
-                Ok(p) => p,
-                Err(e) => {
-                    return Some(create_error_response(
-                        -32602,
-                        &format!("Invalid params: {}", e),
-                        request.id.clone(),
-                    ));
-                }
-            };
-
-            let arguments = params.arguments.unwrap_or_else(|| serde_json::json!({}));
-
-            match get_prompt_content(&params.name, &arguments) {
-                Some(content) => Some(create_success_response(content, request.id.clone())),
-                None => Some(create_error_response(
-                    -32602,
-                    &format!("Prompt '{}' not found", params.name),
-                    request.id.clone(),
-                )),
-            }
-        }
-
-        "resources/list" => Some(create_success_response(
-            {
-                if is_notification {
-                    return None;
-                }
-                get_resources_list(adapter)
-            },
-            request.id.clone(),
-        )),
-
-        "resources/read" => {
-            if is_notification {
-                return None;
-            }
-            #[derive(Deserialize)]
-            struct ResourcesReadParams {
-                uri: String,
-            }
-
-            let params: ResourcesReadParams = match serde_json::from_value(request.params.clone()) {
-                Ok(p) => p,
-                Err(e) => {
-                    return Some(create_error_response(
-                        -32602,
-                        &format!("Invalid params: {}", e),
-                        request.id.clone(),
-                    ));
-                }
-            };
-
-            match read_resource(adapter, &params.uri) {
-                Ok(content) => Some(create_success_response(content, request.id.clone())),
-                Err(e) => Some(create_error_response(-32602, &e, request.id.clone())),
-            }
-        }
-
-        // Unknown method - but if it's a notification, don't respond
-        _ if is_notification => {
-            eprintln!(
-                "Unknown notification: {} (no response sent)",
-                request.method
-            );
-            None
-        }
-
-        _ => Some(create_error_response(
-            -32601,
-            &format!("Method not found: {}", request.method),
-            request.id.clone(),
-        )),
-    }
-}
-
-/// Create a JSON-RPC 2.0 success response
-/// ALWAYS includes jsonrpc: "2.0" and id field per spec
-fn create_success_response(
-    result: serde_json::Value,
-    id: Option<serde_json::Value>,
-) -> McpResponse {
-    McpResponse::Success {
-        jsonrpc: "2.0".to_string(),
-        id: id.unwrap_or(serde_json::Value::Null),
-        result,
-    }
-}
-
-/// Create a JSON-RPC 2.0 error response
-/// ALWAYS includes jsonrpc: "2.0" and id field per spec
-fn create_error_response(code: i32, message: &str, id: Option<serde_json::Value>) -> McpResponse {
-    McpResponse::Error {
-        jsonrpc: "2.0".to_string(),
-        id: id.unwrap_or(serde_json::Value::Null),
-        error: McpErrorResponse {
-            code,
-            message: message.to_string(),
-            data: None,
-        },
-    }
-}
-
-// ============================================================
-// Shared Types (for stdio mode)
-// ============================================================
-
-#[derive(Debug, Deserialize)]
-struct McpRequest {
-    #[serde(default)]
-    #[allow(dead_code)] // Required for JSON-RPC 2.0 deserialization
-    jsonrpc: Option<String>,
-    #[serde(default)]
-    id: Option<serde_json::Value>,
-    method: String,
-    #[serde(default)]
-    params: serde_json::Value,
-}
-
-#[derive(Debug, Deserialize)]
-struct ToolsCallParams {
-    name: String,
-    #[serde(default)]
-    arguments: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Deserialize)]
-struct PromptsGetParams {
-    name: String,
-    #[serde(default)]
-    arguments: Option<serde_json::Value>,
-}
-
-/// JSON-RPC 2.0 Response
-/// CRITICAL: jsonrpc and id fields are REQUIRED per spec - never skip them
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
-enum McpResponse {
-    Success {
-        jsonrpc: String,       // ALWAYS "2.0" - required by JSON-RPC 2.0 spec
-        id: serde_json::Value, // ALWAYS present (null if unknown) - required for requests
-        result: serde_json::Value,
-    },
-    Error {
-        jsonrpc: String,       // ALWAYS "2.0" - required by JSON-RPC 2.0 spec
-        id: serde_json::Value, // ALWAYS present (null if unknown) - required for requests
-        error: McpErrorResponse,
-    },
-}
-
-#[derive(Debug, Serialize)]
-struct McpErrorResponse {
-    code: i32,
-    message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    data: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Serialize)]
-struct InitializeResult {
-    #[serde(rename = "protocolVersion")]
-    protocol_version: String,
-    capabilities: Capabilities,
-    #[serde(rename = "serverInfo")]
-    server_info: ServerInfo,
-}
-
-#[derive(Debug, Serialize)]
-struct Capabilities {
-    tools: serde_json::Value,
-    prompts: serde_json::Value,
-    resources: serde_json::Value,
-}
-
-#[derive(Debug, Serialize)]
-struct ServerInfo {
-    name: String,
-    version: String,
 }

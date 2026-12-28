@@ -7,19 +7,20 @@ use crate::i18n::{t, Op};
 use crate::modals::confirm::ConfirmOption;
 use crate::state::rag::RagTab;
 use crate::state::vector::VectorTab;
-use crate::state::{ConnectionType, ScriptConfirmAction, ScriptMode};
+use crate::state::{ConnectionType, QueryField, ScriptConfirmAction, ScriptMode};
 use crate::testing::{
-    app_with_server, model_info, numbered_docs, press, press_with, render_to_string, type_text,
-    FakeServer,
+    app_with_server, dead_url, model_info, numbered_docs, press, press_with, render_to_string,
+    serve_http, type_text, FakeServer,
 };
 use crossterm::event::{KeyCode, KeyModifiers};
 use ironbase_mcp_types::responses::{
     AutoEmbedDisableResponse, EmbedCacheClearResponse, EmbedJobCancelResponse,
-    EmbedJobListResponse, EmbedModelsListResponse, EmbedTextResponse, Flag, FulltextIndexInfo,
-    FuzzyIndexInfo, HnswParams, IndexListAll, IndexListResponse, IndexStatsResponse, JobInfo,
-    JobStatus, JobType, RagCollectionCreateResponse, RagCollectionStatsResponse, RagConfigView,
-    RagCreatedConfig, RagCreatedIndexes, RagDocumentImportResponse, RagImported, RagStats,
-    TypedIndexList, VectorIndexInfo, VectorMetric,
+    EmbedJobListResponse, EmbedJobStatusResponse, EmbedModelsListResponse, EmbedTextResponse, Flag,
+    FulltextIndexInfo, FuzzyIndexInfo, HnswParams, IndexListAll, IndexListResponse,
+    IndexStatsResponse, JobInfo, JobStatus, JobType, RagCollectionCreateResponse,
+    RagCollectionStatsResponse, RagConfigView, RagCreatedConfig, RagCreatedIndexes,
+    RagDocumentImportResponse, RagImported, RagStats, TypedIndexList, VectorIndexInfo,
+    VectorMetric,
 };
 use serde_json::{json, to_value, Value};
 use std::sync::Arc;
@@ -895,6 +896,8 @@ async fn test_rag_models_tab_uses_the_selected_provider() {
 
     press(&mut app, KeyCode::Esc).await;
     press(&mut app, KeyCode::Char('e')).await;
+    assert!(server.calls_to("auto_embed_enable").is_empty());
+    press(&mut app, KeyCode::Enter).await;
     assert_eq!(
         server.calls_to("auto_embed_enable"),
         vec![json!({"collection": "users", "source_field": "content",
@@ -1003,6 +1006,270 @@ async fn test_script_discard_confirm_enter_does_not_confirm() {
     press(&mut app, KeyCode::Char('y')).await;
     assert_eq!(app.script_state_mut().unwrap().mode, ScriptMode::Browse);
     assert!(!app.script_state_mut().unwrap().dirty);
+}
+
+// === Script: tags, statistics, any version ===
+
+/// `script_get` of `cleanup` v3 with the given tags
+fn cleanup_script(tags: Value) -> Value {
+    json!({
+        "name": "cleanup", "code": "1 + 1", "description": "d",
+        "created_at": "2026-11-15T10:00:00Z", "updated_at": "2026-11-15T10:00:00Z",
+        "version": 3, "tags": tags, "dependencies": []
+    })
+}
+
+/// The script window on `cleanup`, opened for editing
+async fn script_app_editing(server: &std::sync::Arc<crate::testing::FakeServer>) -> App {
+    server.respond(
+        "script_list",
+        json!({"scripts": [script_info("cleanup", 3)], "count": 1}),
+    );
+    server.respond("script_get", cleanup_script(json!(["a", "b"])));
+    let mut app = app_with_server(server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('s')).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.script_state_mut().unwrap().mode, ScriptMode::Edit);
+    server.clear_calls();
+    app
+}
+
+/// A save that only changes the tags uses `script_tags_remove` /
+/// `script_tags_add`: no new version; an unchanged script is not saved; a
+/// code change is a `script_save` with the editor's tags
+#[tokio::test]
+async fn test_script_tag_only_change_keeps_the_version() {
+    let server = two_collections();
+    server.respond(
+        "script_tags_remove",
+        json!({"success": true, "name": "cleanup", "removed_tags": ["a"]}),
+    );
+    server.respond(
+        "script_tags_add",
+        json!({"success": true, "name": "cleanup", "added_tags": ["c"]}),
+    );
+    server.respond(
+        "script_save",
+        json!({"success": true, "name": "cleanup", "version": 4}),
+    );
+    let mut app = script_app_editing(&server).await;
+    {
+        let state = app.script_state_mut().unwrap();
+        state.tags = vec!["b".to_string(), "c".to_string()];
+        state.dirty = true;
+    }
+
+    app.save_script_async().await;
+    assert!(server.calls_to("script_save").is_empty());
+    assert_eq!(
+        server.calls_to("script_tags_remove"),
+        vec![json!({"name": "cleanup", "tags": ["a"]})]
+    );
+    assert_eq!(
+        server.calls_to("script_tags_add"),
+        vec![json!({"name": "cleanup", "tags": ["c"]})]
+    );
+    let state = app.script_state_mut().unwrap();
+    assert_eq!(state.version, 3);
+    assert!(!state.dirty);
+    assert_eq!(
+        state.message.as_deref(),
+        Some(t().script_tags_saved(3).as_str())
+    );
+
+    // Only an addition: no removal call
+    state.tags.push("d".to_string());
+    server.clear_calls();
+    app.save_script_async().await;
+    assert!(server.calls_to("script_tags_remove").is_empty());
+    assert_eq!(
+        server.calls_to("script_tags_add"),
+        vec![json!({"name": "cleanup", "tags": ["d"]})]
+    );
+
+    // Nothing changed: nothing is sent
+    server.clear_calls();
+    app.save_script_async().await;
+    assert!(server.calls().is_empty());
+
+    // A code change is a new version, with the editor's tags
+    app.script_state_mut().unwrap().editor.set_text("2 + 2");
+    app.save_script_async().await;
+    assert!(server.calls_to("script_tags_add").is_empty());
+    assert_eq!(
+        server.calls_to("script_save"),
+        vec![json!({
+            "name": "cleanup", "code": "2 + 2", "description": "d",
+            "tags": ["b", "c", "d"], "dependencies": []
+        })]
+    );
+    assert_eq!(app.script_state_mut().unwrap().version, 4);
+    // Saved: a second save sends nothing
+    server.clear_calls();
+    app.save_script_async().await;
+    assert!(server.calls().is_empty());
+}
+
+/// A failed tag save shows the error and stays unsaved: the next save sends
+/// the same change again
+#[tokio::test]
+async fn test_script_tag_save_failure_is_retried() {
+    let server = two_collections();
+    server.fail("script_tags_remove", "boom");
+    server.respond(
+        "script_tags_add",
+        json!({"success": true, "name": "cleanup", "added_tags": ["c"]}),
+    );
+    let mut app = script_app_editing(&server).await;
+    app.script_state_mut().unwrap().tags = vec!["b".to_string(), "c".to_string()];
+
+    app.save_script_async().await;
+    let state = app.script_state_mut().unwrap();
+    assert!(state.error.as_deref().unwrap().contains("boom"));
+    assert!(server.calls_to("script_tags_add").is_empty());
+    // The list is reloaded: the server's tags are shown there
+    assert_eq!(server.calls_to("script_list").len(), 1);
+
+    server.respond(
+        "script_tags_remove",
+        json!({"success": true, "name": "cleanup", "removed_tags": ["a"]}),
+    );
+    server.clear_calls();
+    app.save_script_async().await;
+    assert_eq!(
+        server.calls_to("script_tags_remove"),
+        vec![json!({"name": "cleanup", "tags": ["a"]})]
+    );
+    assert_eq!(
+        server.calls_to("script_tags_add"),
+        vec![json!({"name": "cleanup", "tags": ["c"]})]
+    );
+    assert_eq!(app.script_state_mut().unwrap().error, None);
+}
+
+/// `s` in the list loads the selected script's statistics; they show only
+/// while that script is selected
+#[tokio::test]
+async fn test_script_stats_of_the_selected_script() {
+    let server = two_collections();
+    server.respond(
+        "script_list",
+        json!({"scripts": [script_info("cleanup", 3), script_info("other", 1)], "count": 2}),
+    );
+    server.respond(
+        "script_stats",
+        json!({
+            "name": "cleanup", "execution_count": 4, "last_run_at": "2026-12-01T10:00:00Z",
+            "last_run_success": false, "total_execution_time_ms": 10,
+            "avg_execution_time_ms": 2.5
+        }),
+    );
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('s')).await;
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Char('s')).await;
+    assert_eq!(
+        server.calls_to("script_stats"),
+        vec![json!({"name": "cleanup"})]
+    );
+    let line = t().script_stats(4, Some(false), 2.5, 10);
+    assert!(render_to_string(&app, 120, 36).contains(&line));
+    press(&mut app, KeyCode::Char('j')).await;
+    assert!(!render_to_string(&app, 120, 36).contains(&line));
+    press(&mut app, KeyCode::Char('k')).await;
+    assert!(render_to_string(&app, 120, 36).contains(&line));
+
+    server.fail("script_stats", "nope");
+    press(&mut app, KeyCode::Char('s')).await;
+    let error = app.script_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.contains("nope"));
+}
+
+/// A version number typed in the history loads that version with
+/// `script_version_get`; Backspace and Esc edit and clear the number
+#[tokio::test]
+async fn test_script_history_loads_a_typed_version() {
+    let server = two_collections();
+    server.respond(
+        "script_list",
+        json!({"scripts": [script_info("cleanup", 3)], "count": 1}),
+    );
+    server.respond("script_get", cleanup_script(json!([])));
+    server.respond(
+        "script_history",
+        json!({"history": [script_version("cleanup", 2, "b")], "count": 1}),
+    );
+    server.respond(
+        "script_version_get",
+        script_version("cleanup", 1, "old code"),
+    );
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('s')).await;
+    press(&mut app, KeyCode::Char('h')).await;
+    assert_eq!(app.script_state_mut().unwrap().mode, ScriptMode::History);
+    // The current version is not in the history: it is shown above it
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(&t().history_version_input(3, 0)));
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Char('1')).await;
+    press(&mut app, KeyCode::Char('2')).await;
+    assert_eq!(app.script_state_mut().unwrap().version_input, 12);
+    assert!(render_to_string(&app, 120, 36).contains(&t().history_version_input(3, 12)));
+    press(&mut app, KeyCode::Backspace).await;
+    assert_eq!(app.script_state_mut().unwrap().version_input, 1);
+    // Esc clears the number first, the history stays
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.script_state_mut().unwrap().version_input, 0);
+    assert_eq!(app.script_state_mut().unwrap().mode, ScriptMode::History);
+    assert!(server.calls().is_empty());
+
+    press(&mut app, KeyCode::Char('1')).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("script_version_get"),
+        vec![json!({"name": "cleanup", "version": 1})]
+    );
+    let state = app.script_state_mut().unwrap();
+    assert_eq!(state.mode, ScriptMode::Edit);
+    assert_eq!(state.editor.text(), "old code");
+    assert_eq!(state.version_input, 0);
+    assert!(state.dirty);
+    assert_eq!(
+        state.message.as_deref(),
+        Some(t().version_loaded_readonly(1).as_str())
+    );
+}
+
+/// A version the server does not have: the error shows, the history stays
+#[tokio::test]
+async fn test_script_history_typed_version_failure() {
+    let server = two_collections();
+    server.respond(
+        "script_list",
+        json!({"scripts": [script_info("cleanup", 3)], "count": 1}),
+    );
+    server.respond("script_get", cleanup_script(json!([])));
+    server.respond("script_history", json!({"history": [], "count": 0}));
+    server.fail(
+        "script_version_get",
+        "Version 9 of script 'cleanup' not found",
+    );
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('s')).await;
+    press(&mut app, KeyCode::Char('h')).await;
+
+    press(&mut app, KeyCode::Char('9')).await;
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.script_state_mut().unwrap();
+    assert_eq!(state.mode, ScriptMode::History);
+    assert_eq!(state.version_input, 9);
+    assert!(state.error.as_deref().unwrap().contains("Version 9"));
 }
 
 // === Shift+P: collection ACL editor ===
@@ -1133,6 +1400,8 @@ async fn test_database_switch_reports_success() {
     server.clear_calls();
 
     press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    press(&mut app, KeyCode::Char('y')).await;
 
     assert_eq!(app.modal(), None);
     assert_eq!(
@@ -1158,6 +1427,7 @@ async fn test_database_switch_keeps_collection_list_error_visible() {
     server.fail("collection_list", "list failed");
 
     press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Char('y')).await;
 
     assert_eq!(app.modal(), None);
     assert_eq!(server.calls_to("db_open").len(), 1);
@@ -1170,11 +1440,263 @@ async fn test_database_switch_keeps_collection_list_error_visible() {
     assert!(error.contains("list failed"), "{}", error);
     // The success status must not replace the error
     assert_eq!(app.status_message, None);
+    // The old database's collections are not shown as the new one's
+    assert!(app.collections.is_empty());
+    assert!(app.collection_indexes.is_empty());
     // The status bar shows the error (cut short by the key hints at this
     // width; `e` opens the full text)
     let screen = render_to_string(&app, 120, 36);
     assert!(screen.contains("Hiba: A kol"), "{}", screen);
     assert!(!screen.contains("Adatbázis megnyitva"), "{}", screen);
+}
+
+#[tokio::test]
+async fn test_database_switch_over_http_asks_first() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_database_modal_with_path(&mut app, "/data/New.mlite").await;
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    assert!(server.calls_to("db_open").is_empty());
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("/data/New.mlite"), "{}", screen);
+    assert!(screen.contains("minden csatlakozott"), "{}", screen);
+    assert!(screen.contains("127.0.0.1"), "{}", screen);
+
+    // Enter on the default (Cancel) button does not switch either
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Database));
+    assert!(server.calls_to("db_open").is_empty());
+    assert_eq!(
+        app.database_state_mut().unwrap().path.value(),
+        "/data/New.mlite"
+    );
+}
+
+#[tokio::test]
+async fn test_database_switch_cancel_returns_to_the_database_modal() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_database_modal_with_path(&mut app, "/data/New.mlite").await;
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Char('n')).await;
+
+    assert_eq!(app.modal(), Some(Modal::Database));
+    assert!(server.calls().is_empty());
+}
+
+#[tokio::test]
+async fn test_failed_database_switch_shows_the_error_in_the_modal() {
+    let server = two_collections();
+    server.fail("db_open", "no such file");
+    let mut app = app_with_server(&server).await;
+    open_database_modal_with_path(&mut app, "/data/Missing.mlite").await;
+
+    press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Char('y')).await;
+
+    assert_eq!(app.modal(), Some(Modal::Database));
+    assert_eq!(server.calls_to("db_open").len(), 1);
+    let state = app.database_state_mut().unwrap();
+    assert!(!state.loading);
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.contains("no such file"), "{}", error);
+    // The old collections stay
+    assert_eq!(app.collections.len(), 2);
+}
+
+// === Connection (HTTP: URL, API key) ===
+
+/// Clear the focused connection field and type `text` into it
+async fn replace_field(app: &mut App, text: &str) {
+    press_with(app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    press(app, KeyCode::End).await;
+    press_with(app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(app, text).await;
+}
+
+#[tokio::test]
+async fn test_connect_modal_switches_to_another_server() {
+    let old = two_collections();
+    let mut app = app_with_server(&old).await;
+    let new = FakeServer::new(vec![("orders", vec![json!({"_id": 1})])]);
+    let front = serve_http(new.clone()).await;
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('k')).await;
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    let state = app.connect_state().unwrap();
+    assert_eq!(state.url.value(), app.config.mcp_url);
+
+    replace_field(&mut app, &front.url).await;
+    press(&mut app, KeyCode::Tab).await;
+    replace_field(&mut app, "sk-new-key").await;
+    // The key is never drawn
+    let screen = render_to_string(&app, 120, 36);
+    assert!(!screen.contains("sk-new-key"), "{}", screen);
+    assert!(screen.contains("••••••••••"), "{}", screen);
+
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.error_message, None);
+    let names: Vec<_> = app.collections.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["orders"]);
+    assert_eq!(app.config.mcp_url, front.url);
+    assert_eq!(app.config.mcp_api_key.as_deref(), Some("sk-new-key"));
+    assert_eq!(app.connection_type, ConnectionType::Localhost);
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Csatlakozva: 127.0.0.1")
+    );
+    let auth = front.auth.lock().unwrap().clone();
+    assert!(!auth.is_empty());
+    assert!(
+        auth.iter()
+            .all(|a| a.as_deref() == Some("Bearer sk-new-key")),
+        "{:?}",
+        auth
+    );
+    assert!(!new.calls_to("collection_list").is_empty());
+}
+
+#[tokio::test]
+async fn test_failed_connect_keeps_the_old_connection() {
+    let old = two_collections();
+    let mut app = app_with_server(&old).await;
+    let url_before = app.config.mcp_url.clone();
+    let dead = dead_url().await;
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('k')).await;
+    replace_field(&mut app, &dead).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    let error = app
+        .connect_state()
+        .unwrap()
+        .error
+        .clone()
+        .unwrap_or_default();
+    assert!(error.starts_with("Csatlakozás sikertelen"), "{}", error);
+    assert_eq!(app.config.mcp_url, url_before);
+    assert_eq!(app.collections.len(), 2);
+
+    // Esc leaves the old connection working
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), None);
+    old.clear_calls();
+    press(&mut app, KeyCode::Char('R')).await;
+    assert!(!old.calls_to("collection_list").is_empty());
+}
+
+#[tokio::test]
+async fn test_connect_requires_a_url() {
+    let old = two_collections();
+    let mut app = app_with_server(&old).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('k')).await;
+    replace_field(&mut app, "  ").await;
+    old.clear_calls();
+
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    assert_eq!(
+        app.connect_state().unwrap().error.as_deref(),
+        Some(t().url_required())
+    );
+    assert!(old.calls().is_empty());
+}
+
+/// A server that accepts `initialize` but rejects the tools (a wrong key:
+/// the server checks it per tool call) is not switched to
+#[tokio::test]
+async fn test_connect_rejected_by_the_tools_keeps_the_old_connection() {
+    let old = two_collections();
+    let mut app = app_with_server(&old).await;
+    let url_before = app.config.mcp_url.clone();
+    let new = FakeServer::new(vec![]);
+    new.fail("collection_list", "Access denied: invalid API key");
+    let front = serve_http(new).await;
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('k')).await;
+    replace_field(&mut app, &front.url).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    let error = app
+        .connect_state()
+        .unwrap()
+        .error
+        .clone()
+        .unwrap_or_default();
+    assert!(error.contains("invalid API key"), "{}", error);
+    assert_eq!(app.config.mcp_url, url_before);
+    assert_eq!(app.collections.len(), 2);
+    old.clear_calls();
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Char('R')).await;
+    assert!(!old.calls_to("collection_list").is_empty());
+}
+
+/// A key cleared on the connection screen stays cleared: the screen shows
+/// the session's key, not `IRONBASE_API_KEY` behind it
+#[tokio::test]
+async fn test_connect_screen_shows_the_sessions_key_not_the_environment() {
+    // Nothing in the library reads the variable (the CLI reads it into the
+    // config), so setting it here affects no other test
+    std::env::set_var("IRONBASE_API_KEY", "sk-env-3f9a1c");
+    let mut app = App::new(Config {
+        mcp_api_key: None,
+        ..Config::default()
+    });
+    app.open_connect(None);
+    let key = app.connect_state().unwrap().api_key.value().to_string();
+    std::env::remove_var("IRONBASE_API_KEY");
+    assert_eq!(key, "");
+}
+
+/// A failed startup connection opens the connection screen, prefilled,
+/// with the error; correcting the URL there connects
+#[tokio::test]
+async fn test_failed_startup_connection_opens_the_connect_screen() {
+    let dead = dead_url().await;
+    let mut app = App::new(Config {
+        mcp_url: dead.clone(),
+        mcp_api_key: Some("sk-start".to_string()),
+        ..Config::default()
+    });
+
+    app.open_http_connection_async().await;
+
+    assert_eq!(app.modal(), Some(Modal::Connect));
+    assert!(app.db.is_none());
+    let state = app.connect_state().unwrap();
+    assert_eq!(state.url.value(), dead);
+    assert_eq!(state.api_key.value(), "sk-start");
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.starts_with("Csatlakozás sikertelen"), "{}", error);
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("Kapcsolat a szerverhez"), "{}", screen);
+    assert!(!screen.contains("sk-start"), "{}", screen);
+    assert_eq!(app.error_message.as_ref(), Some(&error));
+
+    let server = two_collections();
+    let front = serve_http(server).await;
+    replace_field(&mut app, &front.url).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.collections.len(), 2);
+    // The startup error is gone with the connection
+    assert_eq!(app.error_message, None);
 }
 
 // === Typing ===
@@ -1216,7 +1738,11 @@ async fn test_uppercase_j_and_c_go_into_export_path() {
 
 // === Rendering smoke test ===
 
-const ALL_MODALS: [Modal; 21] = [
+const ALL_MODALS: [Modal; 27] = [
+    Modal::Fuzzy,
+    Modal::Transaction,
+    Modal::Bulk,
+    Modal::Distinct,
     Modal::Search,
     Modal::Actions,
     Modal::Help,
@@ -1238,6 +1764,8 @@ const ALL_MODALS: [Modal; 21] = [
     Modal::Listener,
     Modal::VectorSearch,
     Modal::Rag,
+    Modal::Connect,
+    Modal::Schema,
 ];
 
 const SIZES: [(u16, u16); 3] = [(120, 36), (80, 24), (20, 6)];
@@ -1324,6 +1852,20 @@ async fn test_modals_opened_by_keys_render_at_all_sizes() {
                 (KeyCode::Char('r'), KeyModifiers::NONE),
             ],
             Modal::Query,
+        ),
+        (
+            vec![
+                (KeyCode::Char('a'), KeyModifiers::NONE),
+                (KeyCode::Char('w'), KeyModifiers::NONE),
+            ],
+            Modal::Bulk,
+        ),
+        (
+            vec![
+                (KeyCode::Char('a'), KeyModifiers::NONE),
+                (KeyCode::Char('t'), KeyModifiers::NONE),
+            ],
+            Modal::Transaction,
         ),
         (
             vec![
@@ -1445,15 +1987,13 @@ async fn test_explain_modal_shows_real_plan_fields() {
     assert!(!screen.contains("Unknown"), "{screen}");
 }
 
+/// A `db_stats` response as the server sends it
+const DB_STATS: &str = r#"{"database":{"path":"/data/test.mlite","file_size_bytes":71483,"file_size":"69.81 KB"},"collections":[{"name":"users","document_count":4,"btree_index_count":7,"btree_indexes":["users_age","users_bio_fts","users_city_age","users_email","users_id","users_name_fuzzy","users_vec_emb"],"vector_index_count":1,"vector_indexes":[{"name":"users_vec_emb","field":"emb","dim":3,"metric":"dotproduct","vector_count":3}],"total_vectors":3}],"summary":{"collection_count":1,"total_documents":4,"total_btree_indexes":7,"total_vector_indexes":1,"total_vectors":3},"server":{"version":"1.0.0","protocol":"http","host":"127.0.0.1","port":8080,"require_api_key":true},"storage_wastage":{"file_size_bytes":71483,"file_size_mb":0,"estimated_live_bytes":0,"estimated_live_mb":0,"bloat_ratio":"infinity (never compacted)","total_writes":4,"total_live":4,"dead_writes":0}}"#;
+
 #[tokio::test]
 async fn test_server_info_shows_index_totals() {
     let server = two_collections();
-    server.respond(
-        "db_stats",
-        wire(
-            r#"{"database":{"path":"/data/test.mlite","file_size_bytes":71483,"file_size":"69.81 KB"},"collections":[{"name":"users","document_count":4,"btree_index_count":7,"btree_indexes":["users_age","users_bio_fts","users_city_age","users_email","users_id","users_name_fuzzy","users_vec_emb"],"vector_index_count":1,"vector_indexes":[{"name":"users_vec_emb","field":"emb","dim":3,"metric":"dotproduct","vector_count":3}],"total_vectors":3}],"summary":{"collection_count":1,"total_documents":4,"total_btree_indexes":7,"total_vector_indexes":1,"total_vectors":3},"server":{"version":"1.0.0","protocol":"http","host":"127.0.0.1","port":8080,"require_api_key":true},"storage_wastage":{"file_size_bytes":71483,"file_size_mb":0,"estimated_live_bytes":0,"estimated_live_mb":0,"bloat_ratio":"infinity (never compacted)","total_writes":4,"total_live":4,"dead_writes":0}}"#,
-        ),
-    );
+    server.respond("db_stats", wire(DB_STATS));
     let mut app = app_with_server(&server).await;
 
     shift(&mut app, 'I').await;
@@ -1901,6 +2441,477 @@ async fn test_index_analyze_and_collection_create_drop_use_built_ins() {
         Some("Kollekció létrehozva: logs")
     );
     assert_eq!(app.current_collection_name(), Some("logs"));
+}
+
+/// Renaming the selected collection (actions menu `n`): the entry keeps its
+/// selection, filter and sort although its place in the sorted list changes
+#[tokio::test]
+async fn test_rename_collection_keeps_the_selection_and_filter() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    assert_eq!(app.current_collection_name(), Some("users"));
+    app.active_filter = Some(json!({"n": {"$gte": 3}}));
+    app.active_sort = Some(json!({"n": -1}));
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('n')).await;
+    let Some(crate::app::OpenModal::NewCollection(state)) = app.open_modal() else {
+        panic!("the rename dialog is not open");
+    };
+    assert_eq!(state.name.value(), "users");
+    assert!(render_to_string(&app, 100, 30).contains("Kollekció átnevezése: users"));
+
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "zusers").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("collection_rename"),
+        vec![json!({"old_collection": "users", "new_collection": "zusers"})]
+    );
+    assert_eq!(app.modal(), None);
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Kollekció átnevezve: users → zusers")
+    );
+    // "visits" now sorts first: the selection followed the renamed entry
+    let names: Vec<_> = app.collections.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["visits", "zusers"]);
+    assert_eq!(app.current_collection_name(), Some("zusers"));
+    assert_eq!(app.active_filter, Some(json!({"n": {"$gte": 3}})));
+    assert_eq!(app.active_sort, Some(json!({"n": -1})));
+}
+
+/// A rename that cannot be done keeps the dialog open with the reason, and
+/// the list as it was; the same name or an existing one is not sent
+#[tokio::test]
+async fn test_rename_collection_errors_stay_in_the_dialog() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    let rename_error = |app: &mut App| {
+        let Some(crate::app::OpenModal::NewCollection(state)) = app.open_modal() else {
+            panic!("the rename dialog is not open");
+        };
+        state.error.clone()
+    };
+
+    app.open_rename_collection();
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        rename_error(&mut app).as_deref(),
+        Some(t().name_unchanged())
+    );
+
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "visits").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        rename_error(&mut app).as_deref(),
+        Some(t().collection_exists())
+    );
+    assert!(server.calls_to("collection_rename").is_empty());
+
+    server.fail(
+        "collection_rename",
+        "Cannot rename protected collection 'users'",
+    );
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "people").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(server.calls_to("collection_rename").len(), 1);
+    let error = rename_error(&mut app).unwrap();
+    assert!(
+        error.contains("Cannot rename protected collection"),
+        "{error}"
+    );
+    assert!(error.starts_with("Átnevezés"), "{error}");
+    assert_eq!(app.modal(), Some(Modal::NewCollection));
+    assert_eq!(app.current_collection_name(), Some("users"));
+}
+
+/// A rename answered with an error that the server did carry out (a lost
+/// answer, or a failed ACL/RAG move after it) is taken from the collection
+/// list: the dialog closes on the renamed collection and the error is shown
+#[tokio::test]
+async fn test_rename_collection_error_after_a_done_rename_follows_the_server() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.open_rename_collection();
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "people").await;
+    // The server renames, then answers with an error
+    server.collections.lock().unwrap()[0].0 = "people".to_string();
+    server.fail(
+        "collection_rename",
+        "Collection 'users' was renamed to 'people', but moving its ACL entries failed: x",
+    );
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.current_collection_name(), Some("people"));
+    let error = app.error_message.clone().unwrap_or_default();
+    assert!(error.contains("moving its ACL entries failed"), "{error}");
+}
+
+/// The schema editor (actions menu `m`): opens with the collection's schema,
+/// Ctrl+S saves it with `schema_set`, an empty text removes it
+#[tokio::test]
+async fn test_schema_editor_saves_and_removes_the_schema() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('m')).await;
+    assert_eq!(app.modal(), Some(Modal::Schema));
+    assert_eq!(app.schema_state_mut().unwrap().editor.text(), "");
+    assert!(render_to_string(&app, 100, 30).contains("Séma: users"));
+
+    crate::handlers::handle_paste(&mut app, r#"{"type": "object", "required": ["name"]}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let schema = json!({"type": "object", "required": ["name"]});
+    assert_eq!(
+        server.calls_to("schema_set"),
+        vec![json!({"collection": "users", "schema": schema})]
+    );
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.status_message.as_deref(), Some("Séma mentve: users"));
+
+    // Reopened: the stored schema, as pretty JSON
+    app.open_schema_async().await;
+    let text = app.schema_state_mut().unwrap().editor.text();
+    assert_eq!(text, serde_json::to_string_pretty(&schema).unwrap());
+
+    // An empty text removes it (no `schema` argument)
+    app.schema_state_mut().unwrap().editor = crate::widgets::TextArea::new("");
+    server.clear_calls();
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("schema_set"),
+        vec![json!({"collection": "users"})]
+    );
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("Séma eltávolítva: users")
+    );
+    assert!(server.schemas.lock().unwrap().is_empty());
+}
+
+/// A schema another client changed since it was loaded is not overwritten
+/// silently: the first save warns, the second overwrites; a collection
+/// dropped meanwhile is not created again by the save
+#[tokio::test]
+async fn test_schema_editor_detects_a_concurrent_change() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.open_schema_async().await;
+    crate::handlers::handle_paste(&mut app, r#"{"type": "object"}"#);
+
+    server
+        .schemas
+        .lock()
+        .unwrap()
+        .insert("users".into(), json!({"type": "object", "required": ["x"]}));
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("schema_set").is_empty());
+    assert_eq!(
+        app.schema_state_mut().unwrap().notice.as_deref(),
+        Some(t().schema_conflict())
+    );
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(server.calls_to("schema_set").len(), 1);
+    assert_eq!(app.modal(), None);
+    assert_eq!(
+        server.schemas.lock().unwrap().get("users"),
+        Some(&json!({"type": "object"}))
+    );
+
+    // Dropped while the editor was open: the save fails, nothing is sent
+    app.open_schema_async().await;
+    server.fail("schema_get", "Collection 'users' not found");
+    server.clear_calls();
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("schema_set").is_empty());
+    let error = app.schema_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.contains("not found"), "{error}");
+}
+
+/// Invalid JSON is not sent, a server refusal stays in the editor, unsaved
+/// changes need a second Esc, and a failed load opens nothing
+#[tokio::test]
+async fn test_schema_editor_errors() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.open_schema_async().await;
+
+    crate::handlers::handle_paste(&mut app, "{");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let error = app.schema_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.starts_with("Hibás JSON"), "{error}");
+    assert!(server.calls_to("schema_set").is_empty());
+
+    app.schema_state_mut().unwrap().editor = crate::widgets::TextArea::new("\"x\"");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(server.calls_to("schema_set").len(), 1);
+    let error = app.schema_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.contains("Schema must be a JSON object"), "{error}");
+    assert_eq!(app.modal(), Some(Modal::Schema));
+
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), Some(Modal::Schema));
+    assert_eq!(
+        app.schema_state_mut().unwrap().notice.as_deref(),
+        Some(t().unsaved_changes())
+    );
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), None);
+
+    server.fail("schema_get", "boom");
+    app.open_schema_async().await;
+    assert_eq!(app.modal(), None);
+    let error = app.error_message.clone().unwrap_or_default();
+    assert!(error.contains("boom"), "{error}");
+}
+
+/// Ctrl+G turns the query builder into a pipeline editor: Ctrl+S runs
+/// `aggregate`, Enter stays a newline, Ctrl+E (explain) is off, and each mode
+/// keeps its own text
+#[tokio::test]
+async fn test_query_builder_runs_an_aggregate_pipeline() {
+    let server = two_collections();
+    // The server's shape (mcp-server/tests/golden/response_wire.txt)
+    server.respond(
+        "aggregate",
+        wire(r#"{"results":[{"_id":null,"n":1},{"_id":"Győr","n":2}],"count":2}"#),
+    );
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('r')).await;
+    let find_text = app.query_state_mut().unwrap().editor.text();
+
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().aggregate_title()), "{screen}");
+    assert!(!screen.contains("^E"), "{screen}");
+
+    let pipeline = r#"[{"$group": {"_id": "$city", "n": {"$sum": 1}}}]"#;
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new(pipeline);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("aggregate"),
+        vec![
+            json!({"collection": "users", "pipeline": [{"$group": {"_id": "$city", "n": {"$sum": 1}}}]})
+        ]
+    );
+    let state = app.query_state_mut().unwrap();
+    assert_eq!(state.total_count, 2);
+    assert_eq!(state.results.as_ref().map(Vec::len), Some(2));
+    assert_eq!(state.error, None);
+    assert!(render_to_string(&app, 120, 36).contains("Győr"));
+
+    // Enter edits the pipeline, it does not become the browser's filter
+    server.clear_calls();
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Query));
+    assert_eq!(
+        app.query_state_mut().unwrap().editor.text().lines().count(),
+        2
+    );
+    press_with(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("explain").is_empty());
+
+    // Back to find: its text is still there, the pipeline waits
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.query_state_mut().unwrap().editor.text(), find_text);
+    assert!(render_to_string(&app, 120, 36).contains(t().query_title()));
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    assert!(app
+        .query_state_mut()
+        .unwrap()
+        .editor
+        .text()
+        .contains("$group"));
+}
+
+/// A pipeline that is not JSON or not an array is not sent; a server refusal
+/// stays in the modal
+#[tokio::test]
+async fn test_query_builder_aggregate_errors() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('r')).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new("[");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let error = app.query_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.starts_with("Hibás JSON"), "{error}");
+
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new(r#"{"$match": {}}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.query_state_mut().unwrap().error.as_deref(),
+        Some(t().pipeline_must_be_array())
+    );
+    assert!(server.calls_to("aggregate").is_empty());
+
+    // A rerun that fails does not leave the previous results on screen
+    server.respond("aggregate", wire(r#"{"results":[{"_id":1}],"count":1}"#));
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new("[]");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.query_state_mut().unwrap().total_count, 1);
+    server.fail("aggregate", "Unknown aggregation stage: $nope");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let state = app.query_state_mut().unwrap();
+    assert_eq!((state.results.clone(), state.total_count), (None, 0));
+    assert!(state.error.is_some());
+
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new(r#"[{"$nope": 1}]"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(server.calls_to("aggregate").len(), 3);
+    assert_eq!(app.modal(), Some(Modal::Query));
+    let error = app.query_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.contains("Unknown aggregation stage"), "{error}");
+    assert_eq!(app.query_state_mut().unwrap().results, None);
+}
+
+/// A find rerun that fails does not leave the previous results on screen
+#[tokio::test]
+async fn test_failed_find_rerun_drops_the_old_results() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('r')).await;
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new("{}");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert!(app.query_state_mut().unwrap().total_count > 0);
+
+    server.fail("find", "boom");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let state = app.query_state_mut().unwrap();
+    assert_eq!((state.results.clone(), state.total_count), (None, 0));
+    assert!(state.error.clone().unwrap().contains("boom"));
+}
+
+/// The template list follows the mode
+#[tokio::test]
+async fn test_query_templates_follow_the_mode() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('r')).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains(crate::state::QueryTemplate::GroupCount.name()),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Esc).await;
+
+    // A template replaces the pipeline, so the previous results go
+    server.respond("aggregate", wire(r#"{"results":[{"_id":1}],"count":1}"#));
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.query_state_mut().unwrap().total_count, 1);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.query_state_mut().unwrap();
+    assert_eq!(state.editor.text(), crate::state::AGGREGATE_TEMPLATES[1].1);
+    assert_eq!((state.results.clone(), state.total_count), (None, 0));
+    assert!(state.parse_pipeline().is_ok());
+}
+
+/// Actions menu `u`: the distinct values of a field under the browser's
+/// filter; one more than shown is asked for
+#[tokio::test]
+async fn test_distinct_values_follow_the_filter() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.active_filter = Some(json!({"even": true}));
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('u')).await;
+    assert_eq!(app.modal(), Some(Modal::Distinct));
+    let screen = render_to_string(&app, 100, 30);
+    assert!(screen.contains("Egyedi értékek: users"), "{screen}");
+    assert!(screen.contains(r#"Szűrő: {"even":true}"#), "{screen}");
+
+    type_text(&mut app, "n").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("distinct"),
+        vec![
+            json!({"collection": "users", "field": "n", "query": {"even": true},
+                    "limit": crate::state::DISTINCT_LIMIT + 1})
+        ]
+    );
+    let state = app.distinct_state_mut().unwrap();
+    let expected: Vec<_> = (0..30).step_by(2).map(|n| json!(n)).collect();
+    assert_eq!(state.values, Some(expected));
+    assert!(!state.more);
+    let screen = render_to_string(&app, 100, 30);
+    assert!(screen.contains("Találatok (15)"), "{screen}");
+    assert!(screen.contains("28"), "{screen}");
+
+    press(&mut app, KeyCode::Down).await;
+    assert_eq!(app.distinct_state_mut().unwrap().selected, 1);
+
+    // Another field drops the previous field's values
+    press(&mut app, KeyCode::Backspace).await;
+    assert_eq!(app.distinct_state_mut().unwrap().values, None);
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), None);
+
+    // Without a filter: every document
+    app.active_filter = None;
+    app.open_distinct();
+    assert!(render_to_string(&app, 100, 30).contains(t().distinct_no_filter()));
+    type_text(&mut app, "n").await;
+    server.clear_calls();
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(server.calls_to("distinct")[0]["query"], json!({}));
+    assert_eq!(
+        app.distinct_state_mut()
+            .unwrap()
+            .values
+            .as_ref()
+            .map(Vec::len),
+        Some(30)
+    );
+}
+
+/// An empty field is not sent; a server error replaces the previous values
+#[tokio::test]
+async fn test_distinct_errors() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.open_distinct();
+
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("distinct").is_empty());
+    assert_eq!(
+        app.distinct_state_mut().unwrap().error.as_deref(),
+        Some(t().field_name_required())
+    );
+
+    type_text(&mut app, "  ").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("distinct").is_empty());
+
+    // Spaces around a name are part of it
+    app.distinct_state_mut().unwrap().field = crate::widgets::TextInput::new(" n ");
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(server.calls_to("distinct")[0]["field"], " n ");
+
+    app.distinct_state_mut().unwrap().field = crate::widgets::TextInput::new("n");
+    press(&mut app, KeyCode::Enter).await;
+    assert!(app.distinct_state_mut().unwrap().values.is_some());
+    server.fail("distinct", "Distinct values exceed the response limit");
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.distinct_state_mut().unwrap();
+    assert_eq!(state.values, None);
+    assert!(state.error.clone().unwrap().contains("response limit"));
+    assert_eq!(app.modal(), Some(Modal::Distinct));
 }
 
 // === Search tool group: the server's real shapes (mcp-server/tests/golden/response_wire.txt) ===
@@ -2535,41 +3546,6 @@ async fn test_rag_import_reports_the_stored_chunks() {
         .is_some_and(|e| e.contains("Embedding failed")));
 }
 
-/// The search takes the server's metadata filter (a JSON object); one that
-/// is not an object is refused before the server
-#[tokio::test]
-async fn test_rag_search_sends_the_metadata_filter() {
-    let server = two_collections();
-    server.respond("search", trimmed_search_response());
-    let mut app = app_with_server(&server).await;
-    open_rag_search(&mut app).await;
-    type_text(&mut app, "rust").await;
-    press(&mut app, KeyCode::Tab).await;
-    press(&mut app, KeyCode::Tab).await;
-    type_text(&mut app, "[2026]").await;
-    press(&mut app, KeyCode::Enter).await;
-    assert!(server.calls_to("search").is_empty());
-    assert_eq!(
-        app.rag_state_mut().unwrap().error.as_deref(),
-        Some(t().json_object_required())
-    );
-
-    app.rag_state_mut()
-        .unwrap()
-        .search_filter
-        .set_value(r#"{"year": 2026}"#);
-    press(&mut app, KeyCode::Enter).await;
-    app.settle().await;
-    assert_eq!(
-        server.calls_to("search"),
-        [
-            json!({"collection": "users", "query": "rust", "filter": {"year": 2026},
-            "limit": 10, "format": "structured", "debug": false})
-        ]
-    );
-}
-
-/// The import names its document (re-importing it replaces, skips, fails or
 /// appends, as chosen) and attaches metadata to every chunk
 #[tokio::test]
 async fn test_rag_import_sends_doc_id_if_exists_and_metadata() {
@@ -2929,37 +3905,6 @@ async fn test_acl_editor_saves_anyone_deny_and_implied_permissions() {
             {"principal": "interface:internal", "permissions": "read,write,admin"}
         ]})]
     );
-}
-
-/// `c` removes the ACLs of collections that no longer exist (`acl_cleanup`),
-/// after a confirmation, and names them
-#[tokio::test]
-async fn test_acl_cleanup_removes_orphans() {
-    let server = two_collections();
-    server.respond(
-        "acl_list",
-        json!({"rules": [], "count": 0, "note": "No custom ACL rules defined."}),
-    );
-    server.respond(
-        "acl_cleanup",
-        json!({"success": true, "orphans_found": 2, "orphans_deleted": 2,
-            "collections": ["old", "gone"]}),
-    );
-    let mut app = app_with_server(&server).await;
-    app.connection_type = ConnectionType::Localhost;
-    shift(&mut app, 'A').await;
-    press(&mut app, KeyCode::Char('c')).await;
-    assert!(server.calls_to("acl_cleanup").is_empty());
-    let screen = render_to_string(&app, 120, 40);
-    assert!(screen.contains(t().confirm_acl_cleanup()), "{}", screen);
-    server.clear_calls();
-    press(&mut app, KeyCode::Char('y')).await;
-    assert_eq!(server.calls_to("acl_cleanup"), vec![json!({})]);
-    assert_eq!(
-        app.acl_state_mut().unwrap().success.as_deref(),
-        Some(t().acl_cleaned_up(2, 2, "old, gone").as_str())
-    );
-    assert_eq!(server.calls_to("acl_list").len(), 1);
 }
 
 /// A listener created over an existing one is reported as replaced, with the
@@ -3447,6 +4392,100 @@ async fn test_fulltext_query_keeps_its_result_keys() {
     assert_eq!(
         app.fulltext_state_mut().unwrap().query.value(),
         "async rust"
+    );
+}
+
+/// The API key modal with admin key `adm`, one listed key, local or not
+async fn api_key_modal(server: &std::sync::Arc<FakeServer>, local: bool) -> App {
+    use crate::modals::api_key::ApiKeyInfo;
+    let mut app = app_with_server(server).await;
+    app.open_modal = Some(crate::app::OpenModal::ApiKey(
+        crate::modals::api_key::ApiKeyState::new(),
+    ));
+    let state = app.api_key_state_mut().unwrap();
+    state.admin_key = Some("adm".to_string());
+    state.is_localhost = local;
+    state.set_keys(vec![ApiKeyInfo {
+        id: 7,
+        name: "ci".to_string(),
+        key_preview: "***".to_string(),
+        created_at: String::new(),
+        enabled: true,
+    }]);
+    server.clear_calls();
+    app
+}
+
+/// Over a non-loopback connection the admin key is never sent: `n`, `r`
+/// and `d` do nothing, and neither a create nor a revoke reaches the
+/// server (they only checked that an admin key was set)
+#[tokio::test]
+async fn test_admin_key_is_not_sent_to_a_remote_server() {
+    use crate::modals::api_key::{ApiKeyModalMode, ConfirmAction};
+
+    let server = two_collections();
+    let mut app = api_key_modal(&server, false).await;
+    for key in ['n', 'r', 'd'] {
+        press(&mut app, KeyCode::Char(key)).await;
+        assert_eq!(
+            app.api_key_state_mut().unwrap().mode,
+            ApiKeyModalMode::List,
+            "{key}"
+        );
+    }
+
+    app.api_key_state_mut().unwrap().mode = ApiKeyModalMode::Create;
+    type_text(&mut app, "ci").await;
+    press(&mut app, KeyCode::Enter).await;
+    app.api_key_state_mut().unwrap().mode = ApiKeyModalMode::Confirm;
+    app.api_key_state_mut().unwrap().confirm_action = Some(ConfirmAction::Revoke);
+    press(&mut app, KeyCode::Char('y')).await;
+
+    assert!(
+        server
+            .calls()
+            .iter()
+            .all(|(_, args)| args.get("admin_key").is_none()),
+        "{:?}",
+        server.calls()
+    );
+}
+
+/// Locally the new key is created with the admin key and shown once in
+/// the modal; the message names no file (it was also written to
+/// `new_key.txt`, where it outlived the session)
+#[tokio::test]
+async fn test_local_api_key_create_shows_the_key_without_a_file() {
+    use crate::modals::api_key::ApiKeyModalMode;
+
+    let server = two_collections();
+    server.respond(
+        "admin_apikey_create",
+        json!({"success": true, "id": 8, "key": "sk-new-31f0", "name": "ci2",
+               "created_at": "2026-12-20T10:00:00Z", "note": "Save this key now"}),
+    );
+    server.respond(
+        "admin_apikey_list",
+        json!({"success": true, "keys": [], "count": 0}),
+    );
+    let mut app = api_key_modal(&server, true).await;
+    press(&mut app, KeyCode::Char('n')).await;
+    assert_eq!(
+        app.api_key_state_mut().unwrap().mode,
+        ApiKeyModalMode::Create
+    );
+    type_text(&mut app, "ci2").await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("admin_apikey_create"),
+        vec![json!({"name": "ci2", "admin_key": "adm"})]
+    );
+    let state = app.api_key_state_mut().unwrap();
+    assert_eq!(state.new_key.as_deref(), Some("sk-new-31f0"));
+    assert_eq!(
+        state.success.as_deref(),
+        Some("A(z) „ci2” API-kulcs létrehozva")
     );
 }
 
@@ -4298,7 +5337,8 @@ async fn test_a_sort_without_conditions_applies() {
     assert_eq!(app.active_sort, Some(json!({"n": -1})));
     assert_eq!(app.documents[0]["n"], 29);
     let finds = server.calls_to("find");
-    assert_eq!(finds[0]["sort"], json!({"n": -1}));
+    // `_id` breaks the ties of the chosen sort
+    assert_eq!(finds[0]["sort"], json!({"n": -1, "_id": 1}));
     assert_eq!(finds[0]["query"], json!({}));
 }
 
@@ -4336,11 +5376,12 @@ async fn test_filter_keys_build_or_groups_negation_and_value_types() {
     assert!(screen.contains("── VAGY ──"), "{screen}");
     assert!(screen.contains("NEM even"), "{screen}");
 
-    // The search sends the grouped query
+    // The search sends the grouped query (one find, with the total)
     server.clear_calls();
     press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(server.calls_to("find")[0]["include_total"], true);
     assert_eq!(
-        server.calls_to("count")[0]["query"],
+        server.calls_to("find")[0]["query"],
         json!({"$or": [{"n": 1}, {"$and": [{"n": 2}, {"$nor": [{"even": true}]}]}]})
     );
 
@@ -4385,4 +5426,2449 @@ async fn test_search_with_an_invalid_condition_shows_the_error() {
         Some(t().filter_size_must_be_count())
     );
     assert!(server.calls_to("find").is_empty());
+}
+
+// === Document list paging and totals ===
+
+/// A reload of a sorted list sends the sort with `_id` as the tie-break, so
+/// skip/limit pages never repeat or drop documents with equal sort values
+#[tokio::test]
+async fn test_sorted_document_reload_breaks_ties_by_id() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.active_sort = Some(json!({"even": 1}));
+    server.clear_calls();
+
+    app.reload_documents();
+    app.settle().await;
+
+    let finds = server.calls_to("find");
+    assert_eq!(finds.len(), 1);
+    assert_eq!(finds[0]["sort"], json!({"even": 1, "_id": 1}));
+}
+
+/// A filtered reload takes the page and the total from one `find` with
+/// `include_total`, so the count cannot disagree with the page
+#[tokio::test]
+async fn test_filtered_document_reload_counts_in_the_same_find() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    // More matches than one page: the total is the response's, not the page's
+    app.active_filter = Some(json!({"n": {"$gt": 1}}));
+    server.clear_calls();
+
+    app.reload_documents();
+    app.settle().await;
+
+    let finds = server.calls_to("find");
+    assert_eq!(finds.len(), 1);
+    assert_eq!(finds[0]["include_total"], true);
+    assert!(server.calls_to("count").is_empty());
+    assert!(app.documents.len() < 28, "{}", app.documents.len());
+    assert_eq!(app.total_docs, 28);
+}
+
+/// Without a filter the page and the collection's count come from one
+/// `find` too
+#[tokio::test]
+async fn test_unfiltered_document_reload_counts_in_the_same_find() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    server.clear_calls();
+
+    app.reload_documents();
+    app.settle().await;
+
+    let finds = server.calls_to("find");
+    assert_eq!(finds.len(), 1);
+    assert_eq!(finds[0]["include_total"], true);
+    assert!(app.documents.len() < 30, "{}", app.documents.len());
+    assert_eq!(app.total_docs, 30);
+}
+
+/// A load that failed counted nothing: the title does not show `1/0`
+#[tokio::test]
+async fn test_page_count_is_unknown_after_a_failed_load() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    *server.failing_find.lock().unwrap() = Some("visits".to_string());
+
+    press(&mut app, KeyCode::Down).await;
+
+    let screen = render_to_string(&app, 120, 36);
+    let title = t().documents_title(1, None, false);
+    assert!(screen.contains(title.trim()), "{screen}");
+}
+
+/// While the next collection loads, the title does not show the old
+/// collection's page count and the empty list says it is loading
+#[tokio::test]
+async fn test_page_count_is_unknown_while_another_collection_loads() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    let known = render_to_string(&app, 120, 36);
+    assert!(!known.contains("/?"), "{known}");
+
+    crate::handlers::handle_key(
+        &mut app,
+        crossterm::event::KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+    )
+    .await;
+    assert!(app.documents_loading());
+    let screen = render_to_string(&app, 120, 36);
+    let title = t().documents_title(1, None, false);
+    assert!(screen.contains(title.trim()), "{screen}");
+
+    app.settle().await;
+    // The new collection's own count: five documents, one page
+    let screen = render_to_string(&app, 120, 36);
+    let title = t().documents_title(1, Some(1), false);
+    assert!(screen.contains(title.trim()), "{screen}");
+}
+
+/// An empty list that is loading says so instead of "no documents"
+#[tokio::test]
+async fn test_empty_document_list_shows_loading_while_reloading() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    *server.failing_find.lock().unwrap() = Some("visits".to_string());
+    press(&mut app, KeyCode::Down).await;
+    assert!(app.documents.is_empty());
+    *server.failing_find.lock().unwrap() = None;
+
+    app.reload_documents();
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().loading()), "{screen}");
+    assert!(!screen.contains(t().no_documents()), "{screen}");
+
+    app.settle().await;
+    assert_eq!(app.documents.len(), 5);
+}
+
+/// The filter suggests the fields the collection's schema declares, also
+/// the ones no document has yet, next to the fields of the documents
+#[tokio::test]
+async fn test_filter_suggests_the_fields_the_schema_declares() {
+    let server = two_collections();
+    server.respond(
+        "schema_get",
+        json!({"schema": {"type": "object", "properties": {
+            "nickname": {"type": "string"},
+            "address": {"type": "object", "properties": {"city": {"type": "string"}}}
+        }}}),
+    );
+    let mut app = app_with_server(&server).await;
+    open_filter(&mut app).await;
+
+    assert_eq!(server.calls_to("schema_get")[0]["collection"], "users");
+    assert_eq!(
+        app.filter_state.all_fields,
+        ["_id", "address", "address.city", "even", "n", "nickname"]
+    );
+    assert_eq!(app.filter_state.error, None);
+}
+
+/// A schema that cannot be read is shown; the documents' fields are still
+/// suggested
+#[tokio::test]
+async fn test_filter_shows_a_failed_schema_and_keeps_the_sampled_fields() {
+    let server = two_collections();
+    server.fail("schema_get", "access denied");
+    let mut app = app_with_server(&server).await;
+    open_filter(&mut app).await;
+
+    assert_eq!(app.filter_state.all_fields, ["_id", "even", "n"]);
+    let error = app.filter_state.error.clone().unwrap_or_default();
+    assert!(error.contains("access denied"), "{error}");
+}
+
+/// The find options: Ctrl+O walks query → projection → sort → hint, Tab and
+/// Shift+Tab move between the option fields, Enter there runs the query;
+/// the options are sent, and the header shows every match, not only the page
+#[tokio::test]
+async fn test_query_builder_find_options() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('r')).await;
+    server.clear_calls();
+    app.query_state_mut().unwrap().editor = crate::widgets::TextArea::new(r#"{"even": true}"#);
+
+    press_with(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, r#"{"n": 1}"#).await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, r#"{"n": -1}"#).await;
+    press(&mut app, KeyCode::BackTab).await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.query_state_mut().unwrap().focus, QueryField::Hint);
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().label_projection()), "{screen}");
+    assert!(screen.contains("^O"), "{screen}");
+    // Back to the editor; there Tab indents
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.query_state_mut().unwrap().focus, QueryField::Editor);
+
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("find"),
+        vec![json!({"collection": "users", "query": {"even": true},
+            "projection": {"n": 1}, "sort": {"n": -1}, "limit": 1000, "include_total": true})]
+    );
+    let state = app.query_state_mut().unwrap();
+    assert_eq!(state.total_count, 15);
+    let results = state.results.clone().unwrap();
+    assert_eq!(results[0]["n"], 28);
+    assert_eq!(results[0].get("even"), None);
+
+    // More matches than the page: the header shows both
+    server.respond(
+        "find",
+        wire(r#"{"documents":[{"_id":1}],"count":1,"total":5432}"#),
+    );
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.query_state_mut().unwrap().total_count, 5432);
+    assert!(render_to_string(&app, 120, 36).contains("1/5432"));
+
+    // A hint runs `find_with_hint`; Enter in an option field runs too
+    server.clear_calls();
+    app.query_state_mut().unwrap().focus = QueryField::Hint;
+    type_text(&mut app, " users_n ").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("find").is_empty());
+    assert_eq!(
+        server.calls_to("find_with_hint"),
+        vec![
+            json!({"collection": "users", "query": {"even": true}, "hint": "users_n",
+            "projection": {"n": 1}, "sort": {"n": -1}, "limit": 1000})
+        ]
+    );
+    assert_eq!(app.modal(), Some(Modal::Query));
+    assert_eq!(app.query_state_mut().unwrap().total_count, 15);
+}
+
+/// An option that is not a JSON object is not sent; the aggregate mode has
+/// no options
+#[tokio::test]
+async fn test_query_builder_find_option_errors() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('r')).await;
+    server.clear_calls();
+
+    app.query_state_mut().unwrap().projection = crate::widgets::TextInput::new("[1]");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.query_state_mut().unwrap().error,
+        Some(t().option_must_be_object(t().label_projection()))
+    );
+    app.query_state_mut().unwrap().projection = crate::widgets::TextInput::new(" ");
+    app.query_state_mut().unwrap().sort = crate::widgets::TextInput::new("{");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let error = app.query_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.starts_with(t().label_sort()), "{error}");
+    assert!(server.calls_to("find").is_empty());
+
+    // A refused hint stays in the modal
+    app.query_state_mut().unwrap().sort = crate::widgets::TextInput::default();
+    app.query_state_mut().unwrap().hint = crate::widgets::TextInput::new("users_nope");
+    server.fail("find_with_hint", "Index 'users_nope' not found (hint)");
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let state = app.query_state_mut().unwrap();
+    assert!(state.error.clone().unwrap().contains("users_nope"));
+    assert_eq!(state.results, None);
+
+    // Ctrl+O does nothing in the pipeline editor, and the options are hidden
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.query_state_mut().unwrap().focus, QueryField::Editor);
+    let screen = render_to_string(&app, 120, 36);
+    assert!(!screen.contains(t().label_projection()), "{screen}");
+}
+
+// === Bulk write ===
+
+/// The documents of "users" matching `filter` (top-level equality)
+fn users_matching(server: &FakeServer, filter: Value) -> usize {
+    server
+        .call("count", &json!({"collection": "users", "query": filter}))
+        .unwrap()["count"]
+        .as_u64()
+        .unwrap() as usize
+}
+
+/// `a`, `w` opens the bulk write on the selected collection, its filter the
+/// browser's active filter; Ctrl+S counts first and writes only after an
+/// explicit yes (the dialog starts on Cancel)
+#[tokio::test]
+async fn test_bulk_update_is_previewed_and_confirmed() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.active_filter = Some(json!({"even": true}));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('w')).await;
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(&t().bulk_title("users")), "{screen}");
+    assert!(screen.contains(r#"{"even":true}"#), "{screen}");
+
+    press_with(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL).await;
+    app.bulk_state_mut().unwrap().update =
+        crate::widgets::TextArea::new(r#"{"$set": {"tag": "x"}}"#);
+    server.clear_calls();
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("count"),
+        vec![json!({"collection": "users", "query": {"even": true}})]
+    );
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    let message = app.confirm_state().unwrap().message.clone();
+    assert!(
+        message.contains("users") && message.contains("15"),
+        "{message}"
+    );
+
+    // Enter on the default (Cancel) writes nothing and goes back
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    assert!(server.calls_to("update_many").is_empty());
+
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(
+        server.calls_to("update_many"),
+        vec![json!({"collection": "users", "filter": {"even": true},
+            "update": {"$set": {"tag": "x"}}})]
+    );
+    assert_eq!(users_matching(&server, json!({"tag": "x"})), 15);
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    let state = app.bulk_state_mut().unwrap();
+    assert_eq!(state.result, Some(t().bulk_updated(15, 15)));
+    assert_eq!(state.error, None);
+    // The browser reloads: the list shows the written documents
+    assert!(!server.calls_to("collection_list").is_empty());
+}
+
+/// Nothing to delete is said without a dialog; a delete runs `delete_many`
+/// with the filter; an empty filter is every document
+#[tokio::test]
+async fn test_bulk_delete() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('w')).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.bulk_state_mut().unwrap().op,
+        crate::state::BulkOp::Delete
+    );
+    let screen = render_to_string(&app, 120, 36);
+    let start: String = t().bulk_delete_hint().chars().take(15).collect();
+    assert!(screen.contains(&start), "{screen}");
+
+    type_text(&mut app, r#"{"n": 999}"#).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    assert_eq!(
+        app.bulk_state_mut().unwrap().result.as_deref(),
+        Some(t().bulk_nothing_matches())
+    );
+
+    app.bulk_state_mut().unwrap().filter = crate::widgets::TextInput::new(r#"{"even": false}"#);
+    press(&mut app, KeyCode::Enter).await;
+    let confirm = app.confirm_state().unwrap();
+    assert_eq!(confirm.confirm_text, t().cmd_delete());
+    assert!(confirm.message.contains("15"), "{}", confirm.message);
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(
+        server.calls_to("delete_many"),
+        vec![json!({"collection": "users", "filter": {"even": false}})]
+    );
+    assert_eq!(users_matching(&server, json!({})), 15);
+    assert_eq!(
+        app.bulk_state_mut().unwrap().result,
+        Some(t().bulk_deleted(15))
+    );
+
+    app.bulk_state_mut().unwrap().filter = crate::widgets::TextInput::default();
+    press(&mut app, KeyCode::Enter).await;
+    assert!(app.confirm_state().unwrap().message.contains("15"));
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(users_matching(&server, json!({})), 0);
+}
+
+/// Insert counts the given documents, and a successful insert empties the
+/// editor (a second Ctrl+S does not insert them again)
+#[tokio::test]
+async fn test_bulk_insert() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('w')).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    let state = app.bulk_state_mut().unwrap();
+    assert_eq!(state.focus, crate::state::BulkField::Editor);
+    state.documents = crate::widgets::TextArea::new(r#"[{"n": 100}, {"n": 101}]"#);
+    server.clear_calls();
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("count").is_empty());
+    assert!(app.confirm_state().unwrap().message.contains('2'));
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(
+        server.calls_to("insert_many"),
+        vec![json!({"collection": "users", "documents": [{"n": 100}, {"n": 101}]})]
+    );
+    assert_eq!(users_matching(&server, json!({})), 32);
+    assert_eq!(
+        app.bulk_state_mut().unwrap().result,
+        Some(t().bulk_inserted(2))
+    );
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    assert_eq!(
+        app.bulk_state_mut().unwrap().error.as_deref(),
+        Some(t().documents_must_be_array())
+    );
+    assert_eq!(server.calls_to("insert_many").len(), 1);
+}
+
+/// Upsert runs `update_one` with `upsert`; with no match the dialog says a
+/// document will be inserted
+#[tokio::test]
+async fn test_bulk_upsert() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('w')).await;
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    assert!(render_to_string(&app, 120, 36).contains("[x] upsert"));
+    let state = app.bulk_state_mut().unwrap();
+    state.filter = crate::widgets::TextInput::new(r#"{"n": 500}"#);
+    state.update = crate::widgets::TextArea::new(r#"{"$set": {"tag": "new"}}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    let message = app.confirm_state().unwrap().message.clone();
+    assert!(message.contains("upsert"), "{message}");
+    press(&mut app, KeyCode::Char('y')).await;
+    assert!(server.calls_to("update_many").is_empty());
+    assert_eq!(
+        server.calls_to("update_one"),
+        vec![json!({"collection": "users", "filter": {"n": 500},
+            "update": {"$set": {"tag": "new"}}, "upsert": true})]
+    );
+    assert_eq!(users_matching(&server, json!({"n": 500, "tag": "new"})), 1);
+    let result = app.bulk_state_mut().unwrap().result.clone().unwrap();
+    assert_eq!(result, t().document_inserted(&"30"));
+}
+
+/// A field that is not a JSON object is not sent; a server refusal stays in
+/// the modal
+#[tokio::test]
+async fn test_bulk_errors() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('w')).await;
+    server.clear_calls();
+    type_text(&mut app, "{").await;
+    press(&mut app, KeyCode::Enter).await;
+    let error = app.bulk_state_mut().unwrap().error.clone().unwrap();
+    assert!(error.starts_with(t().label_filter()), "{error}");
+    assert!(server.calls_to("count").is_empty());
+    // An edit drops the error
+    press(&mut app, KeyCode::Backspace).await;
+    assert_eq!(app.bulk_state_mut().unwrap().error, None);
+
+    server.fail("update_many", "Invalid update operator: $foo");
+    app.bulk_state_mut().unwrap().update = crate::widgets::TextArea::new(r#"{"$foo": {}}"#);
+    press(&mut app, KeyCode::Enter).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    let state = app.bulk_state_mut().unwrap();
+    assert!(state.error.clone().unwrap().contains("$foo"));
+    assert_eq!(state.result, None);
+
+    server.fail("count", "count failed");
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Bulk));
+    assert!(app
+        .bulk_state_mut()
+        .unwrap()
+        .error
+        .clone()
+        .unwrap()
+        .contains("count failed"));
+}
+
+// === Maintenance (server info modal) ===
+
+/// `p` runs `db_checkpoint` and shows its outcome; the storage wastage is
+/// shown with the maintenance keys
+#[tokio::test]
+async fn test_server_info_checkpoint() {
+    let server = two_collections();
+    server.respond("db_stats", wire(DB_STATS));
+    server.respond(
+        "db_checkpoint",
+        wire(
+            r#"{"success":true,"indexes_flushed":1,"wal_size_before":"7.45 KB","wal_size_after":"0 B","wal_size_before_bytes":7625,"wal_size_after_bytes":0,"wal_ops_cleared":3,"duration_ms":12}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    shift(&mut app, 'I').await;
+    let screen = render_to_string(&app, 140, 45);
+    assert!(screen.contains(t().maintenance_title()), "{screen}");
+    assert!(
+        screen.contains(
+            t().storage_wastage(0, 0, "infinity (never compacted)", 0)
+                .trim()
+        ),
+        "{screen}"
+    );
+
+    press(&mut app, KeyCode::Char('p')).await;
+    assert_eq!(server.calls_to("db_checkpoint"), vec![json!({})]);
+    let done = t().checkpoint_done(1, "7.45 KB", 3, 12);
+    assert!(render_to_string(&app, 140, 45).contains(&done));
+
+    server.fail("db_checkpoint", "disk full");
+    press(&mut app, KeyCode::Char('p')).await;
+    let screen = render_to_string(&app, 140, 45);
+    assert!(screen.contains("disk full"), "{screen}");
+    assert!(!screen.contains(&done), "{screen}");
+}
+
+/// `c` asks first (Cancel by default); a confirmed compaction starts the job
+/// and shows its state, `r` asks for it again
+#[tokio::test]
+async fn test_server_info_compact() {
+    let server = two_collections();
+    server.respond("db_stats", wire(DB_STATS));
+    server.respond(
+        "db_compact",
+        wire(r#"{"status":"started","job_id":"job_7","message":"Compaction started in background. Use embed_job_status to check progress."}"#),
+    );
+    server.respond(
+        "embed_job_status",
+        to_value(EmbedJobStatusResponse::Found {
+            found: Flag,
+            job: JobInfo {
+                id: "job_7".to_string(),
+                job_type: JobType::Compact,
+                ..job(3, running())
+            },
+        })
+        .unwrap(),
+    );
+    let mut app = app_with_server(&server).await;
+    shift(&mut app, 'I').await;
+
+    press(&mut app, KeyCode::Char('c')).await;
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    assert_eq!(app.confirm_state().unwrap().message, t().confirm_compact());
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::ServerInfo));
+    assert!(server.calls_to("db_compact").is_empty());
+
+    press(&mut app, KeyCode::Char('c')).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(server.calls_to("db_compact"), vec![json!({})]);
+    assert_eq!(
+        server.calls_to("embed_job_status"),
+        vec![json!({"job_id": "job_7"})]
+    );
+    assert_eq!(app.modal(), Some(Modal::ServerInfo));
+    let screen = render_to_string(&app, 140, 45);
+    assert!(screen.contains(&t().compact_started("job_7")), "{screen}");
+    assert!(
+        screen.contains("job_7") && screen.contains(t().job_compact()),
+        "{screen}"
+    );
+
+    // The job finished and is gone: `r` reloads and says so
+    server.respond(
+        "embed_job_status",
+        wire(r#"{"found":false,"message":"Job not found: job_7"}"#),
+    );
+    server.clear_calls();
+    press(&mut app, KeyCode::Char('r')).await;
+    assert_eq!(server.calls_to("db_stats").len(), 1);
+    assert_eq!(server.calls_to("embed_job_status").len(), 1);
+    let screen = render_to_string(&app, 140, 45);
+    assert!(screen.contains(&t().compact_job_gone("job_7")), "{screen}");
+}
+
+/// Over a remote connection the maintenance tools are refused before any call
+/// (the server allows them on loopback only)
+#[tokio::test]
+async fn test_server_info_maintenance_needs_localhost() {
+    let server = two_collections();
+    server.respond("db_stats", wire(DB_STATS));
+    let mut app = app_with_server(&server).await;
+    shift(&mut app, 'I').await;
+    app.connection_type = ConnectionType::Internal;
+    press(&mut app, KeyCode::Char('p')).await;
+    press(&mut app, KeyCode::Char('c')).await;
+    assert_eq!(app.modal(), Some(Modal::ServerInfo));
+    assert!(server.calls_to("db_checkpoint").is_empty());
+    assert!(render_to_string(&app, 140, 45).contains(t().maintenance_needs_localhost()));
+}
+
+// === Transactions ===
+
+/// `transaction_status` with the write lock free or held by `holder`
+fn tx_status(holder: Option<&str>) -> serde_json::Value {
+    json!({"has_active_write_transaction": holder.is_some(), "write_lock_holder": holder})
+}
+
+/// A server whose `transaction_*` tools answer as the real one (golden)
+fn transaction_server() -> Arc<FakeServer> {
+    let server = two_collections();
+    server.respond(
+        "transaction_begin",
+        wire(r#"{"transaction_id":"7","message":"Transaction started. Use _tx operations with this ID. Only one write transaction can be active at a time."}"#),
+    );
+    server.respond("transaction_status", tx_status(None));
+    server.respond("transaction_insert_one", wire(r#"{"inserted_id":"31"}"#));
+    server.respond(
+        "transaction_update_one",
+        wire(r#"{"matched_count":1,"modified_count":1}"#),
+    );
+    server.respond("transaction_delete_one", wire(r#"{"deleted_count":1}"#));
+    server.respond(
+        "transaction_commit",
+        wire(r#"{"success":true,"message":"Transaction committed successfully"}"#),
+    );
+    server.respond(
+        "transaction_rollback",
+        wire(r#"{"success":true,"message":"Transaction rolled back successfully"}"#),
+    );
+    server
+}
+
+/// Actions -> t (transaction modal), then `b` (begin)
+async fn begin_transaction(app: &mut App) {
+    press(app, KeyCode::Char('a')).await;
+    press(app, KeyCode::Char('t')).await;
+    assert_eq!(app.modal(), Some(Modal::Transaction));
+    press(app, KeyCode::Char('b')).await;
+    assert_eq!(app.transaction.as_ref().map(|tx| tx.id.as_str()), Some("7"));
+}
+
+/// While a transaction is open, inserting, editing and deleting a document go
+/// into it (not through the auto-commit tools); the header and the modal show
+/// it, and the commit ends it and reloads the browser
+#[tokio::test]
+async fn test_transaction_takes_the_document_writes() {
+    let server = transaction_server();
+    let mut app = app_with_server(&server).await;
+    begin_transaction(&mut app).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(&t().transaction_begun("7")), "{screen}");
+    assert!(screen.contains(t().write_lock_free()), "{screen}");
+    press(&mut app, KeyCode::Esc).await;
+    assert!(render_to_string(&app, 80, 24).contains(&t().header_transaction("7", 0)));
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Char('i')).await;
+    app.insert_state_mut()
+        .unwrap()
+        .editor
+        .set_text(r#"{"n": 30}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(app.modal(), None);
+    assert_eq!(
+        server.calls_to("transaction_insert_one"),
+        vec![json!({"transaction_id": "7", "collection": "users", "document": {"n": 30}})]
+    );
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some(t().written_in_transaction("7", 1).as_str())
+    );
+
+    open_edit_of_first_user(&mut app).await;
+    app.insert_state_mut()
+        .unwrap()
+        .editor
+        .set_text(r#"{"_id": 0, "n": 5, "even": true}"#);
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("transaction_update_one"),
+        vec![
+            json!({"transaction_id": "7", "collection": "users", "filter": {"_id": 0},
+                    "update": {"$set": {"n": 5}}})
+        ]
+    );
+
+    press(&mut app, KeyCode::Char('j')).await;
+    press(&mut app, KeyCode::Char('d')).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(
+        server.calls_to("transaction_delete_one"),
+        vec![json!({"transaction_id": "7", "collection": "users", "filter": {"_id": 1}})]
+    );
+    for tool in ["insert_one", "update_one", "delete_one"] {
+        assert!(server.calls_to(tool).is_empty(), "{tool}");
+    }
+    assert!(render_to_string(&app, 80, 24).contains(&t().header_transaction("7", 3)));
+
+    // The modal lists the writes, latest first, and holds the lock
+    server.respond("transaction_status", tx_status(Some("7")));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('t')).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().write_lock_own()), "{screen}");
+    let delete = screen.find("_id: 1").expect(&screen);
+    let insert = screen.find("_id: 31").expect(&screen);
+    assert!(delete < insert, "{screen}");
+
+    server.clear_calls();
+    server.respond("transaction_status", tx_status(None));
+    press(&mut app, KeyCode::Char('c')).await;
+    assert_eq!(
+        server.calls_to("transaction_commit"),
+        vec![json!({"transaction_id": "7"})]
+    );
+    assert!(app.transaction.is_none());
+    assert_eq!(server.calls_to("collection_list").len(), 1, "reloaded");
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains(&t().transaction_committed("7", 3)),
+        "{screen}"
+    );
+    assert!(!screen.contains("[TX #7"), "{screen}");
+
+    // Without a transaction the writes are auto-commits again
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Char('i')).await;
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    assert_eq!(server.calls_to("insert_one").len(), 1);
+}
+
+/// A rollback with writes asks first (Cancel by default); one without writes
+/// does not
+#[tokio::test]
+async fn test_transaction_rollback() {
+    let server = transaction_server();
+    let mut app = app_with_server(&server).await;
+    begin_transaction(&mut app).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    assert_eq!(
+        server.calls_to("transaction_rollback"),
+        vec![json!({"transaction_id": "7"})]
+    );
+    assert!(app.transaction.is_none());
+    assert!(render_to_string(&app, 120, 36).contains(&t().transaction_rolled_back("7", 0)));
+
+    press(&mut app, KeyCode::Char('b')).await;
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Char('i')).await;
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('t')).await;
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Char('a')).await;
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    assert_eq!(
+        app.confirm_state().unwrap().message,
+        t().confirm_rollback_transaction("7", 1)
+    );
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(app.modal(), Some(Modal::Transaction));
+    assert!(server.calls_to("transaction_rollback").is_empty());
+    assert!(app.transaction.is_some());
+
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(app.modal(), Some(Modal::Transaction));
+    assert_eq!(server.calls_to("transaction_rollback").len(), 1);
+    assert!(app.transaction.is_none());
+    assert!(render_to_string(&app, 120, 36).contains(&t().transaction_rolled_back("7", 1)));
+}
+
+/// A failed commit still ends the transaction (the server drops it either
+/// way); another client's transaction holding the lock is shown
+#[tokio::test]
+async fn test_transaction_failures() {
+    let server = transaction_server();
+    server.respond("transaction_status", tx_status(Some("3")));
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('t')).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().no_open_transaction()), "{screen}");
+    // (the line wraps: its start)
+    let other = t().write_lock_other("3");
+    assert!(
+        screen.contains(&other[..other.find(')').unwrap() + 1]),
+        "{screen}"
+    );
+    // Nothing to commit or roll back yet
+    press(&mut app, KeyCode::Char('c')).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    assert!(server.calls_to("transaction_commit").is_empty());
+    assert!(server.calls_to("transaction_rollback").is_empty());
+
+    press(&mut app, KeyCode::Char('b')).await;
+    // A second begin keeps the open one
+    press(&mut app, KeyCode::Char('b')).await;
+    assert_eq!(server.calls_to("transaction_begin").len(), 1);
+    assert!(render_to_string(&app, 120, 36).contains(&t().transaction_already_open("7")));
+
+    server.fail(
+        "transaction_commit",
+        "Timeout waiting for write lock after 5s. Lock held by transaction 3.",
+    );
+    press(&mut app, KeyCode::Char('c')).await;
+    assert!(app.transaction.is_none());
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains("Timeout waiting for write lock"),
+        "{screen}"
+    );
+
+    server.fail("transaction_begin", "boom");
+    press(&mut app, KeyCode::Char('b')).await;
+    assert!(app.transaction.is_none());
+}
+
+/// While a transaction is open, the writes that cannot go into it (bulk) and
+/// the switches that would end its session (database, connection) are refused
+#[tokio::test]
+async fn test_transaction_refuses_bulk_and_switches() {
+    let server = transaction_server();
+    let mut app = app_with_server(&server).await;
+    begin_transaction(&mut app).await;
+    press(&mut app, KeyCode::Esc).await;
+    for key in ['w', 'b', 'k'] {
+        press(&mut app, KeyCode::Char('a')).await;
+        press(&mut app, KeyCode::Char(key)).await;
+        assert_eq!(app.modal(), None, "{key}");
+        assert_eq!(
+            app.error_message.as_deref(),
+            Some(t().finish_transaction_first("7").as_str()),
+            "{key}"
+        );
+        app.error_message = None;
+    }
+}
+
+/// Quitting with uncommitted writes asks first; the exit rolls the open
+/// transaction back
+#[tokio::test]
+async fn test_quit_with_a_transaction() {
+    let server = transaction_server();
+    let mut app = app_with_server(&server).await;
+    begin_transaction(&mut app).await;
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Char('i')).await;
+    press_with(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+
+    press(&mut app, KeyCode::Char('q')).await;
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    assert_eq!(
+        app.confirm_state().unwrap().message,
+        t().confirm_quit_transaction("7", 1)
+    );
+    press(&mut app, KeyCode::Enter).await;
+    assert!(!app.should_quit);
+    press(&mut app, KeyCode::Char('q')).await;
+    press(&mut app, KeyCode::Char('y')).await;
+    assert!(app.should_quit);
+
+    app.end_transaction_on_exit().await;
+    assert_eq!(
+        server.calls_to("transaction_rollback"),
+        vec![json!({"transaction_id": "7"})]
+    );
+    assert!(app.transaction.is_none());
+
+    // Without writes: no question
+    let mut app = app_with_server(&server).await;
+    begin_transaction(&mut app).await;
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Char('q')).await;
+    assert!(app.should_quit);
+}
+
+/// The actions menu is as tall as its entries: the last one shows on a
+/// 24-row terminal (it had 55% of the screen, and cut the list)
+#[tokio::test]
+async fn test_actions_menu_fits_its_entries() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    let screen = render_to_string(&app, 80, 24);
+    let last = crate::keymap::ACTIONS_MENU.last().unwrap();
+    assert!(screen.contains(&format!("[{}]", last.0)), "{screen}");
+}
+
+/// The search sends the server's defaults by leaving them out; the options
+/// keys put `fields`, `mode`, `match_scope`, `highlight` and `min_score` in
+#[tokio::test]
+async fn test_fulltext_options_go_into_the_search() {
+    let server = two_collections();
+    server.respond("fulltext_search", fulltext_hits(1));
+    let mut app = app_with_server(&server).await;
+    open_fulltext_modal(&mut app);
+    type_text(&mut app, "rust").await;
+    press(&mut app, KeyCode::Enter).await;
+    let plain = server.calls_to("fulltext_search").last().unwrap().clone();
+    for absent in ["fields", "mode", "match_scope", "min_score"] {
+        assert!(plain.get(absent).is_none(), "{absent}: {plain}");
+    }
+    assert_eq!(plain["highlight"], false);
+    assert_eq!(plain["field"], "bio");
+
+    // The scope is the AND search's: in OR mode ^G does nothing
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    assert!(!app.fulltext_state().unwrap().chunk_scope);
+    for c in ['f', 'o', 'g', 't'] {
+        press_with(&mut app, KeyCode::Char(c), KeyModifiers::CONTROL).await;
+    }
+    press_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "1.5").await;
+    assert_eq!(app.fulltext_state().unwrap().query.value(), "rust");
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains(t().fulltext_mode_and()), "{screen}");
+    assert!(screen.contains(t().fulltext_scope_chunk()), "{screen}");
+    assert!(screen.contains("[x]"), "{screen}");
+    assert!(
+        screen.contains("[bio]") && screen.contains("[name]"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Enter).await;
+
+    let call = server.calls_to("fulltext_search").last().unwrap().clone();
+    assert_eq!(call["fields"], json!(["bio", "name"]));
+    assert_eq!(call["mode"], "and");
+    assert_eq!(call["match_scope"], "chunk");
+    assert_eq!(call["highlight"], true);
+    assert_eq!(call["min_score"], 1.5);
+    assert_eq!(call["query"], "rust");
+
+    // Back to OR: the scope is not sent with it
+    press_with(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Enter).await;
+    let call = server.calls_to("fulltext_search").last().unwrap().clone();
+    assert!(call.get("mode").is_none(), "{call}");
+    assert!(call.get("match_scope").is_none(), "{call}");
+}
+
+/// While every field is searched, Tab does not pick one
+#[tokio::test]
+async fn test_fulltext_tab_keeps_all_fields() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_fulltext_modal(&mut app);
+    press_with(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.fulltext_state().unwrap().field, "bio");
+    assert_eq!(
+        app.fulltext_state().unwrap().searched_fields(),
+        ["bio", "name"]
+    );
+    press_with(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.fulltext_state().unwrap().searched_fields(), ["name"]);
+}
+
+/// A minimum score that is not a number is not sent: the modal says why
+#[tokio::test]
+async fn test_fulltext_invalid_min_score_is_not_searched() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_fulltext_modal(&mut app);
+    type_text(&mut app, "rust").await;
+    press_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL).await;
+    for bad in ["abc", "inf", "NaN"] {
+        app.fulltext_state_mut().unwrap().min_score = crate::widgets::TextInput::new(bad);
+        press(&mut app, KeyCode::Enter).await;
+        assert!(server.calls_to("fulltext_search").is_empty());
+        assert_eq!(
+            app.fulltext_state().unwrap().error.as_deref(),
+            Some(t().invalid_min_score(bad).as_str())
+        );
+    }
+}
+
+/// With highlighting, a hit shows its snippet (golden "fulltext_search /
+/// highlight") in place of the document preview, and the status line the
+/// scope the search ran with
+#[tokio::test]
+async fn test_fulltext_highlights_and_scope_are_shown() {
+    let server = two_collections();
+    server.respond(
+        "fulltext_search",
+        wire(
+            r#"{"results":[{"_id":1,"chunk_index":0,"content":"Rust is a safe systems programming language","title":"Rust Handbook","_score":1.0114801671683427,"_matched_tokens":["rust"],"_highlights":[{"field":"content","snippets":["<mark>Rust</mark> is a safe systems\nprogramming language"]}]}],"count":1,"match_scope":"document","qualified_doc_ids":7}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    open_fulltext_modal(&mut app);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "rust").await;
+    press(&mut app, KeyCode::Enter).await;
+
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains("content: Rust is a safe systems programming"),
+        "{screen}"
+    );
+    assert!(!screen.contains("<mark>"), "{screen}");
+    assert!(!screen.contains("Rust Handbook"), "{screen}");
+    assert!(screen.contains(t().fulltext_scope_document()), "{screen}");
+    assert!(screen.contains(&t().qualified_documents(7)), "{screen}");
+}
+
+/// ^R shows how the selected field's index tokenizes the query (golden
+/// "fulltext_analyze / inherited from index"); the next search shows hits again
+#[tokio::test]
+async fn test_fulltext_analyze_shows_the_tokens() {
+    let server = two_collections();
+    server.respond(
+        "fulltext_analyze",
+        wire(
+            r#"{"input":"Running Rust programs","language":"English","accent_folding":true,"min_word_length":2,"tokens":[{"original":"Running","normalized":"running","stemmed":"run","kept":true},{"original":"Rust","normalized":"rust","stemmed":"rust","kept":true},{"original":"programs","normalized":"programs","stemmed":"program","kept":true}],"stop_words_removed":[],"final_tokens":["run","rust","program"],"inherited_from_index":true}"#,
+        ),
+    );
+    server.respond("fulltext_search", fulltext_hits(1));
+    let mut app = app_with_server(&server).await;
+    open_fulltext_modal(&mut app);
+    // Nothing to analyze yet
+    press_with(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("fulltext_analyze").is_empty());
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "Running Rust programs").await;
+    press_with(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL).await;
+
+    let call = server.calls_to("fulltext_analyze").last().unwrap().clone();
+    assert_eq!(call["text"], "Running Rust programs");
+    assert_eq!(call["collection"], "users");
+    assert_eq!(call["field"], "name");
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("run rust program"), "{screen}");
+    assert!(screen.contains("programs → program"), "{screen}");
+    assert!(
+        screen.contains(&t().analysis_settings("English", true, 2)),
+        "{screen}"
+    );
+
+    press(&mut app, KeyCode::Enter).await;
+    assert!(app.fulltext_state().unwrap().analysis.is_none());
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("Rust developer 0"), "{screen}");
+
+    // A failed analysis is shown, the hits stay
+    server.fail("fulltext_analyze", "no fulltext index on name");
+    press_with(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL).await;
+    let state = app.fulltext_state().unwrap();
+    assert!(state
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("no fulltext index on name"));
+    assert_eq!(state.results.len(), 1);
+    assert!(state.analysis.is_none());
+}
+
+/// Every key of the help shows at 80×24, Esc last
+#[tokio::test]
+async fn test_fulltext_help_fits_a_small_terminal() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_fulltext_modal(&mut app);
+    let screen = render_to_string(&app, 80, 24);
+    for key in ["^F", "^O", "^G", "^T", "^N", "^R", "Esc"] {
+        assert!(screen.contains(key), "{key}: {screen}");
+    }
+}
+
+/// The create form makes fulltext and fuzzy indexes too (Ctrl+T), with
+/// their options (golden "fulltext full" / "fuzzy full" arguments)
+#[tokio::test]
+async fn test_index_create_fulltext_and_fuzzy() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_index_create_form(&mut app, "bio").await;
+
+    // Fulltext: language english, min word length 3, no accent folding
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.index_state().unwrap().create_kind,
+        crate::state::index::IndexKind::Fulltext
+    );
+    assert_eq!(app.index_state().unwrap().field_input.value(), "bio");
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Backspace).await;
+    type_text(&mut app, "3x").await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("[fulltext]"), "{screen}");
+    assert!(screen.contains("english"), "{screen}");
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("index_create").last().unwrap(),
+        &json!({"type": "fulltext", "collection": "users", "field": "bio",
+                "language": "english", "min_word_length": 3, "accent_folding": false})
+    );
+    let state = app.index_state().unwrap();
+    assert_eq!(state.error, None);
+    let message = state.message.clone().unwrap();
+    assert!(
+        message.contains("users_bio_fts") && message.contains("english"),
+        "{message}"
+    );
+    // The form is back to a B+ tree's defaults
+    assert!(!state.is_creating);
+    assert_eq!(state.create_kind, crate::state::index::IndexKind::BTree);
+
+    // Fuzzy: levenshtein, threshold 0.65
+    press(&mut app, KeyCode::Char('n')).await;
+    type_text(&mut app, "name").await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.index_state().unwrap().create_kind,
+        crate::state::index::IndexKind::Fuzzy
+    );
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Tab).await;
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "0.65").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("index_create").last().unwrap(),
+        &json!({"type": "fuzzy", "collection": "users", "field": "name",
+                "algorithm": "levenshtein", "threshold": 0.65})
+    );
+    assert_eq!(app.index_state().unwrap().error, None);
+
+    // Defaults: the server's (golden "fulltext defaults" / "fuzzy defaults")
+    for (presses, expected) in [
+        (
+            1,
+            json!({"type": "fulltext", "collection": "users", "field": "x",
+                   "language": "none", "min_word_length": 2, "accent_folding": true}),
+        ),
+        (
+            2,
+            json!({"type": "fuzzy", "collection": "users", "field": "x",
+                   "algorithm": "jaro_winkler", "threshold": 0.8}),
+        ),
+    ] {
+        press(&mut app, KeyCode::Char('n')).await;
+        type_text(&mut app, "x").await;
+        for _ in 0..presses {
+            press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+        }
+        press(&mut app, KeyCode::Enter).await;
+        assert_eq!(server.calls_to("index_create").last().unwrap(), &expected);
+    }
+}
+
+/// A fuzzy threshold outside 0–1 is not sent
+#[tokio::test]
+async fn test_index_create_fuzzy_rejects_a_bad_threshold() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_index_create_form(&mut app, "name").await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    for bad in ["1.5", "-0.1", "x", ""] {
+        app.index_state_mut().unwrap().threshold = crate::widgets::TextInput::new(bad);
+        press(&mut app, KeyCode::Enter).await;
+        assert!(server.calls_to("index_create").is_empty(), "{bad}");
+        assert_eq!(
+            app.index_state().unwrap().error.as_deref(),
+            Some(t().invalid_threshold(bad).as_str())
+        );
+    }
+}
+
+/// The kind cycles B+ tree → fulltext → fuzzy → B+ tree; a compound list
+/// is the B+ tree's, and Tab goes round the kind's own fields
+#[tokio::test]
+async fn test_index_create_kind_switch() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_index_create_form(&mut app, "a, b").await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    assert!(app.index_state().unwrap().is_compound);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    let state = app.index_state().unwrap();
+    assert!(!state.is_compound);
+    assert_eq!(state.form_field, 0);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Tab).await;
+    }
+    assert_eq!(app.index_state().unwrap().form_field, 0);
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        app.index_state().unwrap().create_kind,
+        crate::state::index::IndexKind::BTree
+    );
+    // Space on an option is not typed into the field name
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    assert_eq!(app.index_state().unwrap().field_input.value(), "a, b");
+}
+
+/// The vector index form sends the dimension, the metric, `max_vectors` and
+/// the HNSW parameters typed (or pasted) into it, and starts again from the
+/// server's defaults. Its fields are reached with the arrows: Tab switched
+/// the modal's tab before the form saw it, so only the name was reachable
+#[tokio::test]
+async fn test_vector_index_create_sends_the_hnsw_parameters() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    shift(&mut app, 'V').await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "emb").await;
+    press(&mut app, KeyCode::Down).await;
+    type_text(&mut app, "3").await;
+    // The metric: Space cycles it, Up comes back to it
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Up).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    // Tab switches the tab, not the field
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::BackTab).await;
+    assert_eq!(app.vector_state().unwrap().create_form_field, 2);
+    // max_vectors: 100000 → 5000
+    press(&mut app, KeyCode::Down).await;
+    for _ in 0..6 {
+        press(&mut app, KeyCode::Backspace).await;
+    }
+    type_text(&mut app, "5000").await;
+    // m: 16 → 32
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Backspace).await;
+    press(&mut app, KeyCode::Backspace).await;
+    type_text(&mut app, "32").await;
+    // ef_construction: 200 → 2000
+    press(&mut app, KeyCode::Down).await;
+    type_text(&mut app, "0").await;
+    // ef_search: 50 → 5064 (a paste keeps its digits)
+    press(&mut app, KeyCode::Down).await;
+    crate::handlers::handle_paste(&mut app, "6x4");
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("[5064]"), "{screen}");
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("index_create"),
+        vec![
+            json!({"type": "vector", "collection": "users", "field": "emb", "dim": 3,
+                    "metric": "euclidean", "max_vectors": 5000, "m": 32,
+                    "ef_construction": 2000, "ef_search": 5064})
+        ]
+    );
+    let state = app.vector_state().unwrap();
+    assert_eq!(state.error, None);
+    assert_eq!(
+        (
+            state.max_vectors,
+            state.m,
+            state.ef_construction,
+            state.ef_search
+        ),
+        (100_000, 16, 200, 50)
+    );
+}
+
+/// An `index_list` answer with `type: fuzzy`: one jaro-winkler index (0.8)
+/// per field
+fn fuzzy_index_list(fields: &[&str]) -> serde_json::Value {
+    let indexes = fields
+        .iter()
+        .map(|field| FuzzyIndexInfo {
+            name: format!("users_{field}_fuzzy"),
+            field: field.to_string(),
+            algorithm: "jarowinkler".into(),
+            threshold: 0.8,
+            num_entries: 3,
+        })
+        .collect();
+    to_value(IndexListResponse::Fuzzy(TypedIndexList::new(indexes))).unwrap()
+}
+
+/// a → z opens the fuzzy search on the collection's fuzzy indexes; it
+/// sends the index's own algorithm and threshold by leaving them out, and
+/// the chosen ones otherwise (golden "fuzzy_search / levenshtein")
+#[tokio::test]
+async fn test_fuzzy_search_sends_the_options() {
+    let server = two_collections();
+    server.respond(
+        "fuzzy_search",
+        wire(
+            r#"{"results":[{"_id":3,"heading":"Python Guide","title":"Python Guide","_score":0.9166666666666666,"_matched_value":"Python Guide"}],"count":1}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    server.respond("index_list", fuzzy_index_list(&["name", "city"]));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    assert_eq!(app.modal(), Some(Modal::Fuzzy), "{:?}", app.error_message);
+    assert_eq!(
+        server.calls_to("index_list").last().unwrap()["type"],
+        "fuzzy"
+    );
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains(&t().fuzzy_index_default("jarowinkler", 0.8)),
+        "{screen}"
+    );
+
+    type_text(&mut app, "Pyton").await;
+    press(&mut app, KeyCode::Enter).await;
+    let call = server.calls_to("fuzzy_search").last().unwrap().clone();
+    assert_eq!(call["field"], "name");
+    assert_eq!(call["query"], "Pyton");
+    assert!(call.get("algorithm").is_none(), "{call}");
+    assert!(call.get("threshold").is_none(), "{call}");
+    assert_eq!(call["highlight"], false);
+    assert_eq!(call["limit"], crate::state::FUZZY_LIMIT);
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("0.92  Python Guide"), "{screen}");
+
+    // levenshtein (^G twice), threshold 0.5, highlight, the second field
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "0.5").await;
+    assert_eq!(app.fuzzy_state().unwrap().query.value(), "Pyton");
+    press(&mut app, KeyCode::Tab).await;
+    assert!(app.fuzzy_state().unwrap().results.is_empty());
+    press(&mut app, KeyCode::Enter).await;
+    let call = server.calls_to("fuzzy_search").last().unwrap().clone();
+    assert_eq!(call["field"], "city");
+    assert_eq!(call["algorithm"], "levenshtein");
+    assert_eq!(call["threshold"], 0.5);
+    assert_eq!(call["highlight"], true);
+
+    // Round the algorithms back to the index's own
+    for _ in 0..2 {
+        press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    }
+    assert_eq!(app.fuzzy_state().unwrap().algorithm, None);
+}
+
+/// A highlighted hit shows its matched value with the term marked (golden
+/// "fuzzy_search / highlight")
+#[tokio::test]
+async fn test_fuzzy_search_shows_the_highlight() {
+    let server = two_collections();
+    server.respond(
+        "fuzzy_search",
+        wire(
+            r#"{"results":[{"_id":5,"heading":"Gardening","_score":0.9777777777777777,"_matched_value":"Gardening","_highlight":"<mark>Gardening</mark>"}],"count":1}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    server.respond("index_list", fuzzy_index_list(&["heading"]));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    press_with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "Gardenin").await;
+    press(&mut app, KeyCode::Enter).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("0.98  Gardening"), "{screen}");
+    assert!(!screen.contains("<mark>"), "{screen}");
+    let small = render_to_string(&app, 80, 24);
+    assert!(small.contains("0.98  Gardening"), "{small}");
+    assert!(small.contains("^G"), "{small}");
+}
+
+/// Opening without a fuzzy index, or with a failed listing, says why; a
+/// bad threshold is not sent; a failed search is shown
+#[tokio::test]
+async fn test_fuzzy_search_failures() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    server.fail("index_list", "connection reset by peer");
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    assert_eq!(app.modal(), None);
+    let error = app.error_message.clone().unwrap_or_default();
+    assert!(error.contains("connection reset by peer"), "{error}");
+
+    server.respond("index_list", fuzzy_index_list(&[]));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    assert_eq!(app.modal(), None);
+    assert_eq!(app.error_message.as_deref(), Some(t().no_fuzzy_index()));
+
+    server.respond("index_list", fuzzy_index_list(&["name"]));
+    press(&mut app, KeyCode::Char('a')).await;
+    press(&mut app, KeyCode::Char('z')).await;
+    type_text(&mut app, "x").await;
+    for bad in ["1.5", "abc", "-1"] {
+        app.fuzzy_state_mut().unwrap().threshold = crate::widgets::TextInput::new(bad);
+        press(&mut app, KeyCode::Enter).await;
+        assert!(server.calls_to("fuzzy_search").is_empty());
+        assert_eq!(
+            app.fuzzy_state().unwrap().error.as_deref(),
+            Some(t().invalid_threshold(bad).as_str())
+        );
+    }
+    app.fuzzy_state_mut().unwrap().threshold = crate::widgets::TextInput::default();
+    server.fail("fuzzy_search", "Fuzzy index not found");
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.fuzzy_state().unwrap();
+    assert!(state
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("Fuzzy index not found"));
+    assert!(!state.loading);
+}
+
+/// The search tab sends the metadata filter (typed or pasted), the context
+/// block format and the diagnostics flag; a bad filter is not sent
+#[tokio::test]
+async fn test_rag_search_sends_filter_format_and_debug() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    type_text(&mut app, "rust").await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "{\"year\": ").await;
+    crate::handlers::handle_paste(&mut app, "2026}");
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("search").last().unwrap(),
+        &json!({"collection": "users", "query": "rust", "filter": {"year": 2026}, "limit": 10, "format": "structured", "debug": true})
+    );
+
+    // An unparsable filter: no call, the reason shown
+    app.rag_state_mut().unwrap().search_filter = crate::widgets::TextInput::new("{year");
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(server.calls_to("search").len(), 1);
+    let parse_error = serde_json::from_str::<serde_json::Value>("{year").unwrap_err();
+    assert_eq!(
+        app.rag_state_mut().unwrap().error,
+        Some(t().invalid_filter(&parse_error))
+    );
+
+    // The context block (^B), no filter
+    app.rag_state_mut().unwrap().search_filter = crate::widgets::TextInput::default();
+    press_with(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    server.respond(
+        "search",
+        wire(
+            r#"{"verdict":"unknown","context":"[1] Rust is a language.\n\n[2] Cargo builds it.","count":2,"trimmed":false,"degraded":"no embedding provider"}"#,
+        ),
+    );
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("search").last().unwrap(),
+        &json!({"collection": "users", "query": "rust", "limit": 10, "format": "context_block", "debug": false})
+    );
+    let state = app.rag_state_mut().unwrap();
+    assert_eq!(state.error, None);
+    assert_eq!(state.message, Some(t().search_summary(2, 0, 0, false)));
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("[1] Rust is a language."), "{screen}");
+    assert!(screen.contains("[2] Cargo builds it."), "{screen}");
+    assert!(
+        screen.contains(t().context_block_title(2).trim()),
+        "{screen}"
+    );
+    assert!(
+        screen.contains(&t().search_degraded("no embedding provider")),
+        "{screen}"
+    );
+
+    // Asked for the context block, got documents: an error, nothing stale
+    server.respond("search", trimmed_search_response());
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.rag_state_mut().unwrap();
+    assert_eq!(
+        state.error.as_deref(),
+        Some(t().unexpected_search_response())
+    );
+    assert_eq!(state.search_context, None);
+    assert!(state.search_results.is_empty());
+}
+
+/// `debug: true` shows the diagnostics block above the documents
+#[tokio::test]
+async fn test_rag_search_shows_the_diagnostics() {
+    let server = two_collections();
+    server.respond(
+        "search",
+        wire(
+            r#"{"verdict":"unknown","documents":[{"doc_id":"b00","title":"Needles","relevance":0.05,"passages":[{"text":"needle"}]}],"count":1,"trimmed":false,"diagnostics":{"stage":"A","fusion":"rrf","calibration":"none","hyde":"off","total_chunks":3,"qualified_doc_ids":null}}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    press_with(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL).await;
+    type_text(&mut app, "needle").await;
+    press(&mut app, KeyCode::Enter).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains(&t().search_diagnostics("A", "rrf", "none", "off", 3)),
+        "{screen}"
+    );
+    assert!(screen.contains("[Needles] needle"), "{screen}");
+    let small = render_to_string(&app, 80, 24);
+    assert!(small.contains("^D"), "{small}");
+    assert!(small.contains("[Needles] needle"), "{small}");
+}
+
+/// ^D loads every chunk of the selected document with the collection's
+/// text field (`rag_chunks_load`, pure load) and shows them in order; Esc
+/// goes back to the results
+#[tokio::test]
+async fn test_rag_search_loads_the_whole_document() {
+    let server = two_collections();
+    server.respond("search", trimmed_search_response());
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    type_text(&mut app, "needle").await;
+    press(&mut app, KeyCode::Enter).await;
+
+    server.respond(
+        "rag_collection_stats",
+        wire(
+            r#"{"collection":"users","rag_enabled":true,"config":{"embedding_field":"embedding","text_field":"body","text_fields":["body"],"provider":"ollama","language":"english","dimension":768,"created_at":"2026-12-01T00:00:00Z"},"stats":{"chunk_count":3,"source_document_count":1,"vector_indexes":[],"fulltext_indexes":[]},"provider_info":null}"#,
+        ),
+    );
+    server.respond(
+        "rag_chunks_load",
+        wire(
+            r#"{"results":[{"_id":1,"doc_id":"b00","chunk_index":0,"body":"First part."},{"_id":2,"doc_id":"b00","chunk_index":1,"body":"Second part."}],"count":2,"chunks_merged":1,"scored":false}"#,
+        ),
+    );
+    let ctrl_d = crossterm::event::KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    crate::handlers::handle_key(&mut app, ctrl_d).await;
+    assert!(app.rag_state().unwrap().is_loading);
+    app.settle().await;
+    assert!(!app.rag_state().unwrap().is_loading);
+    assert_eq!(
+        server.calls_to("rag_chunks_load").last().unwrap(),
+        &json!({"collection": "users", "doc_ids": ["b00"], "text_field": "body", "merge_chunks": true})
+    );
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("First part."), "{screen}");
+    assert!(screen.contains("Second part."), "{screen}");
+    assert!(
+        screen.contains(t().document_chunks_title("b00", 2, 1).trim()),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Down).await;
+    assert_eq!(
+        app.rag_state_mut().unwrap().chunks.as_ref().unwrap().scroll,
+        1
+    );
+    press(&mut app, KeyCode::Up).await;
+    press(&mut app, KeyCode::Up).await;
+    assert_eq!(
+        app.rag_state_mut().unwrap().chunks.as_ref().unwrap().scroll,
+        0
+    );
+
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), Some(Modal::Rag));
+    assert!(app.rag_state_mut().unwrap().chunks.is_none());
+    let screen = render_to_string(&app, 120, 36);
+    assert!(screen.contains("[Needles]"), "{screen}");
+
+    // Without a RAG configuration the default text field; a failure is shown
+    server.respond(
+        "rag_collection_stats",
+        wire(
+            r#"{"collection":"users","rag_enabled":false,"config":null,"stats":{"chunk_count":3,"source_document_count":1,"vector_indexes":[],"fulltext_indexes":[]},"provider_info":null}"#,
+        ),
+    );
+    server.fail("rag_chunks_load", "Collection not found");
+    press_with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL).await;
+    assert_eq!(
+        server.calls_to("rag_chunks_load").last().unwrap()["text_field"],
+        "content"
+    );
+    let state = app.rag_state_mut().unwrap();
+    assert!(state.chunks.is_none());
+    assert!(!state.is_loading);
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.contains("Collection not found"), "{error}");
+}
+
+/// A document whose `doc_id` is not a string cannot be loaded: said, no call
+#[tokio::test]
+async fn test_rag_search_whole_document_needs_a_string_doc_id() {
+    let server = two_collections();
+    server.respond(
+        "search",
+        wire(
+            r#"{"verdict":"unknown","documents":[{"doc_id":7,"relevance":0.05,"passages":[{"text":"seven"}]}],"count":1,"trimmed":false}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    open_rag_search(&mut app).await;
+    type_text(&mut app, "seven").await;
+    press(&mut app, KeyCode::Enter).await;
+    press_with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL).await;
+    assert!(server.calls_to("rag_chunks_load").is_empty());
+    assert_eq!(
+        app.rag_state_mut().unwrap().error.as_deref(),
+        Some(t().no_string_doc_id())
+    );
+}
+
+/// The auto-embedding form (Models tab, `e`) starts from the collection's
+/// configuration and sends the chosen fields, dimension, skip flag and
+/// chunking with the selected provider; the model is the provider's, never
+/// sent. Esc closes the form, not the modal; Tab moves in it.
+#[tokio::test]
+async fn test_rag_auto_embed_form_sends_the_options() {
+    let server = two_collections();
+    server.respond(
+        "auto_embed_status",
+        wire(
+            r#"{"collection":"users","enabled":true,"config":{"source_field":"bio","target_field":"bio_vec","provider":"ollama","model":"m","dimension":3,"skip_if_exists":true,"chunking":{"mode":"markdown","chunk_size":800,"overlap":80}},"reembed_pending":false,"reembed_field":null}"#,
+        ),
+    );
+    let mut app = app_with_server(&server).await;
+    open_rag_models_tab(&mut app).await;
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains("m, 3 dim, darabolás: markdown 800/80, meglévő vektort megtart"),
+        "{screen}"
+    );
+
+    press(&mut app, KeyCode::Char('e')).await;
+    assert!(server.calls_to("auto_embed_enable").is_empty());
+    let form = app.rag_state().unwrap().auto_embed_form.clone().unwrap();
+    assert_eq!(form.source.value(), "bio");
+    assert_eq!(form.target.value(), "bio_vec");
+    assert!(form.skip_if_exists);
+    assert_eq!(form.chunking, Some(1));
+    assert_eq!((form.chunk_size, form.overlap), (800, 80));
+
+    // Back out and in: the form is gone, the modal stays
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.modal(), Some(Modal::Rag));
+    assert!(app.rag_state().unwrap().auto_embed_form.is_none());
+    press(&mut app, KeyCode::Char('e')).await;
+
+    // Source "body"; Tab moves to the target, stays on the Models tab
+    app.rag_state_mut()
+        .unwrap()
+        .auto_embed_form
+        .as_mut()
+        .unwrap()
+        .source = crate::widgets::TextInput::default();
+    type_text(&mut app, "body").await;
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.rag_state().unwrap().active_tab, RagTab::Models);
+    press(&mut app, KeyCode::Tab).await;
+    // Dimension: typed 7, pasted 68
+    press(&mut app, KeyCode::Char('7')).await;
+    crate::handlers::handle_paste(&mut app, "6x8");
+    press(&mut app, KeyCode::Down).await;
+    // Skip flag off, chunking text → none → auto
+    press(&mut app, KeyCode::Char(' ')).await;
+    press(&mut app, KeyCode::Down).await;
+    press(&mut app, KeyCode::Char(' ')).await;
+    assert_eq!(
+        app.rag_state()
+            .unwrap()
+            .auto_embed_form
+            .as_ref()
+            .unwrap()
+            .chunking,
+        Some(2)
+    );
+    press(&mut app, KeyCode::Char(' ')).await;
+    assert_eq!(
+        app.rag_state()
+            .unwrap()
+            .auto_embed_form
+            .as_ref()
+            .unwrap()
+            .chunking,
+        None
+    );
+    press(&mut app, KeyCode::Char(' ')).await;
+    // Chunk size 800 → 80 → 8 → 0 → 500
+    press(&mut app, KeyCode::Down).await;
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Backspace).await;
+    }
+    type_text(&mut app, "500").await;
+    // Up goes back a field at a time
+    press(&mut app, KeyCode::Up).await;
+    press(&mut app, KeyCode::Up).await;
+    assert_eq!(
+        app.rag_state()
+            .unwrap()
+            .auto_embed_form
+            .as_ref()
+            .unwrap()
+            .field,
+        crate::state::rag::AutoEmbedField::SkipIfExists
+    );
+    let screen = render_to_string(&app, 80, 24);
+    assert!(screen.contains(t().label_skip_if_exists()), "{screen}");
+    assert!(
+        screen.contains(&format!("[Esc] {}", t().key_cancel())),
+        "{screen}"
+    );
+
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("auto_embed_enable"),
+        vec![json!({"collection": "users", "source_field": "body",
+            "target_field": "bio_vec", "provider": "length", "dimension": 768,
+            "skip_if_exists": false,
+            "chunking": {"mode": "auto", "chunk_size": 500, "overlap": 80}})]
+    );
+}
+
+/// A refused enable keeps the form and shows the server's reason; an
+/// accepted one closes it and reloads the status. Without a configuration
+/// the form starts at the server's defaults (one text, no dimension).
+#[tokio::test]
+async fn test_rag_auto_embed_form_outcomes() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    server.respond(
+        "auto_embed_status",
+        wire(r#"{"collection":"users","enabled":false,"config":null}"#),
+    );
+    open_rag_models_tab(&mut app).await;
+    press(&mut app, KeyCode::Char('e')).await;
+    let form = app.rag_state().unwrap().auto_embed_form.clone().unwrap();
+    assert_eq!(
+        (form.source.value(), form.target.value()),
+        ("content", "embedding")
+    );
+    assert_eq!(
+        (form.dimension, form.chunking, form.skip_if_exists),
+        (0, None, false)
+    );
+
+    server.fail("auto_embed_enable", "overlap must be less than chunk_size");
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.rag_state().unwrap();
+    assert!(state.auto_embed_form.is_some());
+    assert!(!state.is_loading);
+    let error = state.error.clone().unwrap_or_default();
+    assert!(
+        error.contains("overlap must be less than chunk_size"),
+        "{error}"
+    );
+    let call = server.calls_to("auto_embed_enable").last().unwrap().clone();
+    assert!(call.get("dimension").is_none(), "{call}");
+    assert!(call.get("chunking").is_none(), "{call}");
+    assert!(call.get("model").is_none(), "{call}");
+
+    server.respond(
+        "auto_embed_enable",
+        wire(
+            r#"{"success":true,"collection":"users","config":{"enabled":true,"source_field":"content","target_field":"embedding","provider":"ollama","model":"m","dimension":3,"skip_if_exists":false,"chunking":null},"existing_documents":2,"reembed":false,"backfill_job_id":"job_7","message":"Embedding 2 documents"}"#,
+        ),
+    );
+    server.respond(
+        "auto_embed_status",
+        wire(
+            r#"{"collection":"users","enabled":true,"config":{"source_field":"content","target_field":"embedding","provider":"ollama","model":"m","dimension":3,"skip_if_exists":false,"chunking":null},"reembed_pending":true,"reembed_field":"embedding__next"}"#,
+        ),
+    );
+    press(&mut app, KeyCode::Enter).await;
+    let state = app.rag_state().unwrap();
+    assert!(state.auto_embed_form.is_none());
+    assert_eq!(state.error, None);
+    assert!(state
+        .message
+        .as_deref()
+        .unwrap()
+        .starts_with("Embedding 2 documents"));
+    let screen = render_to_string(&app, 120, 36);
+    assert!(
+        screen.contains("Újrabeágyazás ide: embedding__next"),
+        "{screen}"
+    );
+}
+
+/// The collection admin modal open with `access`, on a server whose
+/// `admin_collection_list` lists `users` (hidden), `visits` and a system
+/// collection, with their flags
+async fn admin_collections_app(
+    server: &Arc<FakeServer>,
+    access: crate::state::admin::AdminAccess,
+) -> App {
+    server.respond(
+        "admin_collection_list",
+        json!({
+            "collections": ["visits", "users", "_system.acl"],
+            "count": 3,
+            "flags": {
+                "_system.acl": {"is_system": true, "protected": true, "hidden": true},
+                "users": {"is_system": false, "protected": false, "hidden": true},
+                "visits": {"is_system": false, "protected": false, "hidden": false},
+            }
+        }),
+    );
+    let mut app = app_with_server(server).await;
+    app.open_modal = Some(crate::app::OpenModal::AdminCollections(
+        crate::state::admin::AdminCollectionsState::new(access),
+    ));
+    press(&mut app, KeyCode::Char('r')).await;
+    app
+}
+
+fn local_admin() -> crate::state::admin::AdminAccess {
+    crate::state::admin::AdminAccess::new(Some("adm"), true)
+}
+
+#[tokio::test]
+async fn test_admin_collections_show_every_collection_with_its_flags() {
+    let server = two_collections();
+    let app = admin_collections_app(&server, local_admin()).await;
+
+    assert_eq!(
+        server.calls_to("admin_collection_list"),
+        vec![json!({"admin_key": "adm"})]
+    );
+    let screen = render_to_string(&app, 100, 30);
+    assert!(screen.contains("Kollekciók adminisztrálása"), "{screen}");
+    // Sorted by name, the flags as words; the hidden `users` too
+    let lines: Vec<&str> = screen.lines().collect();
+    let row = |text: &str| {
+        lines
+            .iter()
+            .position(|line| line.contains(text))
+            .unwrap_or_else(|| panic!("{text}: {screen}"))
+    };
+    let acl = row("▶ _system.acl");
+    assert!(lines[acl].contains("rendszer, védett, rejtett"), "{screen}");
+    assert!(lines[acl + 1].contains("  users ") && lines[acl + 1].contains("rejtett"));
+    assert!(lines[acl + 2].contains("  visits "), "{screen}");
+    assert!(screen.contains("[h] rejtett"), "{screen}");
+}
+
+#[tokio::test]
+async fn test_admin_collections_fit_a_small_terminal() {
+    let server = two_collections();
+    let app = admin_collections_app(&server, local_admin()).await;
+    let screen = render_to_string(&app, 80, 24);
+    assert!(screen.contains("rendszer, védett, rejtett"), "{screen}");
+    // The help wraps instead of being cut: its last key is shown
+    assert!(screen.contains("[Esc] Bezárás"), "{screen}");
+}
+
+#[tokio::test]
+async fn test_admin_collection_flag_toggle_sends_only_that_flag() {
+    let server = two_collections();
+    server.respond(
+        "admin_collection_set_flags",
+        json!({"success": true, "collection": "users",
+            "flags": {"is_system": null, "protected": null, "hidden": false}}),
+    );
+    let mut app = admin_collections_app(&server, local_admin()).await;
+    press(&mut app, KeyCode::Char('j')).await;
+    assert_eq!(
+        app.admin_collections_state().unwrap().selected_name(),
+        Some("users")
+    );
+    server.clear_calls();
+
+    press(&mut app, KeyCode::Char('h')).await;
+
+    // `users` is hidden: shown now, the other flags left as they are
+    assert_eq!(
+        server.calls_to("admin_collection_set_flags"),
+        vec![json!({"collection": "users", "hidden": false, "admin_key": "adm"})]
+    );
+    let state = app.admin_collections_state().unwrap();
+    assert_eq!(
+        state.success.as_deref(),
+        Some("„users”: rejtett – kikapcsolva")
+    );
+    // This list and the main one are reloaded (a shown collection joins it)
+    assert_eq!(server.calls_to("admin_collection_list").len(), 1);
+    assert_eq!(server.calls_to("collection_list").len(), 1);
+
+    // The other flags, each the opposite of its value
+    server.clear_calls();
+    press(&mut app, KeyCode::Char('p')).await;
+    press(&mut app, KeyCode::Char('s')).await;
+    assert_eq!(
+        server.calls_to("admin_collection_set_flags"),
+        vec![
+            json!({"collection": "users", "protected": true, "admin_key": "adm"}),
+            json!({"collection": "users", "is_system": true, "admin_key": "adm"}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_admin_collection_flag_failure_is_shown() {
+    let server = two_collections();
+    server.fail("admin_collection_set_flags", "Collection 'users' not found");
+    let mut app = admin_collections_app(&server, local_admin()).await;
+    press(&mut app, KeyCode::Char('j')).await;
+
+    press(&mut app, KeyCode::Char('h')).await;
+
+    let state = app.admin_collections_state().unwrap();
+    assert!(state.success.is_none());
+    let error = state.error.clone().unwrap_or_default();
+    assert!(
+        error.starts_with("A jelző beállítása sikertelen"),
+        "{error}"
+    );
+    assert!(error.contains("not found"), "{error}");
+}
+
+#[tokio::test]
+async fn test_admin_collection_flags_of_an_older_server_are_not_toggled() {
+    let server = two_collections();
+    server.respond(
+        "admin_collection_list",
+        json!({"collections": ["users"], "count": 1}),
+    );
+    let mut app = app_with_server(&server).await;
+    app.open_modal = Some(crate::app::OpenModal::AdminCollections(
+        crate::state::admin::AdminCollectionsState::new(local_admin()),
+    ));
+    press(&mut app, KeyCode::Char('r')).await;
+    // In the row, before any message
+    let screen = render_to_string(&app, 100, 30);
+    let row = screen
+        .lines()
+        .find(|line| line.contains("a jelzők ismeretlenek"));
+    assert!(row.is_some_and(|row| row.contains("▶ users")), "{screen}");
+
+    press(&mut app, KeyCode::Char('h')).await;
+
+    assert!(server.calls_to("admin_collection_set_flags").is_empty());
+    let state = app.admin_collections_state().unwrap();
+    assert_eq!(state.error.as_deref(), Some(t().flags_unknown()));
+}
+
+#[tokio::test]
+async fn test_admin_system_collection_is_created_and_selected() {
+    let server = two_collections();
+    server.respond(
+        "admin_collection_create_system",
+        json!({"success": true, "collection": "_system.audit",
+            "flags": {"is_system": true, "protected": true, "hidden": false}}),
+    );
+    let mut app = admin_collections_app(&server, local_admin()).await;
+    press(&mut app, KeyCode::Char('n')).await;
+    // An empty name is not sent
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("admin_collection_create_system").is_empty());
+    assert_eq!(
+        app.admin_collections_state().unwrap().error.as_deref(),
+        Some(t().name_required())
+    );
+
+    type_text(&mut app, "_system.audit").await;
+    let screen = render_to_string(&app, 100, 30);
+    assert!(screen.contains("Az új rendszerkollekció neve"), "{screen}");
+    server.respond(
+        "admin_collection_list",
+        json!({"collections": ["visits", "_system.audit", "users", "_system.acl"], "count": 4}),
+    );
+    server.clear_calls();
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("admin_collection_create_system"),
+        vec![json!({"collection": "_system.audit", "admin_key": "adm"})]
+    );
+    let state = app.admin_collections_state().unwrap();
+    assert_eq!(state.mode, crate::state::admin::AdminCollectionsMode::List);
+    assert_eq!(
+        state.success.as_deref(),
+        Some("Rendszerkollekció létrehozva: _system.audit")
+    );
+    // The new collection is selected, not the one selected before (`_system.acl`)
+    assert_eq!(state.selected_name(), Some("_system.audit"));
+    assert_eq!(server.calls_to("admin_collection_list").len(), 1);
+    assert_eq!(server.calls_to("collection_list").len(), 1);
+}
+
+#[tokio::test]
+async fn test_admin_drop_needs_the_typed_name() {
+    let server = two_collections();
+    server.respond(
+        "admin_collection_drop_protected",
+        json!({"success": true, "dropped": "users"}),
+    );
+    let mut app = admin_collections_app(&server, local_admin()).await;
+    press(&mut app, KeyCode::Char('j')).await;
+    press_with(&mut app, KeyCode::Char('D'), KeyModifiers::SHIFT).await;
+    let screen = render_to_string(&app, 100, 30);
+    assert!(screen.contains("írd be: users"), "{screen}");
+
+    // Another name: nothing is dropped
+    type_text(&mut app, "visits").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server
+        .calls_to("admin_collection_drop_protected")
+        .is_empty());
+    assert_eq!(
+        app.admin_collections_state().unwrap().error.as_deref(),
+        Some(t().drop_name_mismatch())
+    );
+
+    // Esc: back to the list, nothing dropped
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(
+        app.admin_collections_state().unwrap().mode,
+        crate::state::admin::AdminCollectionsMode::List
+    );
+    assert!(server
+        .calls_to("admin_collection_drop_protected")
+        .is_empty());
+
+    press_with(&mut app, KeyCode::Char('D'), KeyModifiers::SHIFT).await;
+    type_text(&mut app, "users").await;
+    server.clear_calls();
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("admin_collection_drop_protected"),
+        vec![json!({"collection": "users", "admin_key": "adm"})]
+    );
+    let state = app.admin_collections_state().unwrap();
+    assert_eq!(state.mode, crate::state::admin::AdminCollectionsMode::List);
+    assert_eq!(
+        state.success.as_deref(),
+        Some(t().collection_dropped("users").as_str())
+    );
+    assert_eq!(server.calls_to("collection_list").len(), 1);
+}
+
+#[tokio::test]
+async fn test_admin_collections_send_no_key_to_a_remote_server() {
+    let server = two_collections();
+    let remote = crate::state::admin::AdminAccess::new(Some("adm"), false);
+    let mut app = admin_collections_app(&server, remote).await;
+    // A listed collection (as if loaded before): still no key goes out
+    app.admin_collections_state_mut().unwrap().set_collections(
+        crate::state::admin::AdminCollectionListResponse {
+            collections: vec!["users".to_string()],
+            count: 1,
+            flags: Default::default(),
+        },
+    );
+    for key in ['n', 's', 'p', 'h', 'D', 'r'] {
+        press(&mut app, KeyCode::Char(key)).await;
+    }
+
+    assert!(server
+        .calls()
+        .iter()
+        .all(|(tool, _)| !tool.starts_with("admin_")));
+    let state = app.admin_collections_state().unwrap();
+    assert_eq!(state.mode, crate::state::admin::AdminCollectionsMode::List);
+    let screen = render_to_string(&app, 200, 30);
+    assert!(screen.contains(t().admin_needs_localhost()), "{screen}");
+
+    // Local, without a key: says what is missing
+    let mut app =
+        admin_collections_app(&server, crate::state::admin::AdminAccess::new(None, true)).await;
+    press(&mut app, KeyCode::Char('n')).await;
+    assert_eq!(
+        app.admin_collections_state().unwrap().mode,
+        crate::state::admin::AdminCollectionsMode::List
+    );
+    let screen = render_to_string(&app, 200, 30);
+    assert!(screen.contains(t().admin_needs_key()), "{screen}");
+}
+
+#[tokio::test]
+async fn test_admin_collections_from_the_actions_menu() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    let screen = render_to_string(&app, 100, 40);
+    assert!(screen.contains("Kollekciók adminisztrálása"), "{screen}");
+    press(&mut app, KeyCode::Char('a')).await;
+    assert_eq!(app.modal(), Some(Modal::AdminCollections));
+}
+
+#[tokio::test]
+async fn test_acl_cleanup_is_confirmed_and_reports_the_orphans() {
+    let server = two_collections();
+    server.respond(
+        "acl_cleanup",
+        json!({"success": true, "orphans_found": 2, "orphans_deleted": 2,
+            "collections": ["old", "temp"]}),
+    );
+    server.respond("acl_list", json!({"rules": [], "count": 0, "note": ""}));
+    let mut app = app_with_server(&server).await;
+    app.open_modal = Some(crate::app::OpenModal::Acl(
+        crate::modals::acl::AclState::new(),
+    ));
+    app.acl_state_mut().unwrap().is_localhost = true;
+    let screen = render_to_string(&app, 200, 30);
+    assert!(screen.contains("[c] árva szabályok törlése"), "{screen}");
+
+    // The dialog starts on Cancel: Enter deletes nothing
+    press(&mut app, KeyCode::Char('c')).await;
+    assert_eq!(app.modal(), Some(Modal::Confirm));
+    let screen = render_to_string(&app, 100, 30);
+    assert!(screen.contains("Árva ACL-szabályok törlése"), "{screen}");
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("acl_cleanup").is_empty());
+    assert_eq!(app.modal(), Some(Modal::Acl));
+
+    press(&mut app, KeyCode::Char('c')).await;
+    press(&mut app, KeyCode::Char('y')).await;
+
+    assert_eq!(server.calls_to("acl_cleanup"), vec![json!({})]);
+    assert_eq!(app.modal(), Some(Modal::Acl));
+    let state = app.acl_state_mut().unwrap();
+    assert_eq!(
+        state.success.as_deref(),
+        Some("2 árva ACL-szabály törölve: old, temp")
+    );
+    assert_eq!(server.calls_to("acl_list").len(), 1);
+}
+
+#[tokio::test]
+async fn test_acl_cleanup_needs_a_local_server() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    app.open_modal = Some(crate::app::OpenModal::Acl(
+        crate::modals::acl::AclState::new(),
+    ));
+    app.acl_state_mut().unwrap().is_localhost = false;
+    press(&mut app, KeyCode::Char('c')).await;
+    assert_eq!(app.modal(), Some(Modal::Acl));
+    let screen = render_to_string(&app, 100, 30);
+    assert!(!screen.contains("árva szabályok"), "{screen}");
+}
+
+#[tokio::test]
+async fn test_admin_drop_failure_is_shown() {
+    let server = two_collections();
+    server.fail(
+        "admin_collection_drop_protected",
+        "Collection 'users' not found",
+    );
+    let mut app = admin_collections_app(&server, local_admin()).await;
+    press(&mut app, KeyCode::Char('j')).await;
+    press_with(&mut app, KeyCode::Char('D'), KeyModifiers::SHIFT).await;
+    type_text(&mut app, "users").await;
+    press(&mut app, KeyCode::Enter).await;
+
+    let state = app.admin_collections_state().unwrap();
+    assert_eq!(state.mode, crate::state::admin::AdminCollectionsMode::List);
+    assert!(state.success.is_none());
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.starts_with("Törlés sikertelen"), "{error}");
+    assert!(error.contains("not found"), "{error}");
+}
+
+/// The MCP browser over scripted lists: two resources, a prompt without
+/// arguments and one with a required and an optional argument
+async fn mcp_browser_app(server: &Arc<FakeServer>) -> App {
+    server.respond(
+        "resources/list",
+        json!({"resources": [
+            {"uri": "ironbase://stats", "name": "Database Statistics",
+                "description": "Overall database statistics and metrics",
+                "mimeType": "application/json"},
+            {"uri": "ironbase://collections/users", "name": "users",
+                "description": "Collection: users", "mimeType": "application/json"},
+        ]}),
+    );
+    server.respond(
+        "prompts/list",
+        json!({"prompts": [
+            {"name": "best-practices", "description": "Guidelines for safe operations",
+                "arguments": []},
+            {"name": "discover-schema", "description": "Analyze a collection's structure",
+                "arguments": [
+                    {"name": "collection", "description": "The collection name", "required": true},
+                    {"name": "sample_size", "description": "Documents to sample", "required": false},
+                ]},
+        ]}),
+    );
+    let mut app = app_with_server(server).await;
+    crate::handlers::open_mcp_browser(&mut app).await;
+    app
+}
+
+fn prompt_result(text: &str) -> Value {
+    json!({"messages": [{"role": "user", "content": {"type": "text", "text": text}}]})
+}
+
+#[tokio::test]
+async fn test_mcp_browser_lists_the_resources_and_the_prompts() {
+    let server = two_collections();
+    let mut app = mcp_browser_app(&server).await;
+
+    assert_eq!(app.modal(), Some(Modal::McpBrowser));
+    assert_eq!(server.calls_to("resources/list").len(), 1);
+    assert_eq!(server.calls_to("prompts/list").len(), 1);
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("Erőforrások (2)"), "{screen}");
+    assert!(screen.contains("Promptok (2)"), "{screen}");
+    assert!(
+        line_with(&screen, "▶ Database Statistics").contains("ironbase://stats"),
+        "{screen}"
+    );
+    // (the main pane behind lists `users` too)
+    assert!(
+        line_with(&screen, "ironbase://collections/users").contains("  users "),
+        "{screen}"
+    );
+
+    press(&mut app, KeyCode::Tab).await;
+    let screen = render_to_string(&app, 120, 30);
+    assert!(
+        line_with(&screen, "▶ best-practices").contains("Guidelines for safe operations"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Char('j')).await;
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("▶ discover-schema"), "{screen}");
+}
+
+#[tokio::test]
+async fn test_mcp_browser_reads_the_selected_resource() {
+    let server = two_collections();
+    server.respond(
+        "resources/read",
+        json!({"contents": [{"uri": "ironbase://collections/users",
+            "mimeType": "application/json", "text": "{\n  \"documentCount\": 4\n}"}]}),
+    );
+    let mut app = mcp_browser_app(&server).await;
+
+    press(&mut app, KeyCode::Char('j')).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("resources/read"),
+        vec![json!({"uri": "ironbase://collections/users"})]
+    );
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("ironbase://collections/users"), "{screen}");
+    assert!(screen.contains("\"documentCount\": 4"), "{screen}");
+    assert!(screen.contains("[y] "), "{screen}");
+
+    // Esc goes back to the list, the selection kept
+    press(&mut app, KeyCode::Esc).await;
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("▶ users"), "{screen}");
+    assert_eq!(app.modal(), Some(Modal::McpBrowser));
+}
+
+#[tokio::test]
+async fn test_mcp_browser_gets_a_prompt_without_arguments_at_once() {
+    let server = two_collections();
+    server.respond(
+        "prompts/get",
+        prompt_result("# Best practices\nCount first."),
+    );
+    let mut app = mcp_browser_app(&server).await;
+
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    assert_eq!(
+        server.calls_to("prompts/get"),
+        vec![json!({"name": "best-practices", "arguments": {}})]
+    );
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("[user]"), "{screen}");
+    assert!(screen.contains("Count first."), "{screen}");
+}
+
+#[tokio::test]
+async fn test_mcp_browser_asks_for_the_prompt_arguments() {
+    let server = two_collections();
+    server.respond(
+        "prompts/get",
+        prompt_result("Analyze the schema of 'users'"),
+    );
+    let mut app = mcp_browser_app(&server).await;
+
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Char('j')).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    let screen = render_to_string(&app, 120, 30);
+    assert!(
+        screen.contains("„discover-schema” argumentumai"),
+        "{screen}"
+    );
+    assert!(
+        line_with(&screen, "collection*:").contains("The collection name"),
+        "{screen}"
+    );
+    assert!(line_with(&screen, "sample_size:").contains("Documents to sample"));
+
+    // The required argument is empty: nothing is sent
+    press(&mut app, KeyCode::Enter).await;
+    assert!(server.calls_to("prompts/get").is_empty());
+    let screen = render_to_string(&app, 120, 30);
+    assert!(
+        screen.contains("Kötelező argumentum: collection"),
+        "{screen}"
+    );
+
+    // `j` is typed into the field, not a navigation key; the optional
+    // argument is left out while empty
+    type_text(&mut app, "jobs").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("prompts/get"),
+        vec![json!({"name": "discover-schema", "arguments": {"collection": "jobs"}})]
+    );
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("Analyze the schema of 'users'"), "{screen}");
+
+    // Back on the list, again with both: each as a string
+    press(&mut app, KeyCode::Esc).await;
+    press(&mut app, KeyCode::Enter).await;
+    type_text(&mut app, "users").await;
+    press(&mut app, KeyCode::Tab).await;
+    type_text(&mut app, "5").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert_eq!(
+        server.calls_to("prompts/get")[1],
+        json!({"name": "discover-schema",
+            "arguments": {"collection": "users", "sample_size": "5"}})
+    );
+}
+
+#[tokio::test]
+async fn test_mcp_browser_failures_are_shown() {
+    let server = two_collections();
+    server.fail("resources/read", "Unknown resource type in URI");
+    let mut app = mcp_browser_app(&server).await;
+
+    press(&mut app, KeyCode::Enter).await;
+
+    let state = app.mcp_browser_state().unwrap();
+    assert_eq!(state.view, crate::state::mcp::McpView::List);
+    let error = state.error.clone().unwrap_or_default();
+    assert!(error.starts_with("Az olvasás sikertelen"), "{error}");
+    assert!(error.contains("Unknown resource type"), "{error}");
+
+    server.fail("prompts/list", "boom");
+    press(&mut app, KeyCode::Char('r')).await;
+    let error = app.mcp_browser_state().unwrap().error.clone();
+    assert!(
+        error
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("prompts/list:"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_mcp_browser_content_scrolls_within_its_lines() {
+    let server = two_collections();
+    let text: Vec<String> = (1..=60).map(|i| format!("line {i}")).collect();
+    server.respond("prompts/get", prompt_result(&text.join("\n")));
+    let mut app = mcp_browser_app(&server).await;
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::Enter).await;
+
+    press(&mut app, KeyCode::Char('j')).await;
+    press(&mut app, KeyCode::PageDown).await;
+    assert_eq!(app.mcp_browser_state().unwrap().scroll, 11);
+    press(&mut app, KeyCode::Char('G')).await;
+    // "[user]" + 60 lines: the last line on top at most
+    assert_eq!(app.mcp_browser_state().unwrap().scroll, 60);
+    let screen = render_to_string(&app, 120, 30);
+    assert!(screen.contains("line 60"), "{screen}");
+    press(&mut app, KeyCode::Char('g')).await;
+    assert_eq!(app.mcp_browser_state().unwrap().scroll, 0);
+}
+
+#[tokio::test]
+async fn test_mcp_browser_fits_a_small_terminal() {
+    let server = two_collections();
+    let app = mcp_browser_app(&server).await;
+    let screen = render_to_string(&app, 80, 24);
+    assert!(screen.contains("Erőforrások (2)"), "{screen}");
+    assert!(screen.contains("▶ Database Statistics"), "{screen}");
+    assert!(screen.contains("[Esc]"), "{screen}");
+}
+
+#[tokio::test]
+async fn test_mcp_browser_from_the_actions_menu_and_the_server_info() {
+    let server = two_collections();
+    let mut app = app_with_server(&server).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    let screen = render_to_string(&app, 100, 40);
+    assert!(screen.contains("MCP-erőforrások és promptok"), "{screen}");
+    press(&mut app, KeyCode::Char('p')).await;
+    assert_eq!(app.modal(), Some(Modal::McpBrowser));
+
+    press(&mut app, KeyCode::Esc).await;
+    server.respond("db_stats", wire(DB_STATS));
+    shift(&mut app, 'I').await;
+    let screen = render_to_string(&app, 140, 45);
+    assert!(
+        screen.contains("[m] MCP-erőforrások és promptok"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Char('m')).await;
+    assert_eq!(app.modal(), Some(Modal::McpBrowser));
+}
+
+#[tokio::test]
+async fn test_server_info_shows_the_ping_and_the_prompts() {
+    let server = two_collections();
+    server.respond("db_stats", wire(DB_STATS));
+    server.respond(
+        "prompts/list",
+        json!({"prompts": [{"name": "acl-guide", "description": "ACL rules", "arguments": []}]}),
+    );
+    let mut app = app_with_server(&server).await;
+    let discovered = server.calls_to("server/discover").len();
+
+    shift(&mut app, 'I').await;
+
+    // The round trip of a `server/discover` (2026-07-28 has no `ping`)
+    assert_eq!(server.calls_to("server/discover").len(), discovered + 1);
+    let screen = render_to_string(&app, 140, 60);
+    assert!(
+        line_with(&screen, &format!("{}:", t().label_ping())).contains(" ms"),
+        "{screen}"
+    );
+    assert!(
+        line_with(&screen, "acl-guide").contains("ACL rules"),
+        "{screen}"
+    );
+
+    // A failed ping is shown in its row; the rest of the modal stays
+    server.fail("server/discover", "no answer");
+    press(&mut app, KeyCode::Char('r')).await;
+    let screen = render_to_string(&app, 140, 60);
+    assert!(
+        line_with(&screen, &format!("{}:", t().label_ping())).contains("no answer"),
+        "{screen}"
+    );
+    assert!(screen.contains("acl-guide"), "{screen}");
 }

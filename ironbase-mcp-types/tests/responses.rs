@@ -251,6 +251,95 @@ fn document_writes() {
 }
 
 #[test]
+fn aggregate() {
+    let resp = same_bytes::<<tools::Aggregate as Tool>::Resp>(
+        r#"{"results":[{"_id":null,"n":1},{"_id":"Győr","n":2},{"_id":"Pécs","n":1}],"count":3}"#,
+    );
+    assert_eq!(resp.count, resp.results.len());
+    same_bytes::<AggregateResponse>(r#"{"results":[],"count":0}"#);
+    requires::<AggregateResponse>(r#"{"results":[],"count":0}"#, "results");
+}
+
+#[test]
+fn distinct() {
+    let resp = same_bytes::<<tools::Distinct as Tool>::Resp>(
+        r#"{"values":[["rust","db"],[],["go"]],"count":3}"#,
+    );
+    assert_eq!(resp.count, resp.values.len());
+    same_bytes::<DistinctResponse>(r#"{"values":[null,"B"],"count":2}"#);
+    requires::<DistinctResponse>(r#"{"values":[],"count":0}"#, "values");
+}
+
+#[test]
+fn find_with_hint() {
+    // The same shape as `find`, never with a `total`
+    let resp = same_bytes::<<tools::FindWithHint as Tool>::Resp>(
+        r#"{"documents":[{"name":"Álmos"}],"count":1}"#,
+    );
+    assert_eq!(resp.total, None);
+    same_bytes::<<tools::FindWithHint as Tool>::Resp>(r#"{"documents":[],"count":0}"#);
+}
+
+#[test]
+fn maintenance() {
+    let checkpoint = same_bytes::<<tools::DbCheckpoint as Tool>::Resp>(
+        r#"{"success":true,"indexes_flushed":1,"wal_size_before":"7.45 KB","wal_size_after":"0 B","wal_size_before_bytes":7625,"wal_size_after_bytes":0,"wal_ops_cleared":0,"duration_ms":0}"#,
+    );
+    assert_eq!(checkpoint.wal_size_before_bytes, 7625);
+    let compact = same_bytes::<<tools::DbCompact as Tool>::Resp>(
+        r#"{"status":"started","job_id":"job_1","message":"Compaction started in background. Use embed_job_status to check progress."}"#,
+    );
+    assert_eq!(compact.job_id, "job_1");
+    requires::<DbCompactResponse>(
+        r#"{"status":"started","job_id":"j","message":"m"}"#,
+        "job_id",
+    );
+}
+
+#[test]
+fn transactions() {
+    let begun = same_bytes::<<tools::TransactionBegin as Tool>::Resp>(
+        r#"{"transaction_id":"2","message":"Transaction started. Use _tx operations with this ID. Only one write transaction can be active at a time."}"#,
+    );
+    assert_eq!(begun.transaction_id, "2");
+    for (end, json) in [
+        (
+            <tools::TransactionCommit as Tool>::NAME,
+            r#"{"success":true,"message":"Transaction committed successfully"}"#,
+        ),
+        (
+            <tools::TransactionRollback as Tool>::NAME,
+            r#"{"success":true,"message":"Transaction rolled back successfully"}"#,
+        ),
+    ] {
+        assert!(same_bytes::<TransactionEndResponse>(json).success, "{end}");
+    }
+    let inserted =
+        same_bytes::<<tools::TransactionInsertOne as Tool>::Resp>(r#"{"inserted_id":"3"}"#);
+    assert_eq!(inserted.inserted_id, "3");
+    let updated = same_bytes::<<tools::TransactionUpdateOne as Tool>::Resp>(
+        r#"{"matched_count":1,"modified_count":1}"#,
+    );
+    assert_eq!(updated.modified_count, 1);
+    let deleted =
+        same_bytes::<<tools::TransactionDeleteOne as Tool>::Resp>(r#"{"deleted_count":0}"#);
+    assert_eq!(deleted.deleted_count, 0);
+    // The holder is `null` (not absent) without one
+    let idle = same_bytes::<<tools::TransactionStatus as Tool>::Resp>(
+        r#"{"has_active_write_transaction":false,"write_lock_holder":null}"#,
+    );
+    assert_eq!(idle.write_lock_holder, None);
+    let held = same_bytes::<TransactionStatusResponse>(
+        r#"{"has_active_write_transaction":true,"write_lock_holder":"2"}"#,
+    );
+    assert_eq!(held.write_lock_holder.as_deref(), Some("2"));
+    requires::<TransactionBeginResponse>(
+        r#"{"transaction_id":"2","message":"m"}"#,
+        "transaction_id",
+    );
+}
+
+#[test]
 fn collection_management() {
     same_bytes::<<tools::CollectionCreate as Tool>::Resp>(r#"{"success":true,"collection":"c1"}"#);
     let drop = same_bytes::<<tools::CollectionDrop as Tool>::Resp>(
@@ -261,6 +350,29 @@ fn collection_management() {
         r#"{"success":true,"dropped":"drop_me","acl_deleted":false}"#,
         "acl_deleted",
     );
+
+    let rename = same_bytes::<<tools::CollectionRename as Tool>::Resp>(
+        r#"{"success":true,"old_collection":"w","new_collection":"w_renamed","acl_entries_migrated":0,"rag_config_migrated":0}"#,
+    );
+    assert_eq!(rename.new_collection, "w_renamed");
+    requires::<CollectionRenameResponse>(
+        r#"{"success":true,"old_collection":"w","new_collection":"w_renamed","acl_entries_migrated":1,"rag_config_migrated":0}"#,
+        "new_collection",
+    );
+
+    let set =
+        same_bytes::<<tools::SchemaSet as Tool>::Resp>(r#"{"success":true,"schema_set":true}"#);
+    assert!(set.schema_set);
+    let removed = same_bytes::<SchemaSetResponse>(r#"{"success":true,"schema_set":false}"#);
+    assert!(!removed.schema_set);
+    requires::<SchemaSetResponse>(r#"{"success":true,"schema_set":true}"#, "schema_set");
+
+    let none = same_bytes::<<tools::SchemaGet as Tool>::Resp>(r#"{"schema":null}"#);
+    assert_eq!(none.schema, None);
+    let nested = same_bytes::<SchemaGetResponse>(
+        r#"{"schema":{"type":"object","properties":{"name":{"type":"string"},"address":{"type":"object","properties":{"city":{"type":"string"}}}}}}"#,
+    );
+    assert!(nested.schema.is_some());
 }
 
 #[test]

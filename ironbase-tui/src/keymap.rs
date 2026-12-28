@@ -105,11 +105,20 @@ pub enum Action {
     EditAcl,
     // Only in the actions menu
     NewCollection,
+    RenameCollection,
+    Schema,
+    Distinct,
+    FuzzySearch,
+    BulkWrite,
+    Transaction,
+    AdminCollections,
+    McpBrowser,
     Indexes,
     Query,
     Export,
     Scripts,
     OpenDatabase,
+    Connect,
 }
 
 /// A group of the help
@@ -223,6 +232,14 @@ pub const ACTIONS_MENU: &[(char, Action)] = &[
     ('d', Action::DeleteDocument),
     ('y', Action::CopyDocument),
     ('c', Action::NewCollection),
+    ('n', Action::RenameCollection),
+    ('m', Action::Schema),
+    ('u', Action::Distinct),
+    ('z', Action::FuzzySearch),
+    ('w', Action::BulkWrite),
+    ('t', Action::Transaction),
+    ('a', Action::AdminCollections),
+    ('p', Action::McpBrowser),
     ('D', Action::DeleteCollection),
     ('x', Action::Indexes),
     ('r', Action::Query),
@@ -230,6 +247,7 @@ pub const ACTIONS_MENU: &[(char, Action)] = &[
     ('o', Action::Export),
     ('s', Action::Scripts),
     ('b', Action::OpenDatabase),
+    ('k', Action::Connect),
 ];
 
 /// The main screen's action for a key, if any applies in `ctx`
@@ -410,6 +428,7 @@ mod tests {
             assert!(!ACTIONS_MENU[i + 1..].iter().any(|(other, _)| other == key));
         }
         assert_eq!(menu_action(KeyCode::Char('x')), Some(Action::Indexes));
-        assert_eq!(menu_action(KeyCode::Char('z')), None);
+        assert_eq!(menu_action(KeyCode::Char('z')), Some(Action::FuzzySearch));
+        assert_eq!(menu_action(KeyCode::Char('q')), None);
     }
 }
