@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — Tuti TUI: the ACL, listener, script and RAG screens follow the server's model (tuti-tui 0.3.541, mcp-server 1.0.722)
+
+- **Script dependencies were deleted on save.** The editor did not load a script's `dependencies` and saved it
+  without them, and `script_save` stores a missing list as empty. A script is now loaded with its dependencies,
+  they are shown and edited (comma-separated), and saved back.
+- **A saved script runs as itself.** The editor always ran its text through `script_exec`, which does not run
+  the dependencies. When the editor holds the stored script unchanged (just loaded or just saved), it now runs
+  through `script_run`: the dependencies first, the run counted in the script's stats. Changed code, name or
+  dependencies run as typed; a changed description or tag does not change what runs.
+- **Rollback reloaded the wrong script.** After a rollback the editor loaded the script selected in the browse
+  list, which a save moves to the top. It now reloads the rolled-back script by name.
+- **TLS listeners could not be created.** The form had no certificate or key field, and the server refuses TLS
+  without them. The form now has the certificate, the key (only with TLS on) and the description, and says
+  which is missing before the server does. The list shows the selected listener's description, certificate and
+  key.
+- **Editing a listener:** `Enter` opens the selected listener with every stored field (its id fixed). The
+  server stores a replaced listener as enabled, so a disabled one is disabled again after the save.
+- **ACL:**
+  - the editor offers the `anyone` principal (no value field), which it could not edit before;
+  - a rule without permissions is a deny rule (`none`; the first match wins), which the editor refused;
+  - the permission boxes follow the server's hierarchy (admin ticks write and read, read off clears the
+    others), so the saved rule is the rule shown.
+- **Server: `acl_cleanup` deleted prefix wildcards.** It skipped only `*`, so a stored `team.*` rule, which the
+  ACL matcher applies to every `team.` collection, counted as an orphan and was deleted. Every pattern with `*`
+  is now kept.
+- **RAG:**
+  - the import names its document (`doc_id`) and chooses what an existing one gets (`if_exists`: replace,
+    skip, error, append), so a re-import replaces instead of duplicating; it attaches metadata (a JSON object)
+    to every chunk;
+  - the collection form sets the extra searched fields (`text_fields`) and the fields put in front of each
+    chunk's embedding text (`context_fields`), and offers the server's embedding providers (each once), not a
+    fixed pair; an untouched form sends a provider the server offers (its default), not `ollama`.
+- Tests:
+  - A script's dependencies are loaded, shown and saved; the stored script runs through `script_run`, an
+    edited one through `script_exec`; a rollback reloads the rolled-back script.
+  - A TLS listener is sent with its certificate, key and description, and refused without a certificate; an
+    edited disabled listener keeps every field and stays disabled.
+  - The ACL editor saves an `anyone` deny rule and implied permissions; `anyone` rules round-trip exactly.
+  - The RAG import sends `doc_id`, `if_exists` and `metadata`; the collection form sends `text_fields`,
+    `context_fields` and a provider of the server's.
+  - The new texts differ between the languages.
+  - Server: `acl_cleanup` keeps a `team.*` rule (the wire golden fails without the fix).
 ### Changed — `ironbase-bridge` on `rmcp`: MCP server on stdio, MCP client over Streamable HTTP (R4)
 
 - The bridge is an MCP proxy built from the official Rust SDK: towards the local client (Claude

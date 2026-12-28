@@ -22,9 +22,9 @@ use ironbase_mcp_types::params::{
     FuzzyIndexParams, IndexCreateArgs, IndexCreateParams, IndexDropParams, IndexListParams,
     InsertManyParams, InsertOneParams, JobCancelParams, JobListParams, NoParams, SchemaGetParams,
     SchemaSetParams, ScriptExecParams, ScriptHistoryParams, ScriptListParams, ScriptNameParams,
-    ScriptSaveParams, ScriptTagsParams, ScriptVersionParams, TransactionDeleteParams,
-    TransactionIdParams, TransactionInsertParams, TransactionUpdateParams, UpdateManyParams,
-    UpdateOneParams,
+    ScriptRunParams, ScriptSaveParams, ScriptTagsParams, ScriptVersionParams,
+    TransactionDeleteParams, TransactionIdParams, TransactionInsertParams, TransactionUpdateParams,
+    UpdateManyParams, UpdateOneParams,
 };
 use ironbase_mcp_types::responses::EmbedCacheClearResponse;
 use ironbase_mcp_types::tools::{
@@ -32,8 +32,8 @@ use ironbase_mcp_types::tools::{
     CollectionRename, Count, DbCheckpoint, DbCompact, DbOpen, DbStats, DeleteMany, DeleteOne,
     Distinct, EmbedCacheClear, EmbedJobCancel, EmbedJobList, Explain, Find, FindWithHint,
     IndexCreate, IndexDrop, IndexStatsRefresh, InsertMany, InsertOne, SchemaGet, SchemaSet,
-    ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList, ScriptRollback, ScriptSave,
-    ScriptStats, ScriptTagsAdd, ScriptTagsRemove, ScriptVersionGet, TransactionBegin,
+    ScriptDelete, ScriptExec, ScriptGet, ScriptHistory, ScriptList, ScriptRollback, ScriptRun,
+    ScriptSave, ScriptStats, ScriptTagsAdd, ScriptTagsRemove, ScriptVersionGet, TransactionBegin,
     TransactionCommit, TransactionDeleteOne, TransactionInsertOne, TransactionRollback,
     TransactionStatus, TransactionUpdateOne, UpdateMany, UpdateOne,
 };
@@ -1057,14 +1057,18 @@ impl App {
         }
     }
 
-    /// Load a script for editing by name
+    /// Load the script selected in the browse list for editing
     pub async fn load_script_for_edit_async(&mut self) {
         let state = open_state!(self, Script);
         let Some(script_info) = state.scripts.get(state.selected_script) else {
             return;
         };
         let script_name = script_info.name.clone();
+        self.load_script_by_name_async(script_name).await;
+    }
 
+    /// Load a script for editing by name
+    async fn load_script_by_name_async(&mut self, script_name: String) {
         let Some(db) = &self.db else {
             open_state!(self, Script).error = Some(t().no_database().to_string());
             return;
@@ -1080,6 +1084,7 @@ impl App {
                     script.code,
                     script.description,
                     script.tags,
+                    script.dependencies,
                     script.version,
                 );
             }
@@ -1119,7 +1124,9 @@ impl App {
             code: state.editor.text(),
             description: state.description_value(),
             tags: Some(state.tags.clone()).filter(|tags| !tags.is_empty()),
-            dependencies: None,
+            // Always sent: `script_save` replaces the stored list, and an
+            // omitted one is saved as empty
+            dependencies: Some(state.dependency_list()),
         };
 
         match db.call::<ScriptSave>(&args).await {
@@ -1282,14 +1289,24 @@ impl App {
 
         let start = std::time::Instant::now();
 
-        // Always execute current editor content (not saved version)
-        // This ensures "what you see is what runs"
-        let args = ScriptExecParams {
-            code: open_state!(self, Script).editor.text(),
-            params,
-            max_operations: None,
+        // What you see is what runs: the stored script unchanged runs as
+        // itself (its dependencies first, counted in its stats), anything
+        // else as the editor's text
+        let result = if open_state!(self, Script).runs_saved_script() {
+            let args = ScriptRunParams {
+                name: open_state!(self, Script).name.value().to_string(),
+                params,
+                max_operations: None,
+            };
+            db.call::<ScriptRun>(&args).await
+        } else {
+            let args = ScriptExecParams {
+                code: open_state!(self, Script).editor.text(),
+                params,
+                max_operations: None,
+            };
+            db.call::<ScriptExec>(&args).await
         };
-        let result = db.call::<ScriptExec>(&args).await;
 
         // A failed script is a tool error: the server answers a run with its
         // own result, logs and execution time
@@ -1364,8 +1381,10 @@ impl App {
         {
             Ok(new_version) => {
                 open_state!(self, Script).message = Some(t().script_rolled_back(new_version));
-                // Reload the script into editor
-                self.load_script_for_edit_async().await;
+                // Reload the rolled-back script (the browse selection may
+                // name another one)
+                self.load_script_by_name_async(script_name.to_string())
+                    .await;
             }
             Err(e) => {
                 open_state!(self, Script).error = Some(t().failed(Op::Rollback, &e));

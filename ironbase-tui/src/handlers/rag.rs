@@ -4,6 +4,7 @@ use crate::app::{App, OpenModal, RagState};
 use crate::i18n::{t, Op};
 use crate::runtime::{Slot, Update};
 use crate::state::open_state;
+use crate::state::rag::field_list;
 use crate::state::rag::AutoEmbedForm;
 use crate::widgets::{push_digits, Input};
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -39,7 +40,7 @@ pub(crate) async fn handle_rag_open(app: &mut App) {
     if let Some(ref db) = app.db {
         let mut errors = Vec::new();
         match db.call::<EmbedModelsList>(&NoParams {}).await {
-            Ok(models) => open_state!(app, Rag).set_models(models.models),
+            Ok(models) => open_state!(app, Rag).set_models(models.models, &models.default_provider),
             Err(e) => errors.push(t().failed(Op::LoadModels, &e)),
         }
         match load_auto_embed_status(db, &collection).await {
@@ -306,6 +307,13 @@ pub(crate) async fn handle_rag_import_key(app: &mut App, key: KeyCode, modifiers
                 return;
             }
 
+            let (doc_id, metadata) = match open_state!(app, Rag).import_identity() {
+                Ok(identity) => identity,
+                Err(message) => {
+                    open_state!(app, Rag).error = Some(message);
+                    return;
+                }
+            };
             let collection = open_state!(app, Rag).collection.clone();
             let content = open_state!(app, Rag).import_content.text();
             let title = if open_state!(app, Rag).import_title.is_empty() {
@@ -317,13 +325,13 @@ pub(crate) async fn handle_rag_import_key(app: &mut App, key: KeyCode, modifiers
                 collection,
                 content,
                 title,
-                metadata: None,
-                doc_id: None,
+                metadata,
+                doc_id,
                 chunk_size: open_state!(app, Rag).import_chunk_size,
                 overlap: open_state!(app, Rag).import_overlap,
                 mode: open_state!(app, Rag).import_mode.clone(),
                 provider: None,
-                if_exists: ironbase_mcp_types::defaults::default_if_exists(),
+                if_exists: open_state!(app, Rag).import_if_exists.clone(),
                 language: ironbase_mcp_types::params::default_rag_language(),
                 text_fields: None,
                 context_fields: None,
@@ -365,14 +373,17 @@ pub(crate) async fn handle_rag_import_key(app: &mut App, key: KeyCode, modifiers
         (KeyCode::Char(' '), _) if open_state!(app, Rag).import_form_field == 4 => {
             open_state!(app, Rag).toggle_import_mode();
         }
+        (KeyCode::Char(' '), _) if open_state!(app, Rag).import_form_field == 6 => {
+            open_state!(app, Rag).toggle_import_if_exists();
+        }
 
         // Next form field
         (KeyCode::Tab, KeyModifiers::NONE) => {
             open_state!(app, Rag).next_import_field();
         }
 
-        // The content and the title
-        _ if open_state!(app, Rag).import_form_field <= 1 => {
+        // The content, the title, the document id and the metadata
+        _ if open_state!(app, Rag).import_field_is_text() => {
             open_state!(app, Rag).handle_text_input(Input::Key(key, modifiers));
         }
 
@@ -436,8 +447,8 @@ pub(crate) async fn handle_rag_collections_key(
                         .value()
                         .to_string(),
                     text_field: open_state!(app, Rag).create_text_field.value().to_string(),
-                    text_fields: None,
-                    context_fields: None,
+                    text_fields: field_list(open_state!(app, Rag).create_text_fields.value()),
+                    context_fields: field_list(open_state!(app, Rag).create_context_fields.value()),
                     provider: Some(open_state!(app, Rag).create_provider.clone()),
                     language: open_state!(app, Rag).create_language.clone(),
                 };
