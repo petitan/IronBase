@@ -251,9 +251,13 @@ jobs:
           name: ironbase-bridge-macos
           path: target/release/ironbase-bridge
 
+  # The release waits only for Windows and Linux: hosted macOS runners are often
+  # not acquired, and a missing macOS build must not hold back the release.
+  # The macOS binaries are added by `upload-macos` once their build succeeds; if
+  # the macOS runner was not acquired, "Re-run failed jobs" builds and adds them.
   create-release:
     name: Create Release
-    needs: [build-windows, build-linux, build-macos]
+    needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -262,7 +266,7 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      - name: Download all artifacts
+      - name: Download Windows and Linux artifacts
         uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -280,11 +284,6 @@ jobs:
              release-assets/mcp-ironbase-server-linux
           chmod +x release-assets/mcp-ironbase-server-linux
 
-          # MCP Server - macOS
-          cp artifacts/mcp-ironbase-server-macos/mcp-ironbase-server \
-             release-assets/mcp-ironbase-server-macos
-          chmod +x release-assets/mcp-ironbase-server-macos
-
           # Backup CLI - Windows
           cp artifacts/ironbase-backup-windows/ironbase-backup.exe \
              release-assets/ironbase-backup-windows.exe
@@ -293,11 +292,6 @@ jobs:
           cp artifacts/ironbase-backup-linux/ironbase-backup \
              release-assets/ironbase-backup-linux
           chmod +x release-assets/ironbase-backup-linux
-
-          # Backup CLI - macOS
-          cp artifacts/ironbase-backup-macos/ironbase-backup \
-             release-assets/ironbase-backup-macos
-          chmod +x release-assets/ironbase-backup-macos
 
           # TUI - Windows (binary is named tuti-tui, renamed on release)
           cp artifacts/ironbase-tui-windows/tuti-tui.exe \
@@ -308,11 +302,6 @@ jobs:
              release-assets/ironbase-tui-linux
           chmod +x release-assets/ironbase-tui-linux
 
-          # TUI - macOS
-          cp artifacts/ironbase-tui-macos/tuti-tui \
-             release-assets/ironbase-tui-macos
-          chmod +x release-assets/ironbase-tui-macos
-
           # Bridge - Windows
           cp artifacts/ironbase-bridge-windows/ironbase-bridge.exe \
              release-assets/ironbase-bridge-windows.exe
@@ -321,11 +310,6 @@ jobs:
           cp artifacts/ironbase-bridge-linux/ironbase-bridge \
              release-assets/ironbase-bridge-linux
           chmod +x release-assets/ironbase-bridge-linux
-
-          # Bridge - macOS
-          cp artifacts/ironbase-bridge-macos/ironbase-bridge \
-             release-assets/ironbase-bridge-macos
-          chmod +x release-assets/ironbase-bridge-macos
 
           # Copy installer scripts
           cp mcp-server/scripts/install.ps1 release-assets/
@@ -357,21 +341,20 @@ jobs:
           files: |
             release-assets/mcp-ironbase-server-windows.exe
             release-assets/mcp-ironbase-server-linux
-            release-assets/mcp-ironbase-server-macos
             release-assets/ironbase-backup-windows.exe
             release-assets/ironbase-backup-linux
-            release-assets/ironbase-backup-macos
             release-assets/ironbase-tui-windows.exe
             release-assets/ironbase-tui-linux
-            release-assets/ironbase-tui-macos
             release-assets/ironbase-bridge-windows.exe
             release-assets/ironbase-bridge-linux
-            release-assets/ironbase-bridge-macos
             release-assets/IronBase-Setup-*.msi
             release-assets/install.ps1
             release-assets/install.sh
           body: |
             ## IronBase ${{ steps.get_version.outputs.VERSION }}
+
+            > The macOS binaries are added by a separate job after the macOS build; if they are
+            > missing, the macOS runner has not run yet.
 
             ### Windows Installation Options
 
@@ -459,3 +442,33 @@ jobs:
             1. Download the appropriate binary for your platform
             2. Run `./mcp-ironbase-server install` (as admin/root)
             3. Start the service: `sc start IronBaseService` (Windows) or `systemctl start ironbase` (Linux)
+
+  upload-macos:
+    name: Upload macOS binaries
+    needs: [create-release, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '*-macos'
+          path: artifacts
+
+      - name: Prepare macOS assets
+        run: |
+          mkdir -p release-assets
+          cp artifacts/mcp-ironbase-server-macos/mcp-ironbase-server release-assets/mcp-ironbase-server-macos
+          cp artifacts/ironbase-backup-macos/ironbase-backup release-assets/ironbase-backup-macos
+          # The TUI binary is named tuti-tui, renamed on release
+          cp artifacts/ironbase-tui-macos/tuti-tui release-assets/ironbase-tui-macos
+          cp artifacts/ironbase-bridge-macos/ironbase-bridge release-assets/ironbase-bridge-macos
+          chmod +x release-assets/*
+          ls -la release-assets/
+
+      - name: Add macOS assets to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: gh release upload "$TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"

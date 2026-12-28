@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — Release: a missing macOS runner no longer holds back the release (CI)
+
+- The GitHub release is created once the Windows and Linux builds succeed. The macOS binaries
+  are added by a separate `upload-macos` job after the macOS build. Before, a hosted macOS
+  runner that was not acquired cancelled the macOS build, and with it the whole release
+  (v1.0.720 and v1.0.721 got tags but no release). If the macOS runner was not acquired,
+  "Re-run failed jobs" builds the macOS binaries and adds them to the existing release.
+
 ### Changed — `ironbase-bridge` on `rmcp`: MCP server on stdio, MCP client over Streamable HTTP (R4)
 
 - The bridge is an MCP proxy built from the official Rust SDK: towards the local client (Claude
