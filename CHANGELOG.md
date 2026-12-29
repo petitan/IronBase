@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Release — v1.0.722 (ironbase-core 0.3.541, mcp-server 1.0.722)
+
+- No code change. v1.0.720 and v1.0.721 got tags but no GitHub release: the macOS release build
+  was not acquired by a hosted runner, and the release waited for it. This version is released
+  with the fixed workflow and carries everything since v1.0.719, including the move of the MCP
+  layer to `rmcp` (protocol 2026-07-28).
+
 ### Changed — Release: a missing macOS runner no longer holds back the release (CI)
 
 - The GitHub release is created once the Windows and Linux builds succeed. The macOS binaries
